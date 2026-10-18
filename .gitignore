@@ -1,0 +1,46 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Environments
+.venv/
+venv/
+env/
+.env
+
+# Data: large files stay out of git (keep folder structure via .gitkeep)
+data/raw/**/*
+data/interim/**/*
+data/processed/**/*
+!data/**/
+!data/**/.gitkeep
+
+# Model weights
+models/**/*.pt
+models/**/*.pth
+models/**/*.onnx
+models/**/*.pkl
+models/**/*.joblib
+
+# Generated outputs
+outputs/**/*
+!outputs/**/
+!outputs/**/.gitkeep
+*.mp4
+*.avi
+*.mov
+!data/samples/*.mp4
+
+# SUMO generated files
+simulation/**/*.out.xml
+simulation/**/tripinfo*.xml
+simulation/**/fcd*.xml
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

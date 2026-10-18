@@ -1,0 +1,10 @@
+{
+  "threshold": 19.113944124212395,
+  "val_f1": 0.5626792976569388,
+  "test_scenes": [
+    "safe_interaction_s3",
+    "potentially_dangerous_s3",
+    "near_miss_s3",
+    "after_intervention_s3"
+  ]
+}

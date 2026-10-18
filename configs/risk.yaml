@@ -1,0 +1,5 @@
+baseline:
+  ttc_threshold_s: 1.5
+  pet_threshold_s: 1.0
+features: [relative_speed, distance, trajectory_intersection, braking, lane_change, road_context]
+risk_levels: {low: 0.3, medium: 0.6, high: 0.8}

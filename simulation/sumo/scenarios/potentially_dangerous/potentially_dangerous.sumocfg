@@ -1,0 +1,7 @@
+<configuration>
+  <input>
+    <net-file value="../../networks/grid.net.xml"/>
+    <route-files value="../../routes/potentially_dangerous.rou.xml"/>
+  </input>
+  <time><step-length value="0.1"/></time>
+</configuration>

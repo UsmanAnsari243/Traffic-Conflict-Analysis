@@ -1,0 +1,3 @@
+model: yolov8n.pt        # pretrained YOLO-family weights (stored in models/detector/)
+conf_threshold: 0.4
+classes: [car, bus, truck, motorcycle]

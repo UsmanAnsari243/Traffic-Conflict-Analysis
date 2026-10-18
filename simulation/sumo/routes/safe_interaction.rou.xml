@@ -1,0 +1,765 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<!-- generated on 2026-10-17 15:25:27.317266 by Eclipse SUMO randomTrips.py v1.28.0
+<configuration>
+    <net-file value="simulation\sumo\networks\grid.net.xml"/>
+    <additional-files value="simulation\sumo\routes\safe_interaction.vtypes.xml"/>
+    <output-trip-file value="simulation\sumo\routes\safe_interaction.trips.xml"/>
+    <route-file value="simulation\sumo\routes\safe_interaction.rou.xml"/>
+    <trip-attributes value="type=&quot;mix&quot;"/>
+    <seed value="1"/>
+    <end value="600.0"/>
+    <period value="2.5"/>
+</configuration>
+-->
+
+<!-- generated on 2026-10-17T15:25:27.199804+05:00 by Eclipse SUMO duarouter 1.28.0
+<duarouterConfiguration xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/duarouterConfiguration.xsd">
+
+    <input>
+        <net-file value="simulation\sumo\networks\grid.net.xml"/>
+        <additional-files value="simulation\sumo\routes\safe_interaction.vtypes.xml"/>
+        <route-files value="simulation\sumo\routes\safe_interaction.trips.xml"/>
+    </input>
+
+    <output>
+        <output-file value="simulation\sumo\routes\safe_interaction.rou.xml"/>
+        <alternatives-output value="NUL"/>
+    </output>
+
+    <processing>
+        <routing-threads value="6"/>
+    </processing>
+
+    <report>
+        <no-warnings value="true"/>
+        <ignore-errors value="true"/>
+        <no-step-log value="true"/>
+    </report>
+
+</duarouterConfiguration>
+-->
+
+<routes xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/routes_file.xsd">
+    <vType id="careful" minGap="2.50" speedFactor="1.00" accel="2.6" decel="4.5" sigma="0.3" tau="1.2"/>
+    <vehicle id="0" type="careful" depart="0.00">
+        <route edges="A1A2 A2B2 B2C2 C2C1 C1C0"/>
+    </vehicle>
+    <vehicle id="1" type="careful" depart="2.50">
+        <route edges="C0C1 C1B1 B1A1 A1A2 A2B2"/>
+    </vehicle>
+    <vehicle id="2" type="careful" depart="5.00">
+        <route edges="B1B0 B0C0 C0C1 C1B1 B1A1"/>
+    </vehicle>
+    <vehicle id="3" type="careful" depart="7.50">
+        <route edges="B2B1 B1B0 B0C0 C0C1"/>
+    </vehicle>
+    <vehicle id="4" type="careful" depart="10.00">
+        <route edges="A1A0 A0B0 B0B1 B1C1 C1C0 C0B0 B0A0 A0A1"/>
+    </vehicle>
+    <vehicle id="5" type="careful" depart="12.50">
+        <route edges="C1C0 C0B0 B0B1 B1A1"/>
+    </vehicle>
+    <vehicle id="6" type="careful" depart="15.00">
+        <route edges="C0C1 C1B1 B1B0 B0A0 A0A1"/>
+    </vehicle>
+    <vehicle id="7" type="careful" depart="17.50">
+        <route edges="B1A1 A1A2 A2B2 B2C2 C2C1 C1C0 C0B0"/>
+    </vehicle>
+    <vehicle id="8" type="careful" depart="20.00">
+        <route edges="A2A1 A1B1 B1C1 C1C2 C2B2"/>
+    </vehicle>
+    <vehicle id="9" type="careful" depart="22.50">
+        <route edges="C1C2 C2B2 B2B1 B1B0 B0A0 A0A1"/>
+    </vehicle>
+    <vehicle id="10" type="careful" depart="25.00">
+        <route edges="A0A1 A1B1 B1B2"/>
+    </vehicle>
+    <vehicle id="11" type="careful" depart="27.50">
+        <route edges="C2B2 B2B1 B1B0 B0C0"/>
+    </vehicle>
+    <vehicle id="12" type="careful" depart="30.00">
+        <route edges="A2A1 A1A0 A0B0 B0B1 B1A1"/>
+    </vehicle>
+    <vehicle id="13" type="careful" depart="32.50">
+        <route edges="A0A1 A1B1 B1B2 B2A2 A2A1"/>
+    </vehicle>
+    <vehicle id="14" type="careful" depart="35.00">
+        <route edges="B1A1 A1A2 A2B2 B2B1 B1B0"/>
+    </vehicle>
+    <vehicle id="15" type="careful" depart="37.50">
+        <route edges="A2A1"/>
+    </vehicle>
+    <vehicle id="16" type="careful" depart="40.00">
+        <route edges="A2A1 A1B1 B1B0"/>
+    </vehicle>
+    <vehicle id="17" type="careful" depart="42.50">
+        <route edges="A2B2 B2B1 B1B0 B0A0 A0A1"/>
+    </vehicle>
+    <vehicle id="18" type="careful" depart="45.00">
+        <route edges="C1C0 C0B0 B0B1 B1C1"/>
+    </vehicle>
+    <vehicle id="19" type="careful" depart="47.50">
+        <route edges="B2B1 B1B0 B0A0 A0A1 A1B1"/>
+    </vehicle>
+    <vehicle id="20" type="careful" depart="50.00">
+        <route edges="C2C1 C1C0"/>
+    </vehicle>
+    <vehicle id="21" type="careful" depart="52.50">
+        <route edges="A1A0 A0B0 B0B1 B1C1 C1C0 C0B0 B0A0"/>
+    </vehicle>
+    <vehicle id="22" type="careful" depart="55.00">
+        <route edges="C0B0"/>
+    </vehicle>
+    <vehicle id="23" type="careful" depart="57.50">
+        <route edges="C2B2 B2B1 B1A1"/>
+    </vehicle>
+    <vehicle id="24" type="careful" depart="60.00">
+        <route edges="C1B1 B1B2 B2C2"/>
+    </vehicle>
+    <vehicle id="25" type="careful" depart="62.50">
+        <route edges="B0A0 A0A1 A1B1 B1B2 B2A2"/>
+    </vehicle>
+    <vehicle id="26" type="careful" depart="65.00">
+        <route edges="C1C2 C2B2 B2B1 B1C1 C1C0"/>
+    </vehicle>
+    <vehicle id="27" type="careful" depart="67.50">
+        <route edges="B1B2 B2A2"/>
+    </vehicle>
+    <vehicle id="28" type="careful" depart="70.00">
+        <route edges="A0A1 A1B1 B1B2 B2A2 A2A1"/>
+    </vehicle>
+    <vehicle id="29" type="careful" depart="72.50">
+        <route edges="C1B1 B1B0 B0C0"/>
+    </vehicle>
+    <vehicle id="30" type="careful" depart="75.00">
+        <route edges="A1B1 B1C1"/>
+    </vehicle>
+    <vehicle id="31" type="careful" depart="77.50">
+        <route edges="B2C2"/>
+    </vehicle>
+    <vehicle id="32" type="careful" depart="80.00">
+        <route edges="B0B1 B1A1"/>
+    </vehicle>
+    <vehicle id="33" type="careful" depart="82.50">
+        <route edges="B1B2 B2A2 A2A1 A1A0 A0B0 B0C0 C0C1"/>
+    </vehicle>
+    <vehicle id="34" type="careful" depart="85.00">
+        <route edges="B1B2 B2A2 A2A1 A1A0 A0B0 B0C0"/>
+    </vehicle>
+    <vehicle id="35" type="careful" depart="87.50">
+        <route edges="B1B0 B0A0 A0A1"/>
+    </vehicle>
+    <vehicle id="36" type="careful" depart="90.00">
+        <route edges="A0B0 B0B1 B1B2 B2C2"/>
+    </vehicle>
+    <vehicle id="37" type="careful" depart="92.50">
+        <route edges="C2C1 C1B1 B1B2 B2A2"/>
+    </vehicle>
+    <vehicle id="38" type="careful" depart="95.00">
+        <route edges="B0C0 C0C1 C1C2 C2B2 B2A2 A2A1 A1B1"/>
+    </vehicle>
+    <vehicle id="39" type="careful" depart="97.50">
+        <route edges="B1B2 B2C2 C2C1"/>
+    </vehicle>
+    <vehicle id="40" type="careful" depart="100.00">
+        <route edges="C0C1 C1B1 B1B2"/>
+    </vehicle>
+    <vehicle id="41" type="careful" depart="102.50">
+        <route edges="C1C0 C0B0 B0B1 B1B2 B2A2 A2A1"/>
+    </vehicle>
+    <vehicle id="42" type="careful" depart="105.00">
+        <route edges="B1B2 B2A2 A2A1 A1B1 B1C1 C1C2 C2B2"/>
+    </vehicle>
+    <vehicle id="43" type="careful" depart="107.50">
+        <route edges="B1C1 C1C2 C2B2 B2B1 B1B0"/>
+    </vehicle>
+    <vehicle id="44" type="careful" depart="110.00">
+        <route edges="A2B2 B2B1 B1C1"/>
+    </vehicle>
+    <vehicle id="45" type="careful" depart="112.50">
+        <route edges="C2B2 B2B1 B1B0 B0A0 A0A1"/>
+    </vehicle>
+    <vehicle id="46" type="careful" depart="115.00">
+        <route edges="C0C1 C1B1"/>
+    </vehicle>
+    <vehicle id="47" type="careful" depart="117.50">
+        <route edges="C1C2 C2B2 B2B1 B1C1 C1C0 C0B0"/>
+    </vehicle>
+    <vehicle id="48" type="careful" depart="120.00">
+        <route edges="C1B1 B1B2"/>
+    </vehicle>
+    <vehicle id="49" type="careful" depart="122.50">
+        <route edges="B1C1 C1C0 C0B0 B0B1 B1A1"/>
+    </vehicle>
+    <vehicle id="50" type="careful" depart="125.00">
+        <route edges="A0B0 B0B1 B1C1 C1C0"/>
+    </vehicle>
+    <vehicle id="51" type="careful" depart="127.50">
+        <route edges="B1C1 C1C0 C0B0 B0A0 A0A1 A1B1"/>
+    </vehicle>
+    <vehicle id="52" type="careful" depart="130.00">
+        <route edges="B1B2 B2C2 C2C1 C1B1 B1B0"/>
+    </vehicle>
+    <vehicle id="53" type="careful" depart="132.50">
+        <route edges="B0B1"/>
+    </vehicle>
+    <vehicle id="54" type="careful" depart="135.00">
+        <route edges="B1B2 B2A2"/>
+    </vehicle>
+    <vehicle id="55" type="careful" depart="137.50">
+        <route edges="B2A2 A2A1 A1A0 A0B0 B0B1 B1A1"/>
+    </vehicle>
+    <vehicle id="56" type="careful" depart="140.00">
+        <route edges="A0A1 A1B1 B1B2 B2A2 A2A1"/>
+    </vehicle>
+    <vehicle id="57" type="careful" depart="142.50">
+        <route edges="A1B1 B1B2 B2A2"/>
+    </vehicle>
+    <vehicle id="58" type="careful" depart="145.00">
+        <route edges="C1C0 C0B0 B0B1 B1B2 B2C2 C2C1 C1B1"/>
+    </vehicle>
+    <vehicle id="59" type="careful" depart="147.50">
+        <route edges="C1B1"/>
+    </vehicle>
+    <vehicle id="60" type="careful" depart="150.00">
+        <route edges="A2B2 B2C2 C2C1 C1C0"/>
+    </vehicle>
+    <vehicle id="61" type="careful" depart="152.50">
+        <route edges="B2C2 C2C1 C1B1 B1A1 A1A0 A0B0"/>
+    </vehicle>
+    <vehicle id="62" type="careful" depart="155.00">
+        <route edges="A0A1"/>
+    </vehicle>
+    <vehicle id="63" type="careful" depart="157.50">
+        <route edges="C0C1 C1C2 C2B2 B2A2 A2A1"/>
+    </vehicle>
+    <vehicle id="64" type="careful" depart="160.00">
+        <route edges="A1A0 A0B0 B0B1 B1B2 B2A2"/>
+    </vehicle>
+    <vehicle id="65" type="careful" depart="162.50">
+        <route edges="B0B1 B1A1 A1A0 A0B0"/>
+    </vehicle>
+    <vehicle id="66" type="careful" depart="165.00">
+        <route edges="A1A2 A2B2 B2C2 C2C1 C1B1 B1B2"/>
+    </vehicle>
+    <vehicle id="67" type="careful" depart="167.50">
+        <route edges="A1B1 B1B0 B0A0 A0A1 A1A2 A2B2"/>
+    </vehicle>
+    <vehicle id="68" type="careful" depart="170.00">
+        <route edges="C0B0 B0B1 B1A1"/>
+    </vehicle>
+    <vehicle id="69" type="careful" depart="172.50">
+        <route edges="B0A0 A0A1 A1B1 B1B0"/>
+    </vehicle>
+    <vehicle id="70" type="careful" depart="175.00">
+        <route edges="A0A1 A1B1 B1B0 B0C0"/>
+    </vehicle>
+    <vehicle id="71" type="careful" depart="177.50">
+        <route edges="B1A1 A1A2 A2B2 B2B1 B1B0 B0A0 A0A1 A1B1"/>
+    </vehicle>
+    <vehicle id="72" type="careful" depart="180.00">
+        <route edges="A1A0 A0B0 B0C0 C0C1 C1C2"/>
+    </vehicle>
+    <vehicle id="73" type="careful" depart="182.50">
+        <route edges="B1B2 B2A2 A2A1"/>
+    </vehicle>
+    <vehicle id="74" type="careful" depart="185.00">
+        <route edges="B2A2 A2A1 A1A0 A0B0 B0C0 C0C1 C1B1"/>
+    </vehicle>
+    <vehicle id="75" type="careful" depart="187.50">
+        <route edges="A0A1"/>
+    </vehicle>
+    <vehicle id="76" type="careful" depart="190.00">
+        <route edges="A1A2 A2B2 B2C2 C2C1 C1C0 C0B0"/>
+    </vehicle>
+    <vehicle id="77" type="careful" depart="192.50">
+        <route edges="A1A2 A2B2 B2C2"/>
+    </vehicle>
+    <vehicle id="78" type="careful" depart="195.00">
+        <route edges="B2C2 C2C1 C1C0 C0B0 B0B1 B1C1"/>
+    </vehicle>
+    <vehicle id="79" type="careful" depart="197.50">
+        <route edges="A2A1 A1B1 B1B2 B2C2 C2C1"/>
+    </vehicle>
+    <vehicle id="80" type="careful" depart="200.00">
+        <route edges="C1B1 B1B2"/>
+    </vehicle>
+    <vehicle id="81" type="careful" depart="202.50">
+        <route edges="A2A1 A1B1 B1C1 C1C2 C2B2 B2B1"/>
+    </vehicle>
+    <vehicle id="82" type="careful" depart="205.00">
+        <route edges="B0C0 C0C1 C1C2 C2B2 B2B1 B1C1"/>
+    </vehicle>
+    <vehicle id="83" type="careful" depart="207.50">
+        <route edges="B0A0 A0A1 A1A2 A2B2 B2B1"/>
+    </vehicle>
+    <vehicle id="84" type="careful" depart="210.00">
+        <route edges="A0B0 B0B1 B1C1 C1C0 C0B0 B0A0"/>
+    </vehicle>
+    <vehicle id="85" type="careful" depart="212.50">
+        <route edges="C2C1 C1C0 C0B0 B0B1 B1C1 C1C2"/>
+    </vehicle>
+    <vehicle id="86" type="careful" depart="215.00">
+        <route edges="B0A0 A0A1 A1B1 B1C1 C1C0"/>
+    </vehicle>
+    <vehicle id="87" type="careful" depart="217.50">
+        <route edges="B0A0 A0A1 A1B1 B1C1 C1C2 C2B2"/>
+    </vehicle>
+    <vehicle id="88" type="careful" depart="220.00">
+        <route edges="C0B0 B0A0 A0A1 A1B1 B1B0 B0C0"/>
+    </vehicle>
+    <vehicle id="89" type="careful" depart="222.50">
+        <route edges="A2B2 B2B1 B1B0 B0A0 A0A1"/>
+    </vehicle>
+    <vehicle id="90" type="careful" depart="225.00">
+        <route edges="C1C2 C2B2 B2B1 B1B0 B0A0 A0A1"/>
+    </vehicle>
+    <vehicle id="91" type="careful" depart="227.50">
+        <route edges="C1B1 B1B2 B2C2 C2C1"/>
+    </vehicle>
+    <vehicle id="92" type="careful" depart="230.00">
+        <route edges="B1C1 C1C0 C0B0 B0A0 A0A1 A1B1"/>
+    </vehicle>
+    <vehicle id="93" type="careful" depart="232.50">
+        <route edges="C1C0 C0B0 B0B1 B1B2 B2C2 C2C1"/>
+    </vehicle>
+    <vehicle id="94" type="careful" depart="235.00">
+        <route edges="B2C2 C2C1 C1B1 B1B2"/>
+    </vehicle>
+    <vehicle id="95" type="careful" depart="237.50">
+        <route edges="B0C0 C0C1 C1B1 B1A1 A1A0 A0B0 B0B1"/>
+    </vehicle>
+    <vehicle id="96" type="careful" depart="240.00">
+        <route edges="A1B1 B1B2 B2C2"/>
+    </vehicle>
+    <vehicle id="97" type="careful" depart="242.50">
+        <route edges="B1A1 A1A2 A2B2 B2B1 B1B0 B0A0 A0A1 A1B1"/>
+    </vehicle>
+    <vehicle id="98" type="careful" depart="245.00">
+        <route edges="A1A0 A0B0 B0C0 C0C1 C1C2 C2B2 B2B1"/>
+    </vehicle>
+    <vehicle id="99" type="careful" depart="247.50">
+        <route edges="B0A0 A0A1 A1B1 B1B0"/>
+    </vehicle>
+    <vehicle id="100" type="careful" depart="250.00">
+        <route edges="B0A0 A0A1 A1B1 B1C1 C1C0"/>
+    </vehicle>
+    <vehicle id="101" type="careful" depart="252.50">
+        <route edges="C1C2 C2B2 B2B1 B1B0 B0A0 A0A1"/>
+    </vehicle>
+    <vehicle id="102" type="careful" depart="255.00">
+        <route edges="A1B1 B1B0 B0A0"/>
+    </vehicle>
+    <vehicle id="103" type="careful" depart="257.50">
+        <route edges="C2C1 C1B1 B1B0 B0C0 C0C1"/>
+    </vehicle>
+    <vehicle id="104" type="careful" depart="260.00">
+        <route edges="B0B1 B1B2 B2A2 A2A1"/>
+    </vehicle>
+    <vehicle id="105" type="careful" depart="262.50">
+        <route edges="B2C2 C2C1 C1C0"/>
+    </vehicle>
+    <vehicle id="106" type="careful" depart="265.00">
+        <route edges="C2B2 B2A2 A2A1 A1A0 A0B0 B0B1"/>
+    </vehicle>
+    <vehicle id="107" type="careful" depart="267.50">
+        <route edges="C1C2 C2B2 B2B1 B1A1 A1A2 A2B2 B2C2"/>
+    </vehicle>
+    <vehicle id="108" type="careful" depart="270.00">
+        <route edges="B1B0 B0A0 A0A1 A1A2 A2B2 B2C2 C2C1"/>
+    </vehicle>
+    <vehicle id="109" type="careful" depart="272.50">
+        <route edges="A2A1 A1B1 B1C1 C1C0 C0B0"/>
+    </vehicle>
+    <vehicle id="110" type="careful" depart="275.00">
+        <route edges="A1A0 A0B0 B0B1 B1B2 B2A2 A2A1 A1B1"/>
+    </vehicle>
+    <vehicle id="111" type="careful" depart="277.50">
+        <route edges="C1C2 C2B2 B2A2 A2A1"/>
+    </vehicle>
+    <vehicle id="112" type="careful" depart="280.00">
+        <route edges="C0C1 C1C2 C2B2 B2A2"/>
+    </vehicle>
+    <vehicle id="113" type="careful" depart="282.50">
+        <route edges="C1C0 C0B0 B0B1"/>
+    </vehicle>
+    <vehicle id="114" type="careful" depart="285.00">
+        <route edges="B0B1 B1A1 A1A2 A2B2"/>
+    </vehicle>
+    <vehicle id="115" type="careful" depart="287.50">
+        <route edges="C1C0 C0B0 B0B1 B1B2 B2A2"/>
+    </vehicle>
+    <vehicle id="116" type="careful" depart="290.00">
+        <route edges="C2B2 B2B1 B1C1 C1C2"/>
+    </vehicle>
+    <vehicle id="117" type="careful" depart="292.50">
+        <route edges="A1A2 A2B2 B2B1 B1C1"/>
+    </vehicle>
+    <vehicle id="118" type="careful" depart="295.00">
+        <route edges="A1A0 A0B0 B0B1 B1C1 C1C0 C0B0 B0A0 A0A1"/>
+    </vehicle>
+    <vehicle id="119" type="careful" depart="297.50">
+        <route edges="A0B0 B0B1 B1C1 C1C0"/>
+    </vehicle>
+    <vehicle id="120" type="careful" depart="300.00">
+        <route edges="C0C1 C1B1"/>
+    </vehicle>
+    <vehicle id="121" type="careful" depart="302.50">
+        <route edges="B0B1 B1B2 B2A2"/>
+    </vehicle>
+    <vehicle id="122" type="careful" depart="305.00">
+        <route edges="C0C1 C1B1 B1B0 B0C0"/>
+    </vehicle>
+    <vehicle id="123" type="careful" depart="307.50">
+        <route edges="B1C1 C1C2 C2B2 B2A2 A2A1"/>
+    </vehicle>
+    <vehicle id="124" type="careful" depart="310.00">
+        <route edges="A0B0 B0B1 B1A1 A1A2 A2B2"/>
+    </vehicle>
+    <vehicle id="125" type="careful" depart="312.50">
+        <route edges="C1C2 C2B2 B2B1 B1C1"/>
+    </vehicle>
+    <vehicle id="126" type="careful" depart="315.00">
+        <route edges="C2B2 B2B1 B1A1"/>
+    </vehicle>
+    <vehicle id="127" type="careful" depart="317.50">
+        <route edges="A2B2 B2B1 B1B0 B0C0 C0C1"/>
+    </vehicle>
+    <vehicle id="128" type="careful" depart="320.00">
+        <route edges="C1B1 B1B0 B0A0 A0A1"/>
+    </vehicle>
+    <vehicle id="129" type="careful" depart="322.50">
+        <route edges="B2C2 C2C1 C1B1 B1A1 A1A0"/>
+    </vehicle>
+    <vehicle id="130" type="careful" depart="325.00">
+        <route edges="A1A0 A0B0 B0C0 C0C1 C1C2"/>
+    </vehicle>
+    <vehicle id="131" type="careful" depart="327.50">
+        <route edges="A0A1 A1B1 B1B2 B2A2 A2A1"/>
+    </vehicle>
+    <vehicle id="132" type="careful" depart="330.00">
+        <route edges="C2C1 C1B1 B1A1"/>
+    </vehicle>
+    <vehicle id="133" type="careful" depart="332.50">
+        <route edges="A1A0 A0B0 B0B1 B1B2 B2A2 A2A1 A1B1"/>
+    </vehicle>
+    <vehicle id="134" type="careful" depart="335.00">
+        <route edges="A2A1 A1B1 B1C1 C1C0 C0B0"/>
+    </vehicle>
+    <vehicle id="135" type="careful" depart="337.50">
+        <route edges="A1A0 A0B0 B0C0 C0C1 C1C2"/>
+    </vehicle>
+    <vehicle id="136" type="careful" depart="340.00">
+        <route edges="B0C0 C0C1 C1B1 B1B2 B2C2 C2C1"/>
+    </vehicle>
+    <vehicle id="137" type="careful" depart="342.50">
+        <route edges="C1C2 C2B2 B2B1 B1B0 B0A0"/>
+    </vehicle>
+    <vehicle id="138" type="careful" depart="345.00">
+        <route edges="A2B2 B2B1 B1B0"/>
+    </vehicle>
+    <vehicle id="139" type="careful" depart="347.50">
+        <route edges="A1A0 A0B0 B0C0 C0C1 C1C2 C2B2 B2B1"/>
+    </vehicle>
+    <vehicle id="140" type="careful" depart="350.00">
+        <route edges="A0A1"/>
+    </vehicle>
+    <vehicle id="141" type="careful" depart="352.50">
+        <route edges="C2C1 C1C0 C0B0 B0A0"/>
+    </vehicle>
+    <vehicle id="142" type="careful" depart="355.00">
+        <route edges="B2A2 A2A1 A1A0 A0B0 B0B1 B1A1"/>
+    </vehicle>
+    <vehicle id="143" type="careful" depart="357.50">
+        <route edges="B0A0 A0A1 A1A2 A2B2 B2B1 B1A1 A1A0 A0B0"/>
+    </vehicle>
+    <vehicle id="144" type="careful" depart="360.00">
+        <route edges="C1C2 C2B2 B2B1 B1A1 A1A2 A2B2 B2C2 C2C1"/>
+    </vehicle>
+    <vehicle id="145" type="careful" depart="362.50">
+        <route edges="C2C1 C1B1 B1A1 A1A0"/>
+    </vehicle>
+    <vehicle id="146" type="careful" depart="365.00">
+        <route edges="A2A1 A1B1 B1B2 B2A2"/>
+    </vehicle>
+    <vehicle id="147" type="careful" depart="367.50">
+        <route edges="C2C1 C1C0 C0B0 B0B1 B1C1"/>
+    </vehicle>
+    <vehicle id="148" type="careful" depart="370.00">
+        <route edges="B2C2 C2C1 C1B1 B1A1 A1A2 A2B2 B2B1"/>
+    </vehicle>
+    <vehicle id="149" type="careful" depart="372.50">
+        <route edges="A2B2 B2C2 C2C1 C1B1 B1B2"/>
+    </vehicle>
+    <vehicle id="150" type="careful" depart="375.00">
+        <route edges="B0A0 A0A1 A1B1 B1B2 B2A2 A2A1"/>
+    </vehicle>
+    <vehicle id="151" type="careful" depart="377.50">
+        <route edges="A0B0 B0B1 B1A1 A1A2 A2B2"/>
+    </vehicle>
+    <vehicle id="152" type="careful" depart="380.00">
+        <route edges="C2C1 C1B1 B1A1"/>
+    </vehicle>
+    <vehicle id="153" type="careful" depart="382.50">
+        <route edges="B2B1"/>
+    </vehicle>
+    <vehicle id="154" type="careful" depart="385.00">
+        <route edges="C2B2 B2B1 B1B0 B0C0"/>
+    </vehicle>
+    <vehicle id="155" type="careful" depart="387.50">
+        <route edges="B0A0"/>
+    </vehicle>
+    <vehicle id="156" type="careful" depart="390.00">
+        <route edges="B0A0 A0A1 A1B1 B1C1 C1C0"/>
+    </vehicle>
+    <vehicle id="157" type="careful" depart="392.50">
+        <route edges="C1C2 C2B2 B2B1 B1B0 B0A0"/>
+    </vehicle>
+    <vehicle id="158" type="careful" depart="395.00">
+        <route edges="B0B1 B1C1"/>
+    </vehicle>
+    <vehicle id="159" type="careful" depart="397.50">
+        <route edges="B1C1 C1C2 C2B2 B2A2"/>
+    </vehicle>
+    <vehicle id="160" type="careful" depart="400.00">
+        <route edges="A2A1 A1B1 B1B0 B0A0 A0A1"/>
+    </vehicle>
+    <vehicle id="161" type="careful" depart="402.50">
+        <route edges="A2A1 A1A0 A0B0"/>
+    </vehicle>
+    <vehicle id="162" type="careful" depart="405.00">
+        <route edges="B1C1 C1C2 C2B2 B2A2 A2A1 A1A0 A0B0"/>
+    </vehicle>
+    <vehicle id="163" type="careful" depart="407.50">
+        <route edges="A0B0 B0C0 C0C1 C1C2 C2B2 B2B1"/>
+    </vehicle>
+    <vehicle id="164" type="careful" depart="410.00">
+        <route edges="A2B2 B2C2 C2C1 C1B1"/>
+    </vehicle>
+    <vehicle id="165" type="careful" depart="412.50">
+        <route edges="B1B0 B0A0 A0A1 A1B1 B1C1 C1C0"/>
+    </vehicle>
+    <vehicle id="166" type="careful" depart="415.00">
+        <route edges="A1A2 A2B2 B2C2 C2C1 C1B1 B1B2"/>
+    </vehicle>
+    <vehicle id="167" type="careful" depart="417.50">
+        <route edges="C1B1 B1A1 A1A0 A0B0"/>
+    </vehicle>
+    <vehicle id="168" type="careful" depart="420.00">
+        <route edges="C2B2 B2A2 A2A1 A1B1"/>
+    </vehicle>
+    <vehicle id="169" type="careful" depart="422.50">
+        <route edges="C0C1 C1B1 B1B2 B2C2 C2C1"/>
+    </vehicle>
+    <vehicle id="170" type="careful" depart="425.00">
+        <route edges="C1B1 B1B0 B0A0"/>
+    </vehicle>
+    <vehicle id="171" type="careful" depart="427.50">
+        <route edges="A1A0 A0B0 B0B1 B1B2"/>
+    </vehicle>
+    <vehicle id="172" type="careful" depart="430.00">
+        <route edges="C2B2 B2B1 B1B0 B0A0"/>
+    </vehicle>
+    <vehicle id="173" type="careful" depart="432.50">
+        <route edges="C1C2 C2B2 B2B1 B1A1 A1A2"/>
+    </vehicle>
+    <vehicle id="174" type="careful" depart="435.00">
+        <route edges="C1C2 C2B2 B2B1 B1B0 B0A0 A0A1"/>
+    </vehicle>
+    <vehicle id="175" type="careful" depart="437.50">
+        <route edges="B0A0 A0A1 A1B1 B1C1 C1C2"/>
+    </vehicle>
+    <vehicle id="176" type="careful" depart="440.00">
+        <route edges="C1B1 B1B0 B0C0 C0C1 C1C2"/>
+    </vehicle>
+    <vehicle id="177" type="careful" depart="442.50">
+        <route edges="C1C0 C0B0"/>
+    </vehicle>
+    <vehicle id="178" type="careful" depart="445.00">
+        <route edges="B2C2 C2C1 C1C0 C0B0 B0A0 A0A1 A1B1"/>
+    </vehicle>
+    <vehicle id="179" type="careful" depart="447.50">
+        <route edges="B1A1 A1A2"/>
+    </vehicle>
+    <vehicle id="180" type="careful" depart="450.00">
+        <route edges="C0B0 B0B1 B1B2 B2C2"/>
+    </vehicle>
+    <vehicle id="181" type="careful" depart="452.50">
+        <route edges="A2B2 B2B1 B1A1 A1A0 A0B0"/>
+    </vehicle>
+    <vehicle id="182" type="careful" depart="455.00">
+        <route edges="C2C1 C1B1"/>
+    </vehicle>
+    <vehicle id="183" type="careful" depart="457.50">
+        <route edges="B1C1 C1C0 C0B0 B0B1 B1B2"/>
+    </vehicle>
+    <vehicle id="184" type="careful" depart="460.00">
+        <route edges="C1C0 C0B0 B0B1 B1A1"/>
+    </vehicle>
+    <vehicle id="185" type="careful" depart="462.50">
+        <route edges="B0C0 C0C1 C1B1 B1A1 A1A0 A0B0 B0B1"/>
+    </vehicle>
+    <vehicle id="186" type="careful" depart="465.00">
+        <route edges="A2B2 B2B1 B1B0 B0A0 A0A1"/>
+    </vehicle>
+    <vehicle id="187" type="careful" depart="467.50">
+        <route edges="B2B1 B1A1"/>
+    </vehicle>
+    <vehicle id="188" type="careful" depart="470.00">
+        <route edges="B1C1 C1C2 C2B2 B2A2 A2A1 A1A0 A0B0"/>
+    </vehicle>
+    <vehicle id="189" type="careful" depart="472.50">
+        <route edges="B0B1 B1A1 A1A2"/>
+    </vehicle>
+    <vehicle id="190" type="careful" depart="475.00">
+        <route edges="A1A2 A2B2"/>
+    </vehicle>
+    <vehicle id="191" type="careful" depart="477.50">
+        <route edges="C1B1 B1B0 B0C0"/>
+    </vehicle>
+    <vehicle id="192" type="careful" depart="480.00">
+        <route edges="B0C0 C0C1 C1C2 C2B2 B2A2"/>
+    </vehicle>
+    <vehicle id="193" type="careful" depart="482.50">
+        <route edges="A2A1 A1B1 B1B0 B0A0 A0A1"/>
+    </vehicle>
+    <vehicle id="194" type="careful" depart="485.00">
+        <route edges="B1B2"/>
+    </vehicle>
+    <vehicle id="195" type="careful" depart="487.50">
+        <route edges="B2B1 B1A1"/>
+    </vehicle>
+    <vehicle id="196" type="careful" depart="490.00">
+        <route edges="B2C2 C2C1 C1C0 C0B0"/>
+    </vehicle>
+    <vehicle id="197" type="careful" depart="492.50">
+        <route edges="A2A1 A1B1 B1B0"/>
+    </vehicle>
+    <vehicle id="198" type="careful" depart="495.00">
+        <route edges="B1B0 B0C0 C0C1 C1C2 C2B2 B2A2 A2A1"/>
+    </vehicle>
+    <vehicle id="199" type="careful" depart="497.50">
+        <route edges="B0C0 C0C1 C1C2 C2B2 B2B1 B1C1"/>
+    </vehicle>
+    <vehicle id="200" type="careful" depart="500.00">
+        <route edges="C1C2 C2B2"/>
+    </vehicle>
+    <vehicle id="201" type="careful" depart="502.50">
+        <route edges="A2B2 B2B1"/>
+    </vehicle>
+    <vehicle id="202" type="careful" depart="505.00">
+        <route edges="A0B0"/>
+    </vehicle>
+    <vehicle id="203" type="careful" depart="507.50">
+        <route edges="B1B2 B2A2 A2A1 A1B1 B1C1 C1C2"/>
+    </vehicle>
+    <vehicle id="204" type="careful" depart="510.00">
+        <route edges="A1A2 A2B2 B2B1 B1B0 B0C0 C0C1"/>
+    </vehicle>
+    <vehicle id="205" type="careful" depart="512.50">
+        <route edges="C1C2 C2B2 B2B1 B1B0 B0A0"/>
+    </vehicle>
+    <vehicle id="206" type="careful" depart="515.00">
+        <route edges="B2C2 C2C1 C1C0"/>
+    </vehicle>
+    <vehicle id="207" type="careful" depart="517.50">
+        <route edges="B0B1 B1B2 B2C2"/>
+    </vehicle>
+    <vehicle id="208" type="careful" depart="520.00">
+        <route edges="C0B0 B0B1 B1B2 B2A2"/>
+    </vehicle>
+    <vehicle id="209" type="careful" depart="522.50">
+        <route edges="C1C0 C0B0 B0B1 B1C1 C1C2"/>
+    </vehicle>
+    <vehicle id="210" type="careful" depart="525.00">
+        <route edges="C2C1 C1C0 C0B0 B0B1 B1C1"/>
+    </vehicle>
+    <vehicle id="211" type="careful" depart="527.50">
+        <route edges="A1B1 B1B0 B0A0 A0A1 A1A2 A2B2"/>
+    </vehicle>
+    <vehicle id="212" type="careful" depart="530.00">
+        <route edges="A2A1 A1B1 B1C1"/>
+    </vehicle>
+    <vehicle id="213" type="careful" depart="532.50">
+        <route edges="C0C1 C1B1 B1A1 A1A0 A0B0"/>
+    </vehicle>
+    <vehicle id="214" type="careful" depart="535.00">
+        <route edges="B2C2 C2C1 C1C0 C0B0"/>
+    </vehicle>
+    <vehicle id="215" type="careful" depart="537.50">
+        <route edges="B0B1 B1B2"/>
+    </vehicle>
+    <vehicle id="216" type="careful" depart="540.00">
+        <route edges="A1A2 A2B2 B2C2 C2C1 C1C0 C0B0"/>
+    </vehicle>
+    <vehicle id="217" type="careful" depart="542.50">
+        <route edges="A0A1 A1A2 A2B2 B2C2 C2C1"/>
+    </vehicle>
+    <vehicle id="218" type="careful" depart="545.00">
+        <route edges="C1B1 B1A1 A1A2 A2B2 B2B1"/>
+    </vehicle>
+    <vehicle id="219" type="careful" depart="547.50">
+        <route edges="A2B2 B2B1 B1C1 C1C2"/>
+    </vehicle>
+    <vehicle id="220" type="careful" depart="550.00">
+        <route edges="C2C1 C1B1 B1A1 A1A2"/>
+    </vehicle>
+    <vehicle id="221" type="careful" depart="552.50">
+        <route edges="C0C1 C1B1 B1B2 B2C2 C2C1 C1C0"/>
+    </vehicle>
+    <vehicle id="222" type="careful" depart="555.00">
+        <route edges="B2B1 B1A1 A1A2 A2B2 B2C2"/>
+    </vehicle>
+    <vehicle id="223" type="careful" depart="557.50">
+        <route edges="B1A1 A1A0 A0B0 B0C0 C0C1 C1C2 C2B2"/>
+    </vehicle>
+    <vehicle id="224" type="careful" depart="560.00">
+        <route edges="C2C1 C1B1 B1B0 B0C0"/>
+    </vehicle>
+    <vehicle id="225" type="careful" depart="562.50">
+        <route edges="C1B1 B1A1"/>
+    </vehicle>
+    <vehicle id="226" type="careful" depart="565.00">
+        <route edges="A1A2 A2B2 B2B1 B1B0 B0A0"/>
+    </vehicle>
+    <vehicle id="227" type="careful" depart="567.50">
+        <route edges="A1A2 A2B2 B2B1 B1C1 C1C2"/>
+    </vehicle>
+    <vehicle id="228" type="careful" depart="570.00">
+        <route edges="C2C1 C1B1 B1A1 A1A0"/>
+    </vehicle>
+    <vehicle id="229" type="careful" depart="572.50">
+        <route edges="B2A2 A2A1 A1A0 A0B0 B0C0"/>
+    </vehicle>
+    <vehicle id="230" type="careful" depart="575.00">
+        <route edges="A1A0 A0B0 B0B1 B1C1 C1C0 C0B0 B0A0"/>
+    </vehicle>
+    <vehicle id="231" type="careful" depart="577.50">
+        <route edges="A2A1 A1B1 B1C1 C1C0 C0B0"/>
+    </vehicle>
+    <vehicle id="232" type="careful" depart="580.00">
+        <route edges="A0A1 A1B1"/>
+    </vehicle>
+    <vehicle id="233" type="careful" depart="582.50">
+        <route edges="B1A1 A1A2 A2B2 B2B1 B1B0 B0A0 A0A1"/>
+    </vehicle>
+    <vehicle id="234" type="careful" depart="585.00">
+        <route edges="B2B1 B1C1 C1C2 C2B2 B2A2"/>
+    </vehicle>
+    <vehicle id="235" type="careful" depart="587.50">
+        <route edges="C1C0 C0B0 B0A0 A0A1 A1B1"/>
+    </vehicle>
+    <vehicle id="236" type="careful" depart="590.00">
+        <route edges="A2B2 B2B1 B1C1"/>
+    </vehicle>
+    <vehicle id="237" type="careful" depart="592.50">
+        <route edges="A2B2 B2C2 C2C1 C1B1 B1B2 B2A2"/>
+    </vehicle>
+    <vehicle id="238" type="careful" depart="595.00">
+        <route edges="A2B2 B2C2"/>
+    </vehicle>
+    <vehicle id="239" type="careful" depart="597.50">
+        <route edges="C0C1 C1B1"/>
+    </vehicle>
+</routes>

@@ -1,0 +1,9 @@
+# Global settings shared by all stages
+paths:
+  raw_videos: data/raw/videos
+  interim: data/interim
+  processed: data/processed
+  outputs: outputs
+video:
+  fps: 30
+  resize_width: 1280

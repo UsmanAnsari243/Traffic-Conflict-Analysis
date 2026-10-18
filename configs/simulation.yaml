@@ -1,0 +1,3 @@
+sumo_binary: sumo           # use sumo-gui to watch scenarios
+scenarios_dir: simulation/sumo/scenarios
+step_length: 0.1

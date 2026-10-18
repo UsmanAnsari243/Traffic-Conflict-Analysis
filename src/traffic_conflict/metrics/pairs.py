@@ -1,0 +1,35 @@
+"""Builds pairwise interaction rows (one per pair per timestep) from trajectories."""
+import numpy as np
+import pandas as pd
+
+from .ttc import ttc_2d
+
+
+def wrap_angle(a):
+    return (a + np.pi) % (2 * np.pi) - np.pi
+
+
+def build_pairs(traj: pd.DataFrame, max_dist: float = 30.0, radius: float = 2.5) -> pd.DataFrame:
+    keep = ["scene_id", "frame", "t", "track_id", "x", "y", "vx", "vy", "speed", "accel", "heading"]
+    a = traj[keep]
+    p = a.merge(a, on=["scene_id", "frame", "t"], suffixes=("_a", "_b"))
+    p = p[p.track_id_a < p.track_id_b]
+    dx, dy = p.x_b - p.x_a, p.y_b - p.y_a
+    p = p.assign(dx=dx, dy=dy, distance=np.hypot(dx, dy))
+    p = p[p.distance < max_dist].copy()
+
+    dvx, dvy = p.vx_b - p.vx_a, p.vy_b - p.vy_a
+    p["rel_speed"] = np.hypot(dvx, dvy)
+    p["closing_speed"] = -(p.dx * dvx + p.dy * dvy) / p.distance.clip(lower=0.1)
+    p["ttc"] = ttc_2d(p.dx, p.dy, dvx, dvy, radius)
+    p["heading_diff"] = np.degrees(np.abs(wrap_angle(p.heading_b - p.heading_a)))
+    # B's position and relative velocity in A's frame (lon = ahead of A, lat = to A's left)
+    ca, sa = np.cos(p.heading_a), np.sin(p.heading_a)
+    p["lon"] = p.dx * ca + p.dy * sa
+    p["lat"] = -p.dx * sa + p.dy * ca
+    lat_v = -dvx * sa + dvy * ca
+    p["lateral_closing"] = -np.sign(p["lat"]) * lat_v       # >0: sideways gap shrinking
+    p["max_decel"] = -np.minimum(np.minimum(p.accel_a, p.accel_b), 0)
+    p["density"] = p.groupby(["scene_id", "frame"]).track_id_a.transform("size")
+    p["pair_id"] = p.track_id_a.astype(str) + "_" + p.track_id_b.astype(str)
+    return p.reset_index(drop=True)

@@ -1,0 +1,21 @@
+"""Groups consecutive risky pair-timesteps into conflict events (one row per event)."""
+import pandas as pd
+
+from ..classification.conflict_types import classify
+
+
+def extract_events(f: pd.DataFrame, risk_col: str = "risk", threshold: float = 60,
+                   max_gap_s: float = 0.5) -> pd.DataFrame:
+    hot = f[f[risk_col] >= threshold].sort_values(["scene_id", "pair_id", "t"]).copy()
+    if hot.empty:
+        return hot
+    new = (hot.groupby(["scene_id", "pair_id"])["t"].diff().fillna(1e9) > max_gap_s)
+    hot["event_no"] = new.cumsum()
+    peak_idx = hot.groupby("event_no")[risk_col].idxmax()
+    ev = hot.loc[peak_idx].copy()
+    span = hot.groupby("event_no")["t"].agg(t_start="min", t_end="max")
+    min_ttc = hot.groupby("event_no")["ttc"].min().rename("min_ttc")
+    ev = ev.join(span, on="event_no").join(min_ttc, on="event_no")
+    ev["conflict_type"] = classify(ev, risk_col, threshold)
+    ev["event_id"] = ev["scene_id"] + "_" + ev["event_no"].astype(str)
+    return ev.rename(columns={"t": "t_peak", risk_col: "risk_peak"}).reset_index(drop=True)
