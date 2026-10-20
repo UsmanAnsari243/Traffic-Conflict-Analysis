@@ -1,35 +1,39 @@
 """Streamlit dashboard. Run with: streamlit run dashboard/app.py"""
-from pathlib import Path
-
-import pandas as pd
 import streamlit as st
 
+from components import ui
+
 st.set_page_config(page_title="Traffic Conflict Analysis", layout="wide")
-st.title("AI-Based Predictive and Explainable Traffic Conflict Analysis")
+ui.inject_css()
 
-OUT = Path("outputs")
-scenes = sorted(p.name for p in OUT.iterdir() if (p / "events.csv").exists()) if OUT.exists() else []
-if not scenes:
-    st.info("No results yet. Run scripts/run_video.py or scripts/run_simulation.py first.")
-    st.stop()
-scene = st.sidebar.selectbox("Scene", scenes, key="scene")
-events = pd.read_csv(OUT / scene / "events.csv")
+pages = [
+    st.Page("pages/0_Overview.py", title="Overview", icon=":material/space_dashboard:", default=True),
+    st.Page("pages/1_Video_Analysis.py", title="Event explorer", icon=":material/search:", url_path="events"),
+    st.Page("pages/4_Hotspots.py", title="Hotspots", icon=":material/location_on:", url_path="hotspots"),
+    st.Page("pages/3_Counterfactuals.py", title="What-if analysis", icon=":material/alt_route:", url_path="what-if"),
+    st.Page("pages/2_Simulation_Scenarios.py", title="Compare scenarios", icon=":material/compare_arrows:", url_path="scenarios"),
+]
+nav = st.navigation(pages)
 
-c1, c2, c3 = st.columns(3)
-c1.metric("Conflict events", len(events))
-c2.metric("High-risk events", int((events.risk_level == "high").sum()))
-c3.metric("Most common type", events.conflict_type.mode()[0] if len(events) else "none")
+with st.sidebar:
+    st.markdown('<p class="brand">Traffic Conflict Analysis</p>'
+                '<p class="brand-s">Spots near misses before they become crashes</p>', unsafe_allow_html=True)
+    scenes = ui.scenes()
+    if scenes:
+        if st.session_state.get("scene") not in scenes:
+            st.session_state.scene = scenes[0]
+        st.selectbox("Scene", scenes, key="scene", format_func=ui.scene_label,
+                     help="A recorded video or simulation run that has been analysed.")
+    with st.expander("What the terms mean"):
+        st.markdown(
+            "**Conflict event** — two road users on course to hit each other. "
+            "Flagged before anything happens, so no crash is needed.\n\n"
+            "**Risk score** — how likely the model thinks the encounter is a real near miss, 0–100%. "
+            "60% or more is *medium*, 80% or more is *high*.\n\n"
+            f"**Time to collision (TTC)** — seconds until they would hit if nobody braked or steered. "
+            f"Under {ui.TTC_DANGER} s is dangerous.\n\n"
+            "**Conflict types** — crossing paths, head-on, rear-end, or an unsafe lane merge.\n\n"
+            "**What-if analysis** — the event replayed with one vehicle slowed by 20% or delayed by 1 s, "
+            "to see whether that would have defused it.")
 
-video = OUT / scene / "annotated.mp4"
-if video.exists():
-    st.video(str(video))
-
-st.subheader("Events")
-show = events.sort_values("risk_peak", ascending=False)
-st.dataframe(show[["event_id", "t_start", "t_end", "risk_peak", "risk_level",
-                   "conflict_type", "min_ttc", "summary"]], width="stretch")
-
-pick = st.selectbox("Explain an event", show.event_id, key="event")
-ev = show.set_index("event_id").loc[pick]
-st.markdown(f"### Risk {ev.risk_peak:.0f}% · {ev.conflict_type.replace('_', ' ')}")
-st.write(ev.summary)
+nav.run()

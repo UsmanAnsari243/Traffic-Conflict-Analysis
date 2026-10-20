@@ -1,0 +1,18 @@
+# Dashboard look: one neutral ground, white panels, one blue accent for data.
+[theme]
+base = "light"
+primaryColor = "#2a78d6"
+backgroundColor = "#f7f7f5"
+secondaryBackgroundColor = "#efefec"
+textColor = "#111111"
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+borderColor = "#e6e6e3"
+showWidgetBorder = true
+baseRadius = "medium"
+baseFontSize = 15
+
+[theme.sidebar]
+backgroundColor = "#efefec"
+
+[client]
+toolbarMode = "minimal"
