@@ -11,12 +11,12 @@ import streamlit as st
 OUT = Path(__file__).resolve().parents[2] / "outputs"   # repo root, whatever folder Streamlit was started from
 
 # One accent for data, status colours only for risk level, neutrals for everything else.
-ACCENT = "#2a78d6"
-ACCENT_2 = "#eb6834"          # second vehicle when two are drawn together
-HIGH = "#d03b3b"
-MEDIUM = "#ec835a"
-INK, INK_2, MUTED = "#111111", "#606060", "#8a8a8a"
-GRID, LINE, ROAD = "#ececec", "#e6e6e3", "#d9d9d5"
+ACCENT = "#4a2752"           # deep aubergine
+ACCENT_2 = "#f0a020"          # marigold: second vehicle when two are drawn together
+HIGH = "#d4462f"
+MEDIUM = "#f0a020"
+INK, INK_2, MUTED = "#26132b", "#57475b", "#6c5f70"
+GRID, LINE, ROAD = "#e6e1e8", "#d9d2dc", "#cfc8d2"
 LEVEL_COLORS = {"high": HIGH, "medium": MEDIUM}
 FONT = "Inter, system-ui, -apple-system, 'Segoe UI', sans-serif"
 
@@ -35,35 +35,57 @@ LEVEL_CUTS = {"medium": 60, "high": 80}
 
 CSS = """
 <style>
+[data-testid="stApp"], [data-testid="stAppViewContainer"] {
+  background:
+    repeating-linear-gradient(90deg, rgba(38,19,43,0.045) 0 1px, transparent 1px 180px),
+    radial-gradient(560px 460px at 84% 12%, rgba(242,140,30,0.38), transparent 68%),
+    radial-gradient(360px 300px at 68% 30%, rgba(247,183,51,0.26), transparent 70%),
+    radial-gradient(640px 520px at 96% 62%, rgba(58,29,64,0.26), transparent 70%),
+    radial-gradient(520px 420px at 52% 98%, rgba(242,118,42,0.20), transparent 70%),
+    #e7e6e9;
+  background-attachment: fixed;
+}
+[data-testid="stHeader"] {background: transparent;}
+[data-testid="stSidebar"] {
+  background:
+    radial-gradient(280px 240px at 18% 108%, rgba(240,160,32,0.34), transparent 70%),
+    linear-gradient(185deg, #3a1d40 0%, #1f0d24 100%);
+}
+::selection {background: rgba(240,160,32,0.35); color: #26132b;}
 .block-container {padding-top: 2.2rem; padding-bottom: 3rem; max-width: 1240px;}
-h1 {font-size: 26px !important; font-weight: 650 !important; letter-spacing: 0 !important; padding-bottom: 0 !important;}
-.sub {color: #606060; font-size: 15px; margin: 2px 0 22px 0;}
-.kpis {display: grid; grid-template-columns: repeat(var(--n), 1fr); background: #fff;
-       border: 1px solid #e6e6e3; border-radius: 12px; margin-bottom: 18px;}
-.kpi {padding: 16px 20px; border-left: 1px solid #e6e6e3; min-width: 0;}
+h1 {font-size: 26px !important; font-weight: 650 !important; letter-spacing: 0 !important; padding-bottom: 0 !important;
+    color: #26132b;}
+.sub {color: #57475b; font-size: 15px; margin: 2px 0 22px 0;}
+.kpis {display: grid; grid-template-columns: repeat(var(--n), 1fr); background: rgba(255,255,255,0.62);
+       backdrop-filter: blur(10px); border: 1px solid rgba(38,19,43,0.10); border-radius: 14px;
+       margin-bottom: 18px; box-shadow: 0 1px 2px rgba(38,19,43,.05), 0 2px 8px rgba(38,19,43,.05);}
+.kpi {padding: 16px 20px; border-left: 1px solid rgba(38,19,43,0.10); min-width: 0;}
 .kpi:first-child {border-left: none;}
-.kpi .l {font-size: 13px; color: #606060;}
-.kpi .v {font-size: 24px; font-weight: 600; color: #111; margin-top: 4px; line-height: 1.2;
+.kpi .l {font-size: 13px; color: #57475b;}
+.kpi .v {font-size: 24px; font-weight: 600; color: #26132b; margin-top: 4px; line-height: 1.2;
          white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
-.kpi.lead .v {font-size: 32px;}
-.kpi .n {font-size: 13px; color: #8a8a8a; margin-top: 2px;}
-.sec-t {font-size: 16px; font-weight: 600; color: #111; margin: 0;}
-.sec-f {font-size: 14px; color: #606060; margin: 2px 0 6px 0;}
+.kpi.lead {background: linear-gradient(150deg, #3a1d40 0%, #22102a 100%); border-radius: 14px 0 0 14px;}
+.kpi.lead .l, .kpi.lead .n {color: rgba(244,238,245,0.7);}
+.kpi.lead .v {font-size: 32px; color: #f7b733;}
+.kpi .n {font-size: 13px; color: #6c5f70; margin-top: 2px;}
+.sec-t {font-size: 16px; font-weight: 600; color: #26132b; margin: 0;}
+.sec-f {font-size: 14px; color: #57475b; margin: 2px 0 6px 0;}
 .pill {display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px;
        font-weight: 500; white-space: nowrap;}
-.pill.high {background: #ffedea; color: #831c1e;}
-.pill.medium {background: #fff1e8; color: #8a3b12;}
-.note {background: #fff; border: 1px solid #e6e6e3; border-radius: 12px; padding: 14px 18px;
-       font-size: 15px; color: #111; margin-bottom: 18px; line-height: 1.55;}
+.pill.high {background: #fbe2da; color: #8c2513;}
+.pill.medium {background: #fcefd1; color: #7a4a00;}
+.note {background: rgba(255,255,255,0.62); border: 1px solid rgba(38,19,43,0.10); border-radius: 14px;
+       padding: 14px 18px; font-size: 15px; color: #26132b; margin-bottom: 18px; line-height: 1.55;
+       border-left: 4px solid #f0a020;}
 .note b {font-weight: 600;}
-[class*="st-key-panel"] {background: #fff; border-radius: 12px;}
-[data-testid="stSidebar"] .brand {font-size: 15px; font-weight: 650; color: #111; margin: 0 0 2px 0;}
-[data-testid="stSidebar"] .brand-s {font-size: 13px; color: #606060; margin-bottom: 8px;}
+[class*="st-key-panel"] {background: rgba(255,255,255,0.62); border-radius: 14px;}
+[data-testid="stSidebar"] .brand {font-size: 15px; font-weight: 650; color: #f4eef5; margin: 0 0 2px 0;}
+[data-testid="stSidebar"] .brand-s {font-size: 13px; color: rgba(244,238,245,0.64); margin-bottom: 8px;}
 @media (max-width: 760px) {
   .kpis {grid-template-columns: 1fr 1fr;}
-  .kpi {border-left: none; border-top: 1px solid #e6e6e3;}
+  .kpi {border-left: none; border-top: 1px solid rgba(38,19,43,0.10);}
   .kpi:nth-child(-n+2) {border-top: none;}
-  .kpi:nth-child(even) {border-left: 1px solid #e6e6e3;}
+  .kpi:nth-child(even) {border-left: 1px solid rgba(38,19,43,0.10);}
 }
 </style>
 """

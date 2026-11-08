@@ -35,8 +35,8 @@ with left, ui.panel():
     fig.add_scattergl(x=road.x, y=road.y, mode="markers", marker=dict(size=2, color=ui.ROAD),
                       hoverinfo="skip", showlegend=False)
     fig.add_histogram2d(x=ev.mx, y=ev.my, xbins=dict(size=CELL / 2), ybins=dict(size=CELL / 2),
-                        colorscale=[[0, "rgba(42,120,214,0)"], [1e-9, "rgba(205,226,251,0.85)"],
-                                    [0.5, "rgba(57,135,229,0.9)"], [1, "rgba(13,54,107,0.95)"]],
+                        colorscale=[[0, "rgba(240,160,32,0)"], [1e-9, "rgba(251,233,198,0.85)"],
+                                    [0.5, "rgba(242,118,42,0.9)"], [1, "rgba(58,29,64,0.95)"]],
                         colorbar=dict(title=dict(text="events", font_size=12), thickness=10, outlinewidth=0),
                         hovertemplate="x %{x} m, y %{y} m: %{z} events<extra></extra>")
     fig.update_xaxes(title="x (m)")

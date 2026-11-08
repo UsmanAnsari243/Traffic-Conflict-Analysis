@@ -33,7 +33,7 @@ The install is large (PyTorch, SUMO, ultralytics), so it can take several minute
 ## 2. Unit tests
 
 ```bash
-pytest -q
+  pytest -q
 ```
 
 **Expected:** `18 passed`. GitHub Actions also runs these tests on every push and pull request (see the **Actions** tab).

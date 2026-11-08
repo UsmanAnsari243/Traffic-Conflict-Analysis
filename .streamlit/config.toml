@@ -1,18 +1,22 @@
-# Dashboard look: one neutral ground, white panels, one blue accent for data.
+# Dashboard look: ice-silver ground, deep aubergine ink and sidebar, marigold highlights.
 [theme]
 base = "light"
-primaryColor = "#2a78d6"
-backgroundColor = "#f7f7f5"
-secondaryBackgroundColor = "#efefec"
-textColor = "#111111"
+primaryColor = "#d9820a"
+backgroundColor = "#e7e6e9"
+secondaryBackgroundColor = "#f2f0f3"
+textColor = "#26132b"
 font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
-borderColor = "#e6e6e3"
+borderColor = "rgba(38, 19, 43, 0.14)"
 showWidgetBorder = true
 baseRadius = "medium"
 baseFontSize = 15
 
 [theme.sidebar]
-backgroundColor = "#efefec"
+backgroundColor = "#2a1330"
+secondaryBackgroundColor = "#3a1d40"
+textColor = "#f4eef5"
+primaryColor = "#f7b733"
+borderColor = "rgba(255, 255, 255, 0.14)"
 
 [client]
 toolbarMode = "minimal"
