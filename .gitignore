@@ -44,3 +44,6 @@ simulation/**/fcd*.xml
 Thumbs.db
 .vscode/
 .idea/
+
+# Impeccable design-detector cache
+.impeccable/hook.cache.json
