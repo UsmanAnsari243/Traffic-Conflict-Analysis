@@ -8,7 +8,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-OUT = Path("outputs")
+OUT = Path(__file__).resolve().parents[2] / "outputs"   # repo root, whatever folder Streamlit was started from
 
 # One accent for data, status colours only for risk level, neutrals for everything else.
 ACCENT = "#2a78d6"
