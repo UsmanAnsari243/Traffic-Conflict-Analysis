@@ -2,19 +2,19 @@
 // echarts is loaded globally from the CDN <script> in index.html.
 
 const C = {
-  accent: "#774b80",        // deep muted plum base (gradients darken further)
-  accentStrong: "#5a3862",
-  accentSoft: "rgba(119,75,128,0.18)",
-  high: "#e85a5c",          // brightened wine red
-  medium: "#eca827",        // marigold
-  good: "#4db793",          // teal-green
-  ink: "#efecf4",           // light text
-  ink2: "#b6aec3",
-  muted: "#988ea1",
-  grid: "#2f2740",          // dark gridlines
-  line: "#3a3248",
-  road: "#423950",
-  surface: "#201a28",       // card ground (bar separators)
+  accent: "#5a2f62",        // deep aubergine data (gradients darken further)
+  accentStrong: "#3a1d40",
+  accentSoft: "rgba(90,47,98,0.14)",
+  high: "#e0502f",          // ember red
+  medium: "#f2a51f",        // marigold
+  good: "#3f8a6c",
+  ink: "#26132b",           // aubergine-black text
+  ink2: "#57475b",
+  muted: "#6c5f70",
+  grid: "rgba(38,19,43,0.08)",
+  line: "rgba(38,19,43,0.14)",
+  road: "#c8c1cb",
+  surface: "#f7f5f8",       // bar separators on frosted cards
 };
 
 const FONT = "Inter, system-ui, -apple-system, 'Segoe UI', sans-serif";
@@ -35,12 +35,12 @@ const hgrad = (c, f = 0.42) =>
   new echarts.graphic.LinearGradient(0, 0, 1, 0, [{ offset: 0, color: darken(c, f) }, { offset: 1, color: c }]);
 
 const tooltipBase = {
-  backgroundColor: "#271f31",
+  backgroundColor: "rgba(255,255,255,0.96)",
   borderColor: C.line,
   borderWidth: 1,
   padding: [8, 11],
   textStyle: { color: C.ink, fontSize: 13, fontFamily: FONT },
-  extraCssText: "box-shadow:0 10px 28px rgba(0,0,0,.45);border-radius:8px;",
+  extraCssText: "box-shadow:0 10px 28px rgba(38,19,43,.14);border-radius:8px;backdrop-filter:blur(8px);",
 };
 
 const axisLabel = { color: C.muted, fontSize: 12, fontFamily: FONT };
@@ -144,7 +144,7 @@ export function histogram(buckets, { xName = "", suffix = "", color = C.accent, 
     xAxis: r.x,
     label: {
       formatter: r.text, color: C.ink2, fontSize: 11.5, fontFamily: FONT,
-      position: "insideEndTop", backgroundColor: "rgba(32,26,40,0.88)", padding: [2, 4],
+      position: "insideEndTop", backgroundColor: "rgba(255,255,255,0.88)", padding: [2, 4],
     },
     lineStyle: { color: C.muted, type: "dashed", width: 1 },
   }));
@@ -250,7 +250,7 @@ export function hotspotMap(road, grid) {
     },
     visualMap: {
       show: false, min: 0, max: maxc, dimension: 2,
-      inRange: { color: ["#4a2d50", "#8a5a93", "#eca827"] },
+      inRange: { color: ["#b9a3bd", "#5a2f62", "#f2a51f", "#f2762a"] },
     },
     series: [
       { name: "Road", type: "scatter", data: road, symbolSize: 2, large: true,

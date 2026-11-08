@@ -8,6 +8,15 @@
         "value": "inter",
         "createdAt": "2026-11-08T06:40:47.755Z",
         "reason": "Operate-mode dashboard inheriting the existing app's Inter identity; craft floor sanctions workhorse UI faces for Operate surfaces."
+      },
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "frontend/assets/css/app.css"
+        ],
+        "createdAt": "2026-11-08T07:50:06.836Z",
+        "reason": "False positive: L309 is .app::before, a full-width 3px page-top brand ribbon, not a one-sided card accent; user approved the ribbon in this session."
       }
     ]
   }
