@@ -1,22 +1,22 @@
-# Dashboard look: ice-silver ground, deep aubergine ink and sidebar, marigold highlights.
+# Dashboard look: dark aubergine ground, ice-silver ink, marigold highlights.
 [theme]
-base = "light"
-primaryColor = "#d9820a"
-backgroundColor = "#e7e6e9"
-secondaryBackgroundColor = "#f2f0f3"
-textColor = "#26132b"
+base = "dark"
+primaryColor = "#f0a020"
+backgroundColor = "#1a0c20"
+secondaryBackgroundColor = "#2a1531"
+textColor = "#e7e6e9"
 font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
-borderColor = "rgba(38, 19, 43, 0.14)"
+borderColor = "rgba(231, 230, 233, 0.16)"
 showWidgetBorder = true
 baseRadius = "medium"
 baseFontSize = 15
 
 [theme.sidebar]
-backgroundColor = "#2a1330"
-secondaryBackgroundColor = "#3a1d40"
-textColor = "#f4eef5"
+backgroundColor = "#12060f"
+secondaryBackgroundColor = "#24102b"
+textColor = "#e7e6e9"
 primaryColor = "#f7b733"
-borderColor = "rgba(255, 255, 255, 0.14)"
+borderColor = "rgba(231, 230, 233, 0.14)"
 
 [client]
 toolbarMode = "minimal"
