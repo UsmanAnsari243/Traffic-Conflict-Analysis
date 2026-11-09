@@ -1,22 +1,24 @@
-# Dashboard look: dark aubergine ground, ice-silver ink, marigold highlights.
+# Night Tarmac: asphalt ground, road-paint white ink, one centre-line yellow.
+# Amber and red are reserved for risk levels.
 [theme]
 base = "dark"
-primaryColor = "#f0a020"
-backgroundColor = "#1a0c20"
-secondaryBackgroundColor = "#2a1531"
-textColor = "#e7e6e9"
-font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
-borderColor = "rgba(231, 230, 233, 0.16)"
+primaryColor = "#f4cf25"
+backgroundColor = "#151617"
+secondaryBackgroundColor = "#1e1f21"
+textColor = "#f1eee3"
+font = "Overpass:https://fonts.googleapis.com/css2?family=Overpass:wght@400;500;600;700;800&display=swap"
+codeFont = "Overpass Mono:https://fonts.googleapis.com/css2?family=Overpass+Mono:wght@400;500&display=swap"
+borderColor = "rgba(241, 238, 227, 0.22)"
 showWidgetBorder = true
-baseRadius = "medium"
+baseRadius = "small"
 baseFontSize = 15
 
 [theme.sidebar]
-backgroundColor = "#12060f"
-secondaryBackgroundColor = "#24102b"
-textColor = "#e7e6e9"
-primaryColor = "#f7b733"
-borderColor = "rgba(231, 230, 233, 0.14)"
+backgroundColor = "#0f1011"
+secondaryBackgroundColor = "#1e1f21"
+textColor = "#f1eee3"
+primaryColor = "#f4cf25"
+borderColor = "rgba(241, 238, 227, 0.16)"
 
 [client]
 toolbarMode = "minimal"

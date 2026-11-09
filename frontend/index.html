@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="light">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -7,7 +7,8 @@
   <meta name="description" content="Spots near misses before they become crashes — conflict analysis across recorded and simulated traffic." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;700&display=swap" rel="stylesheet" />
+  <meta name="theme-color" content="#1f2021" />
+  <link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;500;600;700;800&family=Overpass+Mono:wght@400;500&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="assets/css/app.css" />
 </head>
 <body>
@@ -15,9 +16,10 @@
     <aside class="sidebar" id="sidebar">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 3 3 7.5v5c0 4.5 3.6 7.6 9 8.5 5.4-.9 9-4 9-8.5v-5L12 3Z" />
-            <path d="M12 8.5v4" /><circle cx="12" cy="15.5" r=".6" fill="currentColor" stroke="none" />
+          <!-- two lane edges and a dashed centre-line -->
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M5 3v18M19 3v18" opacity=".55" />
+            <path d="M12 3v4M12 10v4M12 17v4" />
           </svg>
         </div>
         <div class="brand-text">
@@ -42,7 +44,7 @@
         <div class="glossary-body">
           <p><b>Conflict event</b> — two road users on course to hit each other, flagged before anything happens.</p>
           <p><b>Risk score</b> — how likely the encounter is a real near miss, 0–100%. 60%+ is medium, 80%+ is high.</p>
-          <p><b>Time to collision (TTC)</b> — seconds until impact if nobody reacts. Under 1.5&nbsp;s is dangerous.</p>
+          <p><b>Time to collision (TTC)</b> — seconds until impact if nobody reacts. Under 1.5&nbsp;s is <span class="danger">dangerous</span>.</p>
           <p><b>What-if</b> — the event replayed with one vehicle slowed 20% or delayed 1&nbsp;s.</p>
         </div>
       </details>

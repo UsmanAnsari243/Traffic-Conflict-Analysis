@@ -1,46 +1,36 @@
 // ECharts option builders themed to the analyst design system.
 // echarts is loaded globally from the CDN <script> in index.html.
 
+// Night Tarmac palette: paint-white data on asphalt; amber/red only for risk.
 const C = {
-  accent: "#5a2f62",        // deep aubergine data (gradients darken further)
-  accentStrong: "#3a1d40",
-  accentSoft: "rgba(90,47,98,0.14)",
-  high: "#e0502f",          // ember red
-  medium: "#f2a51f",        // marigold
-  good: "#3f8a6c",
-  ink: "#26132b",           // aubergine-black text
-  ink2: "#57475b",
-  muted: "#6c5f70",
-  grid: "rgba(38,19,43,0.08)",
-  line: "rgba(38,19,43,0.14)",
-  road: "#c8c1cb",
-  surface: "#f7f5f8",       // bar separators on frosted cards
+  accent: "#e9e5d6",        // road-paint white (data)
+  accentStrong: "#f4cf25",  // centre-line yellow (emphasis)
+  accentSoft: "rgba(233,229,214,0.14)",
+  high: "#ff5040",
+  medium: "#ff9b2f",
+  good: "#5fbf8a",
+  ink: "#f1eee3",
+  ink2: "#c2beaf",
+  muted: "#a39f93",
+  grid: "rgba(241,238,227,0.09)",
+  line: "rgba(241,238,227,0.22)",
+  road: "rgba(241,238,227,0.30)",
+  surface: "#28292b",       // bar separators on panels
 };
 
-const FONT = "Inter, system-ui, -apple-system, 'Segoe UI', sans-serif";
+const FONT = "Overpass, system-ui, -apple-system, 'Segoe UI', sans-serif";
 
-// darken a hex colour toward black by fraction f
-function darken(hex, f = 0.4) {
-  const n = parseInt(hex.slice(1), 16);
-  const r = Math.round(((n >> 16) & 255) * (1 - f));
-  const g = Math.round(((n >> 8) & 255) * (1 - f));
-  const b = Math.round((n & 255) * (1 - f));
-  return `rgb(${r},${g},${b})`;
-}
-// vertical gradient (top colour -> darker bottom) for upright bars
-const vgrad = (c, f = 0.42) =>
-  new echarts.graphic.LinearGradient(0, 0, 0, 1, [{ offset: 0, color: c }, { offset: 1, color: darken(c, f) }]);
-// horizontal gradient (darker left -> colour right) for horizontal bars
-const hgrad = (c, f = 0.42) =>
-  new echarts.graphic.LinearGradient(0, 0, 1, 0, [{ offset: 0, color: darken(c, f) }, { offset: 1, color: c }]);
+// flat fills: lane paint is opaque, so no gradients
+const vgrad = (c) => c;
+const hgrad = (c) => c;
 
 const tooltipBase = {
-  backgroundColor: "rgba(255,255,255,0.96)",
+  backgroundColor: "#303234",
   borderColor: C.line,
   borderWidth: 1,
-  padding: [8, 11],
-  textStyle: { color: C.ink, fontSize: 13, fontFamily: FONT },
-  extraCssText: "box-shadow:0 10px 28px rgba(38,19,43,.14);border-radius:8px;backdrop-filter:blur(8px);",
+  padding: [9, 12],
+  textStyle: { color: C.ink, fontSize: 13.5, fontFamily: FONT },
+  extraCssText: "box-shadow:0 8px 24px rgba(0,0,0,.5);border-radius:6px;",
 };
 
 const axisLabel = { color: C.muted, fontSize: 12, fontFamily: FONT };
@@ -60,7 +50,12 @@ export function render(el, option, height = 280) {
       ro.observe(el);
     }
   }
-  chart.setOption(option, true);
+  // bars and points draw in with a short stagger; reduced-motion users get none
+  const still = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  chart.setOption(
+    { animation: !still, animationDuration: 900, animationEasing: "cubicOut", animationDelay: (i) => i * 28, animationDurationUpdate: 400, ...option },
+    true
+  );
   return chart;
 }
 
@@ -84,7 +79,7 @@ export function stackedRisk(categories, series, { yName = "" } = {}) {
     },
     tooltip: {
       ...tooltipBase, trigger: "axis",
-      axisPointer: { type: "shadow", shadowStyle: { color: "rgba(16,21,27,0.04)" } },
+      axisPointer: { type: "shadow", shadowStyle: { color: "rgba(241,238,227,0.05)" } },
     },
     xAxis: {
       type: "category", data: categories,
@@ -94,7 +89,7 @@ export function stackedRisk(categories, series, { yName = "" } = {}) {
     },
     yAxis: {
       type: "value", name: yName, nameTextStyle: nameStyle, nameGap: 12,
-      splitLine: { lineStyle: { color: C.grid } },
+      splitLine: { lineStyle: { color: C.grid, type: "dashed" } },
       axisLabel, axisLine: { show: false }, axisTick: { show: false },
     },
     series: series.map((s) => ({
@@ -113,7 +108,7 @@ export function barList(labels, values, { suffix = "", color = C.accent, dp = 0 
     grid: { left: 4, right: 52, top: 6, bottom: 2, containLabel: true },
     tooltip: {
       ...tooltipBase, trigger: "axis",
-      axisPointer: { type: "shadow", shadowStyle: { color: "rgba(16,21,27,0.04)" } },
+      axisPointer: { type: "shadow", shadowStyle: { color: "rgba(241,238,227,0.05)" } },
       valueFormatter: (v) => `${(+v).toFixed(dp)}${suffix}`,
     },
     xAxis: { type: "value", max: max * 1.16, show: false },
@@ -126,7 +121,7 @@ export function barList(labels, values, { suffix = "", color = C.accent, dp = 0 
     series: [{
       type: "bar", data: [...values].reverse(),
       barMaxWidth: 20, barCategoryGap: "32%",
-      itemStyle: { color: hgrad(color), borderRadius: [0, 4, 4, 0] },
+      itemStyle: { color: hgrad(color), borderRadius: [0, 2, 2, 0] },
       label: {
         show: true, position: "right", distance: 8,
         color: C.ink, fontSize: 12.5, fontWeight: 600, fontFamily: FONT,
@@ -143,16 +138,16 @@ export function histogram(buckets, { xName = "", suffix = "", color = C.accent, 
   const markLines = refs.map((r) => ({
     xAxis: r.x,
     label: {
-      formatter: r.text, color: C.ink2, fontSize: 11.5, fontFamily: FONT,
-      position: "insideEndTop", backgroundColor: "rgba(255,255,255,0.88)", padding: [2, 4],
+      formatter: r.text, color: r.color || C.ink2, fontSize: 12, fontWeight: r.color ? 700 : 400, fontFamily: FONT,
+      position: "insideEndTop", backgroundColor: "rgba(40,41,43,0.92)", padding: [2, 4],
     },
-    lineStyle: { color: C.muted, type: "dashed", width: 1 },
+    lineStyle: { color: r.color || C.muted, type: "dashed", width: r.color ? 1.5 : 1 },
   }));
   return {
     grid: { left: 4, right: 14, top: 14, bottom: 4, containLabel: true },
     tooltip: {
       ...tooltipBase, trigger: "axis",
-      axisPointer: { type: "shadow", shadowStyle: { color: "rgba(16,21,27,0.04)" } },
+      axisPointer: { type: "shadow", shadowStyle: { color: "rgba(241,238,227,0.05)" } },
       formatter: (ps) => {
         const b = buckets[ps[0].dataIndex];
         return `${b.x0}${suffix}–${b.x1}${suffix}: <b>${b.c}</b> events`;
@@ -220,7 +215,7 @@ export function dumbbell(rows, { refX = 60, refText = "medium risk" } = {}) {
       },
       {
         name: "After change", type: "scatter", data: after, symbolSize: 11,
-        itemStyle: { color: C.accent, borderColor: "#fff", borderWidth: 1.5 }, z: 3,
+        itemStyle: { color: C.accentStrong, borderColor: C.surface, borderWidth: 1.5 }, z: 3,
         markLine: {
           symbol: "none", silent: true,
           data: [{ xAxis: refX, label: { formatter: refText, color: C.ink2, fontSize: 11.5, fontFamily: FONT, position: "insideEndTop" }, lineStyle: { color: C.muted, type: "dashed", width: 1 } }],
@@ -250,7 +245,7 @@ export function hotspotMap(road, grid) {
     },
     visualMap: {
       show: false, min: 0, max: maxc, dimension: 2,
-      inRange: { color: ["#b9a3bd", "#5a2f62", "#f2a51f", "#f2762a"] },
+      inRange: { color: ["#5a574c", "#c2beaf", "#ff9b2f", "#ff5040"] },
     },
     series: [
       { name: "Road", type: "scatter", data: road, symbolSize: 2, large: true,

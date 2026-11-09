@@ -11,14 +11,15 @@ import streamlit as st
 OUT = Path(__file__).resolve().parents[2] / "outputs"   # repo root, whatever folder Streamlit was started from
 
 # One accent for data, status colours only for risk level, neutrals for everything else.
-ACCENT = "#d6d4dc"           # ice silver
-ACCENT_2 = "#f0a020"          # marigold: second vehicle when two are drawn together
-HIGH = "#ef5a42"
-MEDIUM = "#f0a020"
-INK, INK_2, MUTED = "#e7e6e9", "#c3bfca", "#9a93a3"
-GRID, LINE, ROAD = "rgba(231,230,233,0.10)", "rgba(231,230,233,0.20)", "rgba(231,230,233,0.28)"
+# Night Tarmac: paint-white data on asphalt, one centre-line yellow, risk colours for risk only.
+ACCENT = "#e9e5d6"           # road-paint white
+ACCENT_2 = "#f4cf25"          # centre-line yellow: second vehicle when two are drawn together
+HIGH = "#ff5040"
+MEDIUM = "#ff9b2f"
+INK, INK_2, MUTED = "#f1eee3", "#c2beaf", "#a39f93"
+GRID, LINE, ROAD = "rgba(241,238,227,0.09)", "rgba(241,238,227,0.22)", "rgba(241,238,227,0.30)"
 LEVEL_COLORS = {"high": HIGH, "medium": MEDIUM}
-FONT = "Inter, system-ui, -apple-system, 'Segoe UI', sans-serif"
+FONT = "Overpass, system-ui, -apple-system, 'Segoe UI', sans-serif"
 
 TYPE_NAMES = {"crossing": "Crossing", "head_on": "Head-on", "rear_end": "Rear-end",
               "unsafe_lane_merge": "Unsafe lane merge"}
@@ -35,63 +36,92 @@ LEVEL_CUTS = {"medium": 60, "high": 80}
 
 CSS = """
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600&display=swap');
-:root {--serif: 'Fraunces', Georgia, 'Times New Roman', serif;}
+@import url('https://fonts.googleapis.com/css2?family=Overpass:wght@400;500;600;700;800&family=Overpass+Mono:wght@400;500&display=swap');
+:root {--mono: 'Overpass Mono', ui-monospace, Consolas, monospace; --paint: #f1eee3; --line: #f4cf25;}
+html, body, [data-testid="stApp"] {font-family: 'Overpass', system-ui, sans-serif;}
 [data-testid="stApp"], [data-testid="stAppViewContainer"] {
   background:
-    repeating-linear-gradient(90deg, rgba(231,230,233,0.03) 0 1px, transparent 1px 180px),
-    radial-gradient(560px 460px at 84% 12%, rgba(240,160,32,0.20), transparent 68%),
-    radial-gradient(360px 300px at 68% 30%, rgba(247,183,51,0.10), transparent 70%),
-    radial-gradient(640px 520px at 96% 62%, rgba(120,60,130,0.28), transparent 70%),
-    #1a0c20;
+    radial-gradient(900px 620px at 88% -8%, rgba(244,207,37,0.075), transparent 62%),
+    radial-gradient(760px 640px at -4% 104%, rgba(241,238,227,0.055), transparent 62%),
+    radial-gradient(520px 420px at 55% 46%, rgba(255,90,74,0.030), transparent 70%),
+    #151617;
   background-attachment: fixed;
 }
 [data-testid="stHeader"] {background: transparent;}
-[data-testid="stSidebar"] {
-  background:
-    radial-gradient(280px 240px at 18% 108%, rgba(240,160,32,0.22), transparent 70%),
-    linear-gradient(185deg, #24102b 0%, #12060f 100%);
-}
-::selection {background: rgba(240,160,32,0.45); color: #1a0c20;}
-.block-container {padding-top: 2.2rem; padding-bottom: 3rem; max-width: 1240px;}
-h1 {font-family: var(--serif) !important; font-size: 40px !important; font-weight: 500 !important;
-    letter-spacing: -0.015em !important; line-height: 1.1 !important; padding-bottom: 0 !important; color: #f3f1f5;}
-h1::after {content: ""; display: block; width: 56px; height: 3px; margin-top: 14px; border-radius: 2px;
-           background: linear-gradient(90deg, #f7b733, #f0a020 60%, transparent);}
-.eyebrow {font-size: 11.5px; font-weight: 600; letter-spacing: 0.22em; text-transform: uppercase; color: #f0a020;
-          margin: 0 0 8px 0;}
-.sub {color: #c3bfca; font-size: 16px; line-height: 1.6; max-width: 70ch; margin: 14px 0 26px 0;}
-.kpis {display: grid; grid-template-columns: repeat(var(--n), 1fr); background: rgba(42,21,49,0.72);
-       backdrop-filter: blur(10px); border: 1px solid rgba(231,230,233,0.12); border-radius: 14px;
-       margin-bottom: 18px; box-shadow: 0 2px 10px rgba(0,0,0,.35);}
-.kpi {padding: 16px 20px; border-left: 1px solid rgba(231,230,233,0.12); min-width: 0;}
+/* sidebar: smoked glass with the solid white edge line of a road */
+[data-testid="stSidebar"] {background: rgba(10,11,12,0.66); -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px);
+  box-shadow: inset -2px 0 0 rgba(241,238,227,0.55); border-right: 7px solid rgba(10,11,12,0.66);}
+::selection {background: #f4cf25; color: #1a1500;}
+.block-container {padding-top: 2.4rem; padding-bottom: 3rem; max-width: 1240px;}
+h1 {font-family: 'Overpass', system-ui, sans-serif !important; font-size: 46px !important; font-weight: 800 !important;
+    letter-spacing: -0.025em !important; line-height: 1.04 !important; padding-bottom: 0 !important; color: var(--paint);}
+.sub {color: #c2beaf; font-size: 16.5px; line-height: 1.6; max-width: 68ch; margin: 16px 0 28px 0;}
+.kpis {display: grid; grid-template-columns: repeat(var(--n), 1fr); border-radius: 16px; overflow: hidden; margin-bottom: 18px;
+       background-color: rgba(30,31,33,0.55); background-image: linear-gradient(180deg, rgba(255,255,255,0.07), rgba(255,255,255,0.022));
+       -webkit-backdrop-filter: blur(20px) saturate(1.2); backdrop-filter: blur(20px) saturate(1.2);
+       border: 1px solid rgba(255,255,255,0.10); box-shadow: inset 0 1px 0 rgba(255,255,255,0.10), 0 14px 36px rgba(0,0,0,0.38);}
+.kpi {padding: 18px 20px; border-left: 1px solid rgba(241,238,227,0.10); min-width: 0;}
 .kpi:first-child {border-left: none;}
-.kpi .l {font-size: 11.5px; font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase; color: #b4aebd;}
-.kpi .v {font-family: var(--serif); font-size: 30px; font-weight: 500; letter-spacing: -0.01em; color: #e7e6e9; margin-top: 4px; line-height: 1.2;
-         white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
-.kpi.lead {background: linear-gradient(150deg, #3a1d40 0%, #22102a 100%); border-radius: 14px 0 0 14px;}
-.kpi.lead .l {color: #f0a020;}
-.kpi.lead .n {color: rgba(231,230,233,0.72);}
-.kpi.lead .v {font-size: 40px; color: #f7b733;}
-.kpi .n {font-size: 13px; color: #9a93a3; margin-top: 2px;}
-.sec-t {font-family: var(--serif); font-size: 22px; font-weight: 500; letter-spacing: -0.005em; color: #f3f1f5; margin: 8px 0 0 0;}
-.sec-f {font-size: 14.5px; color: #b4aebd; margin: 3px 0 8px 0;}
-.pill {display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px;
-       font-weight: 500; white-space: nowrap;}
-.pill.high {background: rgba(239,90,66,0.22); color: #ffb3a3;}
-.pill.medium {background: rgba(240,160,32,0.22); color: #ffd488;}
-.note {background: rgba(42,21,49,0.72); border: 1px solid rgba(231,230,233,0.12); border-radius: 14px;
-       padding: 14px 18px; font-size: 15px; color: #e7e6e9; margin-bottom: 18px; line-height: 1.55;
-       border-left: 4px solid #f0a020;}
-.note b {font-weight: 600;}
-[class*="st-key-panel"] {background: rgba(42,21,49,0.72); border-radius: 14px;}
-[data-testid="stSidebar"] .brand {font-family: var(--serif); font-size: 21px; font-weight: 500; letter-spacing: -0.01em; color: #e7e6e9; margin: 0 0 2px 0;}
-[data-testid="stSidebar"] .brand-s {font-size: 13px; color: rgba(231,230,233,0.64); margin-bottom: 8px;}
+.kpi .l {font-family: var(--mono); font-size: 11.5px; font-weight: 500; letter-spacing: 0.1em; text-transform: uppercase; color: #a39f93;}
+.kpi .v {font-size: 30px; font-weight: 800; letter-spacing: -0.02em; color: var(--paint); margin-top: 8px; line-height: 1.1;
+         white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums;}
+.kpi.lead {background: linear-gradient(180deg, rgba(255,255,255,0.075), rgba(255,255,255,0.02)); box-shadow: inset 0 2px 0 #f4cf25;}
+.kpi.lead .l {color: #c2beaf;}
+.kpi.lead .n {color: #c2beaf;}
+.kpi.lead .v {font-size: 40px; color: #f4cf25;}
+/* danger figures read in red */
+.kpi.danger .v, .kpi.lead.danger .v {color: #ff5a4a;}
+.kpi.danger .l {color: #ff7060;}
+.kpi.lead.danger {box-shadow: inset 0 2px 0 #ff5040, inset 0 44px 60px -48px rgba(255,80,64,0.30);}
+.danger {color: #ff5a4a; font-weight: 700;}
+.kpi .n {font-size: 13px; color: #a39f93; margin-top: 4px;}
+.sec-t {font-size: 20px; font-weight: 700; letter-spacing: -0.01em; color: var(--paint); margin: 8px 0 0 0;}
+.sec-f {font-size: 14.5px; color: #c2beaf; margin: 4px 0 10px 0;}
+.pill {display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12.5px;
+       font-weight: 600; white-space: nowrap;}
+.pill.high {background: rgba(255,80,64,0.18); color: #ff7060;}
+.pill.medium {background: rgba(255,155,47,0.16); color: #ffd09a;}
+.note {border-radius: 16px; padding: 16px 20px; font-size: 16px; color: #c2beaf; margin-bottom: 18px; line-height: 1.55;
+       background-color: rgba(30,31,33,0.55); background-image: linear-gradient(180deg, rgba(255,255,255,0.07), rgba(255,255,255,0.022));
+       -webkit-backdrop-filter: blur(20px) saturate(1.2); backdrop-filter: blur(20px) saturate(1.2);
+       border: 1px solid rgba(255,255,255,0.10); box-shadow: inset 0 1px 0 rgba(255,255,255,0.10), 0 14px 36px rgba(0,0,0,0.38);}
+.note b {font-weight: 700; color: var(--paint);}
+[class*="st-key-panel"] {border-radius: 16px;
+       background-color: rgba(30,31,33,0.55); background-image: linear-gradient(180deg, rgba(255,255,255,0.07), rgba(255,255,255,0.022));
+       -webkit-backdrop-filter: blur(20px) saturate(1.2); backdrop-filter: blur(20px) saturate(1.2);
+       border: 1px solid rgba(255,255,255,0.10) !important; box-shadow: inset 0 1px 0 rgba(255,255,255,0.10), 0 14px 36px rgba(0,0,0,0.38);}
+/* page head with the junction scene */
+.page-head {display: flex; align-items: center; justify-content: space-between; gap: 36px; margin-bottom: 22px;}
+.page-head .head-copy {min-width: 0; flex: 1 1 auto;}
+.scene {flex: none; width: 360px; height: 148px; position: relative; overflow: hidden; border-radius: 16px;
+        background-color: rgba(30,31,33,0.55); background-image: linear-gradient(180deg, rgba(255,255,255,0.07), rgba(255,255,255,0.022));
+        border: 1px solid rgba(255,255,255,0.10); box-shadow: inset 0 1px 0 rgba(255,255,255,0.10), 0 14px 36px rgba(0,0,0,0.38);}
+.scene svg {display: block; width: 100%; height: 100%;}
+.scene .road {fill: rgba(241,238,227,0.055);}
+.scene .lane {fill: none; stroke: rgba(241,238,227,0.34); stroke-width: 1.5; stroke-dasharray: 7 9; animation: lane 1.1s linear infinite;}
+.scene .car {fill: #f1eee3;}
+.scene .car-b .car {fill: #c2beaf;}
+.scene .car-a {animation: drive-x 6s linear infinite;}
+.scene .car-b {animation: drive-y 6s linear infinite .9s;}
+.scene .halo, .scene .ring {transform-box: fill-box; transform-origin: center; opacity: 0;}
+.scene .halo {fill: rgba(255,80,64,0.16); animation: halo 6s ease-out infinite;}
+.scene .ring {fill: none; stroke: #ff5040; stroke-width: 2; animation: ring 6s ease-out infinite;}
+.scene .tag {font-family: var(--mono); font-size: 8.5px; letter-spacing: .12em; text-transform: uppercase; fill: #ff5a4a; paint-order: stroke; stroke: rgba(21,22,23,.95); stroke-width: 5px; stroke-linejoin: round; opacity: 0; animation: tag 6s ease-out infinite;}
+@keyframes lane {to {stroke-dashoffset: -16;}}
+@keyframes drive-x {from {transform: translateX(-40px);} to {transform: translateX(400px);}}
+@keyframes drive-y {from {transform: translateY(-40px);} to {transform: translateY(190px);}}
+@keyframes halo {0%, 40% {opacity: 0; transform: scale(.4);} 52% {opacity: 1; transform: scale(1);} 72%, 100% {opacity: 0; transform: scale(1.35);}}
+@keyframes ring {0%, 42% {opacity: 0; transform: scale(.3);} 52% {opacity: .95; transform: scale(.75);} 70%, 100% {opacity: 0; transform: scale(1.5);}}
+@keyframes tag {0%, 46% {opacity: 0;} 54%, 68% {opacity: 1;} 80%, 100% {opacity: 0;}}
+@media (max-width: 1100px) {.scene {display: none;}}
+@media (prefers-reduced-motion: reduce) {.scene * {animation: none !important;}}
+[data-testid="stSidebar"] .brand {font-size: 17px; font-weight: 700; letter-spacing: -0.005em; color: var(--paint); margin: 0 0 3px 0;}
+[data-testid="stSidebar"] .brand-s {font-size: 13px; color: #a39f93; margin-bottom: 10px;}
 @media (max-width: 760px) {
   .kpis {grid-template-columns: 1fr 1fr;}
-  .kpi {border-left: none; border-top: 1px solid rgba(231,230,233,0.12);}
+  .kpi {border-left: none; border-top: 1px solid rgba(241,238,227,0.10);}
   .kpi:nth-child(-n+2) {border-top: none;}
-  .kpi:nth-child(even) {border-left: 1px solid rgba(231,230,233,0.12);}
+  .kpi:nth-child(even) {border-left: 1px solid rgba(241,238,227,0.10);}
 }
 </style>
 """
@@ -168,8 +198,20 @@ def pill(level: str) -> str:
 
 
 # ---------- layout pieces ----------
-def header(title: str, subline: str):
-    st.markdown('<p class="eyebrow">Traffic conflict analysis</p>', unsafe_allow_html=True)
+JUNCTION_SCENE = """<div class="scene" aria-hidden="true"><svg viewBox="0 0 360 148" preserveAspectRatio="xMidYMid slice" focusable="false">
+<rect class="road" x="0" y="56" width="360" height="36"/><rect class="road" x="162" y="0" width="36" height="148"/>
+<path class="lane" d="M0 74H156M204 74H360"/><path class="lane" d="M180 0V50M180 98V148"/>
+<circle class="halo" cx="180" cy="74" r="36"/><circle class="ring" cx="180" cy="74" r="30"/>
+<g class="car-a"><rect class="car" x="-16" y="67" width="32" height="14" rx="4"/></g>
+<g class="car-b"><rect class="car" x="173" y="-16" width="14" height="32" rx="4"/></g>
+<text class="tag" x="180" y="22" text-anchor="middle">conflict point</text></svg></div>"""
+
+
+def header(title: str, subline: str, scene: bool = False):
+    if scene:   # title + subline on the left, the animated junction illustration on the right
+        st.markdown(f'<div class="page-head"><div class="head-copy"><h1>{title}</h1>'
+                    f'<p class="sub">{subline}</p></div>{JUNCTION_SCENE}</div>', unsafe_allow_html=True)
+        return
     st.title(title)
     st.markdown(f'<p class="sub">{subline}</p>', unsafe_allow_html=True)
 
@@ -177,9 +219,9 @@ def header(title: str, subline: str):
 def kpis(items: list[tuple[str, str, str]], lead: int = 0):
     """items: (label, value, note). lead: index of the figure that answers the page's question."""
     cells = "".join(
-        f'<div class="kpi{" lead" if i == lead else ""}"><div class="l">{l}</div>'
+        f'<div class="kpi{" lead" if i == lead else ""}{" danger" if tone == "danger" else ""}"><div class="l">{l}</div>'
         f'<div class="v">{v}</div><div class="n">{n}</div></div>'
-        for i, (l, v, n) in enumerate(items))
+        for i, (l, v, n, *rest) in enumerate(items) for tone in [rest[0] if rest else ""])
     st.markdown(f'<div class="kpis" style="--n:{len(items)}">{cells}</div>', unsafe_allow_html=True)
 
 
@@ -208,7 +250,7 @@ def chart(fig: go.Figure, height: int = 280, legend: bool = False, ygrid: bool =
         paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
         font=dict(family=FONT, size=12, color=INK_2), showlegend=legend,
         legend=dict(orientation="h", x=0, y=1.02, yanchor="bottom", title_text="", font_size=13),
-        hoverlabel=dict(bgcolor="#2a1531", bordercolor=LINE, font=dict(family=FONT, size=13, color=INK)),
+        hoverlabel=dict(bgcolor="#303234", bordercolor=LINE, font=dict(family=FONT, size=13, color=INK)),
         bargap=0.22, hovermode="closest")
     fig.update_xaxes(automargin=True, showgrid=False, zeroline=False, linecolor=ROAD, ticks="", title_font_size=12,
                      title_font_color=MUTED)
@@ -217,10 +259,10 @@ def chart(fig: go.Figure, height: int = 280, legend: bool = False, ygrid: bool =
     st.plotly_chart(fig, width="stretch", theme=None, config={"displayModeBar": False})
 
 
-def ref_line(fig: go.Figure, x: float, text: str):
-    fig.add_vline(x=x, line=dict(color=MUTED, width=1, dash="dash"))
+def ref_line(fig: go.Figure, x: float, text: str, color: str | None = None):
+    fig.add_vline(x=x, line=dict(color=color or MUTED, width=1.5 if color else 1, dash="dash"))
     fig.add_annotation(x=x, y=1, yref="paper", text=text, showarrow=False, xanchor="left", xshift=4,
-                       yanchor="top", font=dict(size=12, color=INK_2), bgcolor="rgba(26,12,32,0.9)")
+                       yanchor="top", font=dict(size=12, color=color or INK_2), bgcolor="rgba(21,22,23,0.9)")
 
 
 def bar_list(labels, values, height: int = 240, suffix: str = "") -> go.Figure:

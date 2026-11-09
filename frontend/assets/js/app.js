@@ -7,6 +7,7 @@ import { renderOverview } from "./views/overview.js";
 import { renderCompare } from "./views/compare.js";
 import { renderHotspots } from "./views/hotspots.js";
 import { renderWhatif } from "./views/whatif.js";
+import { animateNumbers } from "./views/ui.js";
 
 const ICONS = {
   overview: '<path d="M4 13h7V4H4v9Zm0 7h7v-5H4v5Zm9 0h7V11h-7v9Zm0-16v5h7V4h-7Z"/>',
@@ -90,6 +91,7 @@ function renderCurrent() {
   window.scrollTo(0, 0);
   if (v.ready && v.render) {
     v.render(viewEl);
+    animateNumbers(viewEl);
   } else {
     viewEl.innerHTML = placeholder(v);
   }
@@ -118,6 +120,15 @@ async function main() {
 
   onSceneChange(() => renderCurrent());
   window.addEventListener("hashchange", renderCurrent);
+
+  // glass spotlight: panels read the cursor position as CSS variables
+  viewEl.addEventListener("pointermove", (e) => {
+    const card = e.target.closest && e.target.closest(".panel, .kpis, .callout");
+    if (!card) return;
+    const r = card.getBoundingClientRect();
+    card.style.setProperty("--mx", `${e.clientX - r.left}px`);
+    card.style.setProperty("--my", `${e.clientY - r.top}px`);
+  });
 }
 
 main();

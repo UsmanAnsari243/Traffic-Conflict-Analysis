@@ -48,17 +48,7 @@ export const compare = () => state.data?.compare || null;
 export const fmtInt = (n) =>
   n == null ? "—" : Math.round(n).toLocaleString("en-US");
 
-export const fmtPct = (frac, dp = 0) =>
-  frac == null ? "—" : `${(frac * 100).toFixed(dp)}%`;
-
-export const fmtPctRaw = (val, dp = 0) =>
-  val == null ? "—" : `${val.toFixed(dp)}%`;
-
 export const fmtTtc = (s) => (s == null ? "—" : `${s.toFixed(1)} s`);
-
-export function levelClass(level) {
-  return level === "high" ? "high" : level === "medium" ? "medium" : "low";
-}
 
 export function capitalize(s) {
   return s ? s.charAt(0).toUpperCase() + s.slice(1) : s;

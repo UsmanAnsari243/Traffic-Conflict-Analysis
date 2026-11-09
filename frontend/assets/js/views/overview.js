@@ -29,15 +29,15 @@ export function renderOverview(root) {
 
   const lede = callout(
     `<span class="lede">In short:</span> the system found <b>${fmtInt(n)}</b> moments where two vehicles were on course to collide.
-     <b>${fmtInt(ov.n_high)}</b> of them (${pctOf(ov.n_high, n)}) are high risk, and <b>${fmtInt(ov.n_danger)}</b>
-     came within ${danger} seconds of impact. The most common situation is <b>${ov.top_type.name.toLowerCase()}</b>
+     <span class="danger">${fmtInt(ov.n_high)} of them (${pctOf(ov.n_high, n)}) are high risk</span>, and <span class="danger">${fmtInt(ov.n_danger)}
+     came within ${danger} seconds of impact</span>. The most common situation is <b>${ov.top_type.name.toLowerCase()}</b>
      traffic (${fmtInt(ov.top_type.count)} events).`
   );
 
   const kpiItems = [
-    { label: "High-risk events", value: `<span class="num">${fmtInt(ov.n_high)}</span>`, note: `of ${fmtInt(n)} conflicts` },
+    { label: "High-risk events", value: `<span class="num">${fmtInt(ov.n_high)}</span>`, note: `of ${fmtInt(n)} conflicts`, tone: "danger" },
     { label: "Conflicts per minute", value: `<span class="num">${ov.conflicts_per_min}</span>`, note: "across the whole scene" },
-    { label: "Closest call", value: `<span class="num">${fmtTtc(ov.closest_ttc)}</span>`, note: "shortest time to collision" },
+    { label: "Closest call", value: `<span class="num">${fmtTtc(ov.closest_ttc)}</span>`, note: "shortest time to collision", tone: ov.closest_ttc != null && ov.closest_ttc < danger ? "danger" : "" },
     { label: "Typical risk score", value: `<span class="num">${ov.median_risk}%</span>`, note: "median of all events" },
     { label: "Most common type", value: esc(ov.top_type.name), note: `${pctOf(ov.top_type.count, n)} of events` },
   ];
@@ -80,7 +80,7 @@ export function renderOverview(root) {
     title: "How close did vehicles get",
     find: `${fmtInt(ov.n_danger)} events (${pctOf(ov.n_danger, n)}) dropped below ${danger} s to impact.`,
     height: 250,
-    option: histogram(ov.ttc_hist, { xName: "time to collision (s), 6 = 6 or more", refs: [{ x: danger, text: "danger zone ←" }] }),
+    option: histogram(ov.ttc_hist, { xName: "time to collision (s), 6 = 6 or more", refs: [{ x: danger, text: "danger zone ←", color: C.high }] }),
   });
 
   // riskiest events
@@ -91,7 +91,7 @@ export function renderOverview(root) {
         <td>${pill(e.level, capitalize(e.level))}</td>
         <td class="strong">${esc(e.type)}</td>
         <td class="num">${esc(e.when)}</td>
-        <td class="num" data-sort="${e.ttc == null ? -1 : e.ttc}">${e.ttc == null ? "—" : e.ttc.toFixed(1) + " s"}</td>
+        <td class="num${e.ttc != null && e.ttc < danger ? " danger" : ""}" data-sort="${e.ttc == null ? -1 : e.ttc}">${e.ttc == null ? "—" : e.ttc.toFixed(1) + " s"}</td>
         <td>${esc(e.reason)}</td>
       </tr>`
     )
@@ -117,7 +117,7 @@ export function renderOverview(root) {
     </section>`;
 
   root.innerHTML =
-    pageHead("Overview", sub) +
+    pageHead("Overview", sub, { scene: true }) +
     lede +
     kpis(kpiItems, 0) +
     `<div class="grid c21">${whenPanel.html}${typePanel.html}</div>` +

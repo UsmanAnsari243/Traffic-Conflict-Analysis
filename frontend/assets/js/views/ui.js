@@ -1,12 +1,60 @@
 // Small HTML-building helpers shared by every view.
-import { fmtInt } from "../data.js";
 
 export function esc(s) {
   return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 }
 
-export function pageHead(title, sub) {
-  return `<div class="page-head"><h1>${esc(title)}</h1>${sub ? `<p class="sub">${sub}</p>` : ""}</div>`;
+export function pageHead(title, sub, { scene = false } = {}) {
+  const copy = `<h1>${esc(title)}</h1>${sub ? `<p class="sub">${sub}</p>` : ""}`;
+  return scene
+    ? `<div class="page-head has-scene"><div class="head-copy">${copy}</div>${junctionScene()}</div>`
+    : `<div class="page-head">${copy}</div>`;
+}
+
+// Authored illustration: two vehicles cross a junction and nearly meet; a red ring
+// pulses at the conflict point. Pure SVG + CSS, decorative (aria-hidden).
+export function junctionScene() {
+  return `<div class="scene" aria-hidden="true">
+    <svg viewBox="0 0 360 148" preserveAspectRatio="xMidYMid slice" focusable="false">
+      <rect class="road" x="0" y="56" width="360" height="36"/>
+      <rect class="road" x="162" y="0" width="36" height="148"/>
+      <path class="lane" d="M0 74H156M204 74H360"/>
+      <path class="lane" d="M180 0V50M180 98V148"/>
+      <circle class="halo" cx="180" cy="74" r="36"/>
+      <circle class="ring" cx="180" cy="74" r="30"/>
+      <g class="car-a"><rect class="car" x="-16" y="67" width="32" height="14" rx="4"/></g>
+      <g class="car-b"><rect class="car" x="173" y="-16" width="14" height="32" rx="4"/></g>
+      <text class="tag" x="180" y="22" text-anchor="middle">conflict point</text>
+    </svg>
+  </div>`;
+}
+
+// Count numbers up once when a view mounts (skipped for reduced motion).
+export function animateNumbers(root) {
+  if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  root.querySelectorAll(".k-value").forEach((el) => {
+    const original = el.innerHTML;
+    const m = el.textContent.trim().match(/^([\d,]*\.?\d+)(\s*[%s]?)$/);
+    if (!m) return;
+    const end = parseFloat(m[1].replace(/,/g, ""));
+    const dp = (m[1].split(".")[1] || "").length;
+    const suffix = m[2];
+    const t0 = performance.now();
+    const dur = 900;
+    const fmt = (v) => v.toLocaleString("en-US", { minimumFractionDigits: dp, maximumFractionDigits: dp }) + suffix;
+    const tick = (now) => {
+      const p = Math.min(1, (now - t0) / dur);
+      const eased = 1 - Math.pow(1 - p, 4);
+      if (p < 1) {
+        el.textContent = fmt(end * eased);
+        requestAnimationFrame(tick);
+      } else {
+        el.innerHTML = original;
+      }
+    };
+    el.textContent = fmt(0);
+    requestAnimationFrame(tick);
+  });
 }
 
 const INFO_ICON =
@@ -21,7 +69,7 @@ export function kpis(items, lead = 0) {
   const cells = items
     .map(
       (it, i) =>
-        `<div class="kpi${i === lead ? " lead" : ""}">
+        `<div class="kpi${i === lead ? " lead" : ""}${it.tone === "danger" ? " danger" : ""}">
           <div class="k-label">${esc(it.label)}</div>
           <div class="k-value">${it.value}</div>
           <div class="k-note">${esc(it.note || "")}</div>
@@ -137,5 +185,3 @@ export function enhanceTable(tableEl, { search } = {}) {
     });
   }
 }
-
-export { fmtInt };

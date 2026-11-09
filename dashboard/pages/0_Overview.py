@@ -17,22 +17,23 @@ ttc = ev.min_ttc.replace([np.inf, -np.inf], np.nan)
 n_danger = int((ttc < ui.TTC_DANGER).sum())
 
 ui.header("Overview", f"{ui.scene_label(scene)} · {n:,} conflict events found in "
-                      f"{minutes:.0f} minutes of traffic ({traj.track_id.nunique():,} vehicles)")
+                      f"{minutes:.0f} minutes of traffic ({traj.track_id.nunique():,} vehicles)", scene=True)
 if n == 0:
     ui.note("No conflicts were detected in this scene. Every vehicle kept a safe distance.")
     st.stop()
 
 top_type = ev.type_name.value_counts()
 ui.note(f"<b>In short:</b> the system found <b>{n:,}</b> moments where two vehicles were on course to collide. "
-        f"<b>{n_high:,}</b> of them ({n_high / n:.0%}) are high risk. "
-        f"<b>{n_danger:,}</b> came within {ui.TTC_DANGER} seconds of impact. "
+        f'<span class="danger">{n_high:,} of them ({n_high / n:.0%}) are high risk</span>. '
+        f'<span class="danger">{n_danger:,} came within {ui.TTC_DANGER} seconds of impact</span>. '
         f"The most common situation is <b>{top_type.index[0].lower()}</b> traffic "
         f"({top_type.iloc[0]:,} events).")
 
 ui.kpis([
-    ("High-risk events", f"{n_high:,}", f"of {n:,} conflicts"),
+    ("High-risk events", f"{n_high:,}", f"of {n:,} conflicts", "danger"),
     ("Conflicts per minute", f"{n / max(minutes, 1e-9):.1f}", "across the whole scene"),
-    ("Closest call", ui.fmt_ttc(ttc.min()) if ttc.notna().any() else "—", "shortest time to collision"),
+    ("Closest call", ui.fmt_ttc(ttc.min()) if ttc.notna().any() else "—", "shortest time to collision",
+     "danger" if ttc.notna().any() and ttc.min() < ui.TTC_DANGER else ""),
     ("Typical risk score", f"{ev.risk_peak.median():.0f}%", "median of all events"),
     ("Most common type", top_type.index[0], f"{top_type.iloc[0] / n:.0%} of events"),
 ])
@@ -84,7 +85,7 @@ with right, ui.panel():
                                  hovertemplate="%{x} s: %{y} events<extra></extra>"))
     fig.update_xaxes(title="time to collision (s), 6 = 6 or more", range=[0, 6.1])
     fig.update_yaxes(title="events")
-    ui.ref_line(fig, ui.TTC_DANGER, "danger zone ←")
+    ui.ref_line(fig, ui.TTC_DANGER, "danger zone ←", color=ui.HIGH)
     ui.chart(fig, height=250)
 
 # ---- riskiest events ----
