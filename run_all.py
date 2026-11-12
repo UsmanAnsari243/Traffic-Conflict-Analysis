@@ -1,6 +1,10 @@
-"""One command: run all tests, then launch the dashboard and open it in the browser.
+"""One command: run all tests, then open both dashboards in the browser.
 
-Usage:  python run_all.py [--port 8501] [--skip-tests]
+  - Main dashboard (Simulation, Compare, Hotspots, What-if, Model evidence): http://localhost:8000
+  - Streamlit dashboard (event explorer, extra pages):                       http://localhost:8501
+
+The dashboards open first; the tests then run in this window and print their result.
+Usage:  python run_all.py [--skip-tests] [--no-streamlit]      Press Ctrl+C to stop.
 """
 import argparse
 import subprocess
@@ -18,7 +22,7 @@ def step(msg):
     print(f"\n=== {msg} ===", flush=True)
 
 
-def wait_until_up(url, timeout=60):
+def wait_until_up(url, timeout=90):
     end = time.time() + timeout
     while time.time() < end:
         try:
@@ -29,40 +33,45 @@ def wait_until_up(url, timeout=60):
     return False
 
 
+def open_when_ready(url, name):
+    if wait_until_up(url):
+        print(f"{name} is live at {url}", flush=True)
+        webbrowser.open(url)
+    else:
+        print(f"{name} did not start in time.", file=sys.stderr)
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--port", type=int, default=8501)
     ap.add_argument("--skip-tests", action="store_true")
+    ap.add_argument("--no-streamlit", action="store_true")
     args = ap.parse_args()
 
-    if not args.skip_tests:
-        step("Running tests (pytest)")
-        if subprocess.run([sys.executable, "-m", "pytest", "-q"], cwd=ROOT).returncode != 0:
-            print("\nTests failed. Not deploying.", file=sys.stderr)
-            return 1
-        print("All tests passed.")
+    if not (ROOT / "frontend" / "data" / "dashboard.json").exists():
+        print("frontend/data/dashboard.json is missing. Run: python scripts/export_dashboard_data.py", file=sys.stderr)
+        return 1
 
-    step("Launching dashboard")
-    url = f"http://localhost:{args.port}"
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "streamlit", "run", "dashboard/app.py",
-         "--server.port", str(args.port), "--server.headless", "true"],
-        cwd=ROOT,
-    )
-
-    def open_when_ready():
-        if wait_until_up(url):
-            print(f"\nDashboard is live at {url}", flush=True)
-            webbrowser.open(url)
-        else:
-            print("Dashboard did not start in time.", file=sys.stderr)
-
-    threading.Thread(target=open_when_ready, daemon=True).start()
+    step("Launching dashboards")
+    procs = [subprocess.Popen([sys.executable, "-m", "http.server", "8000", "-d", "frontend"], cwd=ROOT,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)]
+    threading.Thread(target=open_when_ready, args=("http://localhost:8000", "Main dashboard"), daemon=True).start()
+    if not args.no_streamlit:
+        procs.append(subprocess.Popen([sys.executable, "-m", "streamlit", "run", "dashboard/app.py",
+                                       "--server.port", "8501", "--server.headless", "true"], cwd=ROOT))
+        threading.Thread(target=open_when_ready, args=("http://localhost:8501", "Streamlit dashboard"), daemon=True).start()
+    print("\nPress Ctrl+C in this window to stop everything.")
     try:
-        return proc.wait()
+        if not args.skip_tests:
+            step("Running tests (pytest) - dashboards are already open")
+            code = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"], cwd=ROOT).returncode
+            print("\nALL TESTS PASSED" if code == 0 else "\nSOME TESTS FAILED - scroll up for details. Dashboards stay open.", flush=True)
+        procs[0].wait()
     except KeyboardInterrupt:
-        proc.terminate()
-        return 0
+        pass
+    finally:
+        for p in procs:
+            p.terminate()
+    return 0
 
 
 if __name__ == "__main__":

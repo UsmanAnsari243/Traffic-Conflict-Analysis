@@ -7,6 +7,8 @@ import { renderOverview } from "./views/overview.js";
 import { renderCompare } from "./views/compare.js";
 import { renderHotspots } from "./views/hotspots.js";
 import { renderWhatif } from "./views/whatif.js";
+import { renderEvidence } from "./views/evidence.js";
+import { renderSimulation } from "./views/simulation.js";
 import { animateNumbers } from "./views/ui.js";
 
 const ICONS = {
@@ -14,15 +16,19 @@ const ICONS = {
   events: '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>',
   hotspots: '<path d="M12 21s-7-5.2-7-11a7 7 0 0 1 14 0c0 5.8-7 11-7 11Z"/><circle cx="12" cy="10" r="2.5"/>',
   whatif: '<path d="M4 7h11M4 7l3-3M4 7l3 3"/><path d="M20 17H9m11 0-3-3m3 3-3 3"/>',
+  evidence: '<circle cx="12" cy="12" r="9"/><path d="m8 12.5 3 3 5-6"/>',
+  sim: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9.5 5 2.5-5 2.5Z"/>',
   compare: '<path d="M8 3 4 7l4 4"/><path d="M4 7h12"/><path d="m16 21 4-4-4-4"/><path d="M20 17H8"/>',
 };
 
 const VIEWS = [
   { id: "overview", label: "Overview", icon: "overview", render: renderOverview, ready: true },
+  { id: "simulation", label: "Simulation", icon: "sim", render: renderSimulation, ready: true },
   { id: "compare", label: "Compare scenarios", icon: "compare", render: renderCompare, ready: true },
   { id: "events", label: "Event explorer", icon: "events", ready: false },
   { id: "hotspots", label: "Hotspots", icon: "hotspots", render: renderHotspots, ready: true },
   { id: "whatif", label: "What-if analysis", icon: "whatif", render: renderWhatif, ready: true },
+  { id: "evidence", label: "Model evidence", icon: "evidence", render: renderEvidence, ready: true },
 ];
 
 const viewEl = document.getElementById("view");

@@ -70,9 +70,9 @@ export function disposeAll(root) {
 // ===================== builders =====================
 
 // Vertical stacked bars: high + medium risk by category.
-export function stackedRisk(categories, series, { yName = "" } = {}) {
+export function stackedRisk(categories, series, { yName = "", left = 6 } = {}) {
   return {
-    grid: { left: 6, right: 14, top: 34, bottom: 6, containLabel: true },
+    grid: { left, right: 14, top: 34, bottom: 6, containLabel: true },
     legend: {
       show: true, top: 0, right: 0, itemWidth: 10, itemHeight: 10, itemGap: 16,
       icon: "roundRect", textStyle: { color: C.ink2, fontSize: 12.5, fontFamily: FONT },
@@ -88,7 +88,7 @@ export function stackedRisk(categories, series, { yName = "" } = {}) {
       axisLabel: { ...axisLabel, interval: 0, hideOverlap: true },
     },
     yAxis: {
-      type: "value", name: yName, nameTextStyle: nameStyle, nameGap: 12,
+      type: "value", name: yName, nameTextStyle: { ...nameStyle, align: "left" }, nameGap: 12,
       splitLine: { lineStyle: { color: C.grid, type: "dashed" } },
       axisLabel, axisLine: { show: false }, axisTick: { show: false },
     },

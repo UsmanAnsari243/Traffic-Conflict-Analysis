@@ -1,0 +1,9 @@
+,threshold,pr_auc,precision,recall,f1,event_recall,event_precision,false_alarms_per_min,median_lead_s,caught_1s_early,pr_auc_change
+all features (reference),66.0,0.545,0.526,0.58,0.551,0.776,0.504,5.9,1.6,0.641,0.0
+without time to collision,63.6,0.477,0.54,0.492,0.515,0.712,0.512,4.9,1.8,0.603,-0.068
+without distance (gap),62.9,0.532,0.491,0.594,0.538,0.776,0.486,6.3,2.1,0.641,-0.014
+"without speeds (relative, closing, max)",69.6,0.484,0.532,0.47,0.499,0.814,0.534,5.1,0.9,0.397,-0.061
+without direction and sideways motion,80.7,0.449,0.603,0.401,0.482,0.603,0.588,3.05,1.25,0.423,-0.097
+without braking,64.8,0.548,0.546,0.596,0.57,0.782,0.536,5.15,1.8,0.609,0.003
+"without road context (junction zone, density)",62.1,0.503,0.498,0.504,0.501,0.724,0.466,5.55,1.6,0.545,-0.043
+with lane-change flag (simulation only),66.0,0.545,0.526,0.58,0.551,0.776,0.504,5.9,1.6,0.641,-0.0

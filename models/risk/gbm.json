@@ -1,6 +1,35 @@
 {
-  "threshold": 19.113944124212395,
-  "val_f1": 0.5626792976569388,
+  "threshold": 32.78688524590164,
+  "val_f1": 0.651090342179256,
+  "label": "label_ssm",
+  "train_scenes": [
+    "safe_interaction_s1",
+    "safe_interaction_s4",
+    "safe_interaction_s5",
+    "safe_interaction_s6",
+    "safe_interaction_s8",
+    "potentially_dangerous_s1",
+    "potentially_dangerous_s4",
+    "potentially_dangerous_s5",
+    "potentially_dangerous_s6",
+    "potentially_dangerous_s8",
+    "near_miss_s1",
+    "near_miss_s4",
+    "near_miss_s5",
+    "near_miss_s6",
+    "near_miss_s8",
+    "after_intervention_s1",
+    "after_intervention_s4",
+    "after_intervention_s5",
+    "after_intervention_s6",
+    "after_intervention_s8"
+  ],
+  "val_scenes": [
+    "safe_interaction_s2",
+    "potentially_dangerous_s2",
+    "near_miss_s2",
+    "after_intervention_s2"
+  ],
   "test_scenes": [
     "safe_interaction_s3",
     "potentially_dangerous_s3",

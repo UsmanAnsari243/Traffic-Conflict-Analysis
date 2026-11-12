@@ -1,45 +1,100 @@
-"""Computes precision, recall, F1, false-positive rate vs the TTC/PET baseline on held-out scenes."""
+"""Evaluate the risk score against TTC baselines on held-out scenes (never used for training or tuning).
+
+Writes evaluation/results/:
+  risk_vs_baseline.csv              per moment, label = our TTC drops below 1.5 s within 2 s
+  risk_vs_baseline_sumo_labels.csv  per moment, label = SUMO's own conflict log flags the pair within 2 s
+  event_level_vs_sumo.csv           per conflict: caught?, how early, false alarms per minute (SUMO ground truth)
+  calibration.csv / calibration_sumo_labels.csv   real conflict rate inside each risk band
+  classification_check.csv          do 'unsafe lane merge' events really involve lane changes?
+"""
 import json
 import sys
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
-from sklearn.metrics import confusion_matrix
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 from evaluation.baselines.ttc_pet_baseline import ttc_baseline
+from evaluation.metrics import best_threshold, event_eval, scores
+from traffic_conflict.risk.dataset import load_features
+from traffic_conflict.risk.events import extract_events
+from traffic_conflict.risk.ground_truth import load_ground_truth
 from traffic_conflict.risk.scorer import MLScorer, rule_score
+from traffic_conflict.utils.config import get, scenes_for
+
+OUT = ROOT / "evaluation" / "results"
+OUT.mkdir(parents=True, exist_ok=True)
+TTC = get("risk", "baseline", "ttc_threshold_s", default=1.5)
+LOOKBACK = get("risk", "ground_truth", "lookback_s", default=5.0)
+MODELS = {"ML risk score (trained on TTC label)": "models/risk/gbm_ttc", "ML risk score (trained on SUMO label)": "models/risk/gbm"}
+
+va, te = load_features(scenes_for("val")), load_features(scenes_for("test"))
+gt = pd.concat([load_ground_truth(s) for s in scenes_for("test")], ignore_index=True)
+minutes = len(scenes_for("test")) * get("simulation", "end_s", default=300) / 60
+
+# continuous scores for every scored method; higher = more dangerous
+score_cols = {"Rule-based score": rule_score}
+for name, stem in MODELS.items():
+    if (ROOT / f"{stem}.joblib").exists():
+        m = MLScorer.load(ROOT / f"{stem}.joblib")
+        score_cols[name] = m.score
+for df in (va, te):
+    for name, fn in score_cols.items():
+        df[name] = fn(df)
+    df["-TTC"] = -df["ttc_capped"]
 
 
-def scores(y, pred):
-    tn, fp, fn, tp = confusion_matrix(y, pred, labels=[0, 1]).ravel()
-    p = tp / max(tp + fp, 1)
-    r = tp / max(tp + fn, 1)
-    return {"precision": p, "recall": r, "f1": 2 * p * r / max(p + r, 1e-9),
-            "fpr": fp / max(fp + tn, 1), "tp": tp, "fp": fp, "fn": fn}
+def moment_table(label):
+    """Per-moment table. Scored methods use the threshold that maximises F1 on VALIDATION scenes for this label."""
+    rows = {f"Baseline: TTC now < {t} s": scores(te[label], ttc_baseline(te, t), -te["ttc_capped"])
+            for t in (TTC, 2.5, 3.5)}
+    for name in [*score_cols]:
+        thr = best_threshold(va[label], va[name])
+        rows[f"{name} (thr {thr:.0f})"] = scores(te[label], te[name] >= thr, te[name])
+    return pd.DataFrame(rows).T.round(3)
 
 
-meta = json.load(open("models/risk/gbm.json"))
-f = pd.read_parquet("data/processed/features/features.parquet")
-te = f[f.scene_id.isin(meta["test_scenes"])].copy()
-te["risk"] = MLScorer.load("models/risk/gbm.joblib").score(te)
+tab_a, tab_b = moment_table("label"), moment_table("label_ssm")
+tab_a.to_csv(OUT / "risk_vs_baseline.csv")
+tab_b.to_csv(OUT / "risk_vs_baseline_sumo_labels.csv")
+print("== Per moment, label = our TTC drops < 1.5 s within 2 s\n", tab_a.to_string())
+print("\n== Per moment, label = SUMO flags the pair within 2 s\n", tab_b.to_string())
 
-rows = {
-    "Baseline: TTC now < 1.5 s": scores(te.label, ttc_baseline(te)),
-    "Rule-based score >= 60": scores(te.label, rule_score(te) >= 60),
-    "ML risk score": scores(te.label, te.risk >= meta["threshold"]),
-}
-early = te[(te.label == 1) & (te.ttc >= 1.5)]      # conflicts the baseline cannot see yet
-table = pd.DataFrame(rows).T.round(3)
-print(table.to_string())
-bands = pd.cut(te.risk, [0, 10, 30, 60, 80, 100.01], include_lowest=True)
-calib = te.groupby(bands, observed=True).label.agg(moments="size", conflict_rate="mean").round(3)
-print("\nCalibration (real conflict rate per risk band):")
-print(calib.to_string())
-print(f"\nEarly warnings: ML catches {(early.risk >= meta['threshold']).mean():.0%} of "
-      f"{len(early)} future conflicts that TTC has not flagged yet (baseline: 0%).")
-Path("evaluation/results").mkdir(parents=True, exist_ok=True)
-table.to_csv("evaluation/results/risk_vs_baseline.csv")
-calib.to_csv("evaluation/results/calibration.csv")
+# event level against SUMO's conflicts, each method at its validation-optimal threshold for the SUMO label
+alerts = {f"Baseline: TTC now < {t} s": te.ttc < t for t in (TTC, 2.5, 3.5)}
+for name in score_cols:
+    thr = best_threshold(va["label_ssm"], va[name])
+    alerts[f"{name} (thr {thr:.0f})"] = te[name] >= thr
+ev_rows = {k: event_eval(te, a, gt, minutes, LOOKBACK) for k, a in alerts.items()}
+tab_c = pd.DataFrame(ev_rows).T
+tab_c = tab_c.astype({"sumo_conflicts": int, "caught": int, "alert_episodes": int}).round(3)
+tab_c.to_csv(OUT / "event_level_vs_sumo.csv")
+print(f"\n== Per SUMO conflict ({len(gt)} in {len(scenes_for('test'))} test scenes, {minutes:.0f} min)\n", tab_c.to_string())
+print("   SUMO conflicts by measure:", gt.measure.value_counts().to_dict())
+
+# calibration: does 'risk 80%' mean ~80% of such moments become conflicts?
+for name, label, fname in [(list(MODELS)[0], "label", "calibration.csv"), (list(MODELS)[1], "label_ssm", "calibration_sumo_labels.csv")]:
+    if name in score_cols:
+        bands = pd.cut(te[name], [0, 10, 30, 60, 80, 100.01], include_lowest=True)
+        cal = te.groupby(bands, observed=True)[label].agg(moments="size", conflict_rate="mean").round(3)
+        cal.to_csv(OUT / fname)
+        print(f"\nCalibration of '{name}' vs {label}:\n", cal.to_string())
+
+# early warning: conflicts the TTC baseline cannot see yet (TTC still >= threshold now)
+main = list(score_cols)[-1]
+thr = best_threshold(va["label"], va[list(score_cols)[1] if len(score_cols) > 1 else main])
+early = te[(te.label == 1) & (te.ttc >= TTC)]
+ew = (early[list(score_cols)[1] if len(score_cols) > 1 else main] >= thr).mean() if len(early) else np.nan
+print(f"\nEarly warnings: ML flags {ew:.0%} of {len(early)} future conflicts whose TTC is still >= {TTC} s (baseline: 0%).")
+
+# does the 'unsafe lane merge' class match real lane changes? (SUMO knows the lanes, the classifier does not)
+cls_model = list(score_cols)[-1]
+cls_thr = best_threshold(va["label_ssm"], va[cls_model])          # this model's own alert threshold
+ev = extract_events(te.assign(risk=te[cls_model]), threshold=cls_thr,
+                    min_steps=get("risk", "events", "min_steps", default=3))
+chk = ev.groupby("conflict_type").agg(events=("event_id", "size"), with_lane_change=("lane_change", "mean")).round(3)
+chk.to_csv(OUT / "classification_check.csv")
+print(f"\nShare of events where a vehicle changed lane in the last 2 s, by predicted type:\n", chk.to_string())

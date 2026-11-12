@@ -19,7 +19,7 @@ export function renderWhatif(root) {
 
   const lede = callout(
     `<span class="lede">How this works:</span> each risky event is replayed with one vehicle changed —
-     driving 20% slower, or arriving 1 second later — and the model scores it again.
+     driving 20% slower, or yielding and arriving 1 second later — and the model scores it again.
      <b>${w.defused} of ${w.n}</b> events drop below the medium-risk line with the best change.`
   );
 
@@ -66,9 +66,29 @@ export function renderWhatif(root) {
       </table></div>
     </section>`;
 
+  let minCut = "";
+  const mc = w.min_cut;
+  if (mc && mc.n) {
+    const mrows = mc.rows.map((r) => `<tr>
+        <td class="num">${esc(r.when)}</td><td class="strong">${esc(r.type)}</td><td>${esc(r.vehicle)}</td>
+        <td class="num">${r.cut == null ? "no slowdown up to 50% is enough" : "-" + r.cut + "%"}</td>
+        <td class="num">${r.before == null ? "—" : r.before + "%"}</td>
+        <td class="num">${r.after == null ? "—" : r.after + "%"}</td></tr>`).join("");
+    minCut = `<section class="panel pad-lg">
+      ${sectionHead("Smallest slowdown that defuses each event",
+        `${mc.fixable} of ${mc.n} events can be brought under ${cuts.medium}% risk by slowing one vehicle` +
+        (mc.median != null ? ` — the median cut needed is <b>${mc.median}%</b>.` : "."))}
+      <div class="table-wrap"><table class="data">
+        <thead><tr><th class="num">At</th><th>Type</th><th>Vehicle slowed</th><th class="num">Speed cut needed</th>
+        <th class="num">Risk before</th><th class="num">Risk after</th></tr></thead><tbody>${mrows}</tbody></table></div>
+      <p class="caption">Slowdown starts 2 s before the conflict, in 5% steps up to 50%. Timing changes (delay) help conflicts between
+      vehicles on crossing or opposing paths, but not a car closing in on a stopped queue; slowing helps both.</p>
+    </section>`;
+  }
+
   root.innerHTML =
     pageHead("What-if analysis", sub) + lede + kpis(kpiItems, 0) +
-    `<div class="grid c32">${dumb.html}${by.html}</div>` + table;
+    `<div class="grid c32">${dumb.html}${by.html}</div>` + minCut + table;
 
   dumb.mount(root, render);
   by.mount(root, render);

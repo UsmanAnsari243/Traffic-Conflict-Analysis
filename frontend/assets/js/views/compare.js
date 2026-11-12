@@ -33,7 +33,7 @@ export function renderCompare(root) {
   const kpiItems = per.map((p) => ({
     label: p.name,
     value: `<span class="num">${fmtInt(p.high)}</span>`,
-    note: `high-risk of ${fmtInt(p.events)} events`,
+    note: `high-risk of ${fmtInt(p.events)} events` + (p.sumo == null ? "" : ` · SUMO log: ${fmtInt(p.sumo)}`),
   }));
 
   // charts
@@ -44,7 +44,7 @@ export function renderCompare(root) {
     option: stackedRisk(names, [
       { name: "High risk", data: per.map((p) => p.high), color: C.high },
       { name: "Medium risk", data: per.map((p) => p.medium), color: C.medium, top: true },
-    ], { yName: "events per run" }),
+    ], { yName: "events per run", left: 20 }),
   });
 
   const share = chartPanel({
@@ -64,6 +64,7 @@ export function renderCompare(root) {
         <td class="num">${fmtInt(r.high)}</td>
         <td class="num">${fmtInt(r.medium)}</td>
         <td class="num">${r.median_risk == null ? "—" : Math.round(r.median_risk) + "%"}</td>
+        <td class="num">${r.sumo == null ? "—" : fmtInt(r.sumo)}</td>
       </tr>`
     )
     .join("");
@@ -75,7 +76,7 @@ export function renderCompare(root) {
         <thead><tr>
           <th>Scenario</th><th>Run</th>
           <th class="num">Conflicts</th><th class="num">High risk</th>
-          <th class="num">Medium risk</th><th class="num">Median risk score</th>
+          <th class="num">Medium risk</th><th class="num">Median risk score</th><th class="num" title="Conflicts flagged by SUMO's own safety log, independent of this model">SUMO-confirmed</th>
         </tr></thead>
         <tbody>${rows}</tbody>
       </table></div>

@@ -2,6 +2,7 @@
 import ast
 import math
 import re
+import sys
 from pathlib import Path
 
 import pandas as pd
@@ -31,8 +32,12 @@ FACTOR_NAMES = {
     "in_zone": "Inside the junction",
 }
 INTERVENTION_NAMES = {"slow_down": "Slow down 20%", "delay": "Delay 1 s"}
-TTC_DANGER = 1.5      # configs/risk.yaml baseline.ttc_threshold_s
-LEVEL_CUTS = {"medium": 60, "high": 80}
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from traffic_conflict.utils.config import get  # noqa: E402
+
+TTC_DANGER = get("risk", "baseline", "ttc_threshold_s", default=1.5)
+_levels = get("risk", "risk_levels", default={"medium": 0.25, "high": 0.60})
+LEVEL_CUTS = {"medium": round(100 * _levels["medium"]), "high": round(100 * _levels["high"])}
 
 CSS = """
 <style>
@@ -164,6 +169,19 @@ def load_trajectories(scene: str) -> pd.DataFrame:
 def load_counterfactuals(scene: str) -> pd.DataFrame | None:
     path = OUT / scene / "counterfactuals.csv"
     return pd.read_csv(path) if path.exists() else None
+
+
+@st.cache_data
+def load_min_intervention(scene: str) -> pd.DataFrame | None:
+    path = OUT / scene / "min_intervention.csv"
+    return pd.read_csv(path) if path.exists() else None
+
+
+@st.cache_data
+def load_result(name: str) -> pd.DataFrame | None:
+    """A table from evaluation/results/ (written by scripts/evaluate.py and compare_models.py)."""
+    path = Path(__file__).resolve().parents[2] / "evaluation" / "results" / name
+    return pd.read_csv(path, index_col=0) if path.exists() else None
 
 
 def parse_factors(text: str) -> dict[str, float]:

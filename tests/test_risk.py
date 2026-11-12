@@ -39,4 +39,4 @@ def test_ml_scorer_and_levels(tmp_path):
     scorer.save(tmp_path / "m.joblib")
     s = MLScorer.load(tmp_path / "m.joblib").score(f[FEATURES])
     assert s[f.label == 1].mean() > 50 > s[f.label == 0].mean()
-    assert list(risk_level(pd.Series([10, 40, 70, 95]))) == ["safe", "low", "medium", "high"]
+    assert list(risk_level(pd.Series([5, 15, 40, 80]))) == ["safe", "low", "medium", "high"]   # cuts from configs/risk.yaml

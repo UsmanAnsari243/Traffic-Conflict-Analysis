@@ -3,12 +3,14 @@ from pathlib import Path
 
 import pandas as pd
 
-from ..counterfactual.interventions import compare, delay, slow_down
+from ..counterfactual.interventions import compare, delay, minimum_slowdown, slow_down
 from ..explainability.explainer import RiskExplainer
 from ..metrics.pairs import build_pairs
+from ..metrics.pet import event_pets
 from ..risk.events import extract_events
 from ..risk.features import add_features
 from ..risk.scorer import MLScorer, risk_level
+from ..utils.config import get
 
 
 def score_trajectories(traj: pd.DataFrame, scorer: MLScorer, zone=None) -> pd.DataFrame:
@@ -18,28 +20,40 @@ def score_trajectories(traj: pd.DataFrame, scorer: MLScorer, zone=None) -> pd.Da
 
 
 def analyse(traj: pd.DataFrame, model_path: str, out_dir: str, zone=None,
-            event_threshold: float = 60, n_counterfactuals: int = 10):
-    """Stages 04-08 for one scene. Writes every table the dashboard reads."""
+            event_threshold: float | None = None, n_counterfactuals: int = 10,
+            min_steps: int | None = None, ground_truth: pd.DataFrame | None = None):
+    """Stages 04-08 for one scene. Writes every table the dashboard reads.
+
+    zone: junction polygon(s) for the road-context feature. ground_truth: SUMO's own conflict list (simulation only).
+    """
+    event_threshold = event_threshold or get("risk", "events", "risk_threshold", default=60)
+    min_steps = min_steps or get("risk", "events", "min_steps", default=3)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     scorer = MLScorer.load(model_path)
     pairs = score_trajectories(traj, scorer, zone)
-    events = extract_events(pairs, threshold=event_threshold)
+    events = extract_events(pairs, threshold=event_threshold,
+                            max_gap_s=get("risk", "events", "max_gap_s", default=0.5), min_steps=min_steps)
+    if ground_truth is not None:
+        ground_truth.to_csv(out / "ground_truth.csv", index=False)
     if events.empty:
         traj.to_csv(out / "trajectories.csv", index=False)
         return pairs, events
+    events["pet"] = event_pets(traj, events)
     events["risk_level"] = risk_level(events.risk_peak).astype(str)
     expl = RiskExplainer(scorer.model).explain(events)
     events = events.merge(expl, on="event_id")
 
     score_fn = lambda tj: score_trajectories(tj, scorer, zone)
-    cf = []
+    cf, min_cut = [], []
     for _, ev in events.nlargest(n_counterfactuals, "risk_peak").iterrows():
         cf.append(compare(traj, ev, slow_down, score_fn, factor=0.8))
         cf.append(compare(traj, ev, delay, score_fn, seconds=1.0))
+        min_cut.append(minimum_slowdown(traj, ev, score_fn, target=event_threshold))
 
     traj.to_csv(out / "trajectories.csv", index=False)
     pairs.to_parquet(out / "pairs.parquet", index=False)
     events.to_csv(out / "events.csv", index=False)
     pd.DataFrame(cf).to_csv(out / "counterfactuals.csv", index=False)
+    pd.DataFrame(min_cut).to_csv(out / "min_intervention.csv", index=False)
     return pairs, events

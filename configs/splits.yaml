@@ -1,0 +1,7 @@
+# Which simulation seeds are used for what. Scenes are named <scenario>_s<seed>.
+# demo seeds never enter training or evaluation: they are what the dashboard shows.
+scenarios: [safe_interaction, potentially_dangerous, near_miss, after_intervention]
+train_seeds: [1, 4, 5, 6, 8]
+val_seeds: [2]
+test_seeds: [3]
+demo_seeds: [7, 11]

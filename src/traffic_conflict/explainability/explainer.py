@@ -1,4 +1,5 @@
 """Produces contributing factors (SHAP feature attribution) and a human-readable summary."""
+import numpy as np
 import pandas as pd
 import shap
 
@@ -35,3 +36,21 @@ class RiskExplainer:
             out.append({"event_id": ev.event_id, "primary_factor": top.index[0] if len(top) else "",
                         "factors": dict(top.round(3)), "summary": summary})
         return pd.DataFrame(out)
+
+
+def full_contributions(model, rows: pd.DataFrame):
+    """Every feature's SHAP contribution (positive AND negative) for each row, plus the model's base value.
+
+    Returns (contributions DataFrame with one column per feature, base_value). Contributions are in log-odds;
+    base + sum(contributions) is the log-odds of the risk score, so a waterfall chart ends at the real score.
+    """
+    ex = shap.TreeExplainer(model)
+    sv = ex.shap_values(rows[FEATURES])
+    base = float(np.ravel(ex.expected_value)[0])
+    return pd.DataFrame(sv, columns=FEATURES, index=rows.index), base
+
+
+def global_importance(model, rows: pd.DataFrame) -> pd.Series:
+    """Mean |SHAP| per feature over `rows`: which inputs drive the risk score overall."""
+    contrib, _ = full_contributions(model, rows)
+    return contrib.abs().mean().sort_values(ascending=False)

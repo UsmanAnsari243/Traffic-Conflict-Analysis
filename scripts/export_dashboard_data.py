@@ -13,6 +13,7 @@ import ast
 import json
 import math
 import re
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -24,8 +25,12 @@ OUT = ROOT / "outputs"
 DEST = ROOT / "frontend" / "data" / "dashboard.json"
 
 # ---- shared constants (kept in step with dashboard/components/ui.py) ----
-TTC_DANGER = 1.5
-LEVEL_CUTS = {"medium": 60, "high": 80}
+sys.path.insert(0, str(ROOT / "src"))
+from traffic_conflict.utils.config import get  # noqa: E402
+
+TTC_DANGER = get("risk", "baseline", "ttc_threshold_s", default=1.5)
+_levels = get("risk", "risk_levels", default={"medium": 0.25, "high": 0.60})
+LEVEL_CUTS = {"medium": round(100 * _levels["medium"]), "high": round(100 * _levels["high"])}
 CELL = 20  # metres per hotspot cell
 SCENARIOS = ["safe_interaction", "potentially_dangerous", "near_miss", "after_intervention"]
 SCENARIO_NAMES = {s: s.replace("_", " ").capitalize() for s in SCENARIOS}
@@ -208,7 +213,23 @@ def build_whatif(scene: str, ev: pd.DataFrame) -> dict | None:
         "after": rnd(r.risk_after, 0), "change": str(r.name),
     } for r in best.head(15).itertuples()]
 
+    min_cut = None
+    mp = OUT / scene / "min_intervention.csv"
+    if mp.exists():
+        mi = pd.read_csv(mp)
+        if len(mi):
+            fixable = mi.min_slowdown_pct.notna()
+            mi = mi.merge(ev[["event_id", "type_name", "t_peak"]], on="event_id", how="left")
+            min_cut = {
+                "n": int(len(mi)), "fixable": int(fixable.sum()),
+                "median": rnd(mi.min_slowdown_pct.median(), 0) if fixable.any() else None,
+                "rows": [{"when": fmt_time(r.t_peak), "type": str(r.type_name), "vehicle": f"#{int(r.vehicle)}",
+                          "cut": rnd(r.min_slowdown_pct, 0), "before": rnd(r.risk_before, 0), "after": rnd(r.risk_after, 0)}
+                         for r in mi.sort_values("risk_before", ascending=False).itertuples()],
+            }
+
     return {
+        "min_cut": min_cut,
         "empty": False, "n": n, "defused": defused,
         "avg_cut": rnd(best.reduction_pct.mean(), 0),
         "avg_before": rnd(best.risk_before.mean(), 0),
@@ -224,7 +245,7 @@ def build_compare(scene_rows: list[dict]) -> dict | None:
     if df.empty:
         return None
     order = [s for s in SCENARIOS if s in df.scenario.values]
-    per = df.groupby("scenario")[["events", "high", "medium", "median_risk"]].mean().reindex(order)
+    per = df.groupby("scenario")[["events", "high", "medium", "median_risk", "sumo"]].mean().reindex(order)
     runs = df.groupby("scenario").size()
 
     summary = None
@@ -242,14 +263,42 @@ def build_compare(scene_rows: list[dict]) -> dict | None:
         "per_scenario": [{
             "scenario": s, "name": SCENARIO_NAMES[s],
             "events": rnd(r.events, 0), "high": rnd(r.high, 0), "medium": rnd(r.medium, 0),
-            "median_risk": rnd(r.median_risk, 0), "runs": int(runs[s]),
+            "median_risk": rnd(r.median_risk, 0), "runs": int(runs[s]), "sumo": rnd(r.sumo, 0),
         } for s, r in per.iterrows()],
         "share": [{"name": SCENARIO_NAMES[s], "share": rnd(v, 1)} for s, v in share.items()],
         "runs": [{
             "scenario": SCENARIO_NAMES[r["scenario"]], "scene": scene_label(r["scene"]),
             "events": r["events"], "high": r["high"], "medium": r["medium"],
-            "median_risk": rnd(r["median_risk"], 0),
+            "median_risk": rnd(r["median_risk"], 0), "sumo": r.get("sumo"),
         } for r in sorted(scene_rows, key=lambda x: (x["scenario"], x["scene"])) if r["scenario"] in SCENARIOS],
+    }
+
+
+def build_evidence() -> dict | None:
+    """Evaluation tables (held-out scenes, SUMO ground truth) so the frontend can show how well the model works."""
+    res = ROOT / "evaluation" / "results"
+    if not (res / "event_level_vs_sumo.csv").exists():
+        return None
+
+    def table(name, index_name):
+        p = res / name
+        if not p.exists():
+            return []
+        df = pd.read_csv(p)
+        df = df.rename(columns={df.columns[0]: index_name})
+        return [{k: (rnd(v, 3) if isinstance(v, (int, float, np.floating, np.integer)) else v) for k, v in r.items()}
+                for r in df.to_dict("records")]
+
+    shap_rows = table("shap_global.csv", "feature")
+    for r in shap_rows:
+        r["name"] = FACTOR_NAMES.get(r["feature"], r["feature"])
+    return {
+        "event_level": table("event_level_vs_sumo.csv", "method"),
+        "moment_level": table("risk_vs_baseline_sumo_labels.csv", "method"),
+        "calibration": table("calibration_sumo_labels.csv", "band"),
+        "models": table("model_comparison.csv", "model"),
+        "ablation": table("ablation.csv", "variant"),
+        "shap": shap_rows,
     }
 
 
@@ -270,9 +319,12 @@ def main() -> None:
                            usecols=["t", "track_id", "x", "y", "speed"])
         scenario = scene.rsplit("_s", 1)[0]
         has_video = (OUT / scene / "annotated.mp4").exists()
+        gt_path = OUT / scene / "ground_truth.csv"
+        n_sumo = int(len(pd.read_csv(gt_path))) if gt_path.exists() else None
 
         index.append({"id": scene, "label": scene_label(scene), "scenario": scenario,
-                      "events": len(ev), "has_video": has_video})
+                      "events": len(ev), "has_video": has_video,
+                      "sumo_conflicts": n_sumo})
         overview[scene] = build_overview(scene, ev, traj)
         hotspots[scene] = build_hotspots(scene, ev, traj)
         wf = build_whatif(scene, ev)
@@ -284,6 +336,7 @@ def main() -> None:
             "events": len(ev), "high": int((ev.risk_level == "high").sum()),
             "medium": int((ev.risk_level == "medium").sum()),
             "median_risk": float(ev.risk_peak.median()) if len(ev) else 0.0,
+            "sumo": n_sumo,
         })
 
     payload = {
@@ -295,6 +348,7 @@ def main() -> None:
         "overview": overview,
         "hotspots": hotspots,
         "whatif": whatif,
+        "evidence": build_evidence(),
     }
 
     DEST.parent.mkdir(parents=True, exist_ok=True)

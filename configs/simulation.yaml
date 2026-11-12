@@ -1,3 +1,12 @@
 sumo_binary: sumo           # use sumo-gui to watch scenarios
 scenarios_dir: simulation/sumo/scenarios
+network: simulation/sumo/networks/grid.net.xml
 step_length: 0.1
+end_s: 300
+junction_half_size_m: 10    # square around each junction centre that counts as "inside the junction" (road context)
+ssm:                        # SUMO surrogate-safety device, logs conflicts independently of our own code
+  range_m: 50
+  extra_time_s: 5
+  log_ttc_s: 3.0
+  log_drac_ms2: 3.0
+  log_pet_s: 2.0
