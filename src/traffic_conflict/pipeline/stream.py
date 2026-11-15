@@ -13,7 +13,11 @@ from typing import Any
 import cv2
 import numpy as np
 import pandas as pd
-from ultralytics import YOLO
+
+try:
+    from ultralytics import YOLO
+except ImportError:
+    YOLO = None
 
 from ..metrics.ttc import ttc_2d
 from ..risk.scorer import MLScorer, rule_score
@@ -46,6 +50,8 @@ class LiveConflictDetector:
         self.homography = homography
 
         # Load YOLO tracker
+        if YOLO is None:
+            raise ImportError("ultralytics is required for LiveConflictDetector. Install with: pip install ultralytics")
         try:
             self.detector = YOLO(weights)
         except Exception:
