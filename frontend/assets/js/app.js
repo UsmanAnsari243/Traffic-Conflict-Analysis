@@ -8,6 +8,7 @@ import { renderCompare } from "./views/compare.js";
 import { renderHotspots } from "./views/hotspots.js";
 import { renderWhatif } from "./views/whatif.js";
 import { renderEvidence } from "./views/evidence.js";
+import { renderEvents } from "./views/events.js";
 import { renderSimulation } from "./views/simulation.js";
 import { animateNumbers } from "./views/ui.js";
 
@@ -25,7 +26,7 @@ const VIEWS = [
   { id: "overview", label: "Overview", icon: "overview", render: renderOverview, ready: true },
   { id: "simulation", label: "Simulation", icon: "sim", render: renderSimulation, ready: true },
   { id: "compare", label: "Compare scenarios", icon: "compare", render: renderCompare, ready: true },
-  { id: "events", label: "Event explorer", icon: "events", ready: false },
+  { id: "events", label: "Event explorer", icon: "events", render: renderEvents, ready: true },
   { id: "hotspots", label: "Hotspots", icon: "hotspots", render: renderHotspots, ready: true },
   { id: "whatif", label: "What-if analysis", icon: "whatif", render: renderWhatif, ready: true },
   { id: "evidence", label: "Model evidence", icon: "evidence", render: renderEvidence, ready: true },

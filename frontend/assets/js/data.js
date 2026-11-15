@@ -44,6 +44,7 @@ export const hotspotsOf = (id = state.sceneId) => state.data?.hotspots?.[id] || 
 export const whatifOf = (id = state.sceneId) => state.data?.whatif?.[id] || null;
 export const compare = () => state.data?.compare || null;
 export const evidence = () => state.data?.evidence || null;
+export const eventsOf = (id = state.sceneId) => state.data?.events?.[id] || null;
 
 // ---------- formatting ----------
 export const fmtInt = (n) =>

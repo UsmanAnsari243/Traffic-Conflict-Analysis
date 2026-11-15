@@ -274,6 +274,52 @@ def build_compare(scene_rows: list[dict]) -> dict | None:
     }
 
 
+def build_events(scene_name: str, ev: pd.DataFrame, traj: pd.DataFrame) -> dict:
+    """Per-event detail data for the Event Explorer view."""
+    if ev.empty:
+        return {"events": [], "traj": []}
+
+    # Downsample trajectory for JSON size: keep points near events
+    t_ranges = [(r.t_start - 3, r.t_end + 3) for r in ev.itertuples()]
+    mask = pd.Series(False, index=traj.index)
+    for t0, t1 in t_ranges:
+        mask |= (traj.t >= t0) & (traj.t <= t1)
+    window = traj[mask]
+    # Further thin if too many points (keep every Nth)
+    if len(window) > 8000:
+        window = window.iloc[:: max(len(window) // 8000, 1)]
+
+    def to_id(val):
+        try:
+            return int(val) if str(val).isdigit() else str(val)
+        except Exception:
+            return str(val)
+
+    traj_list = [{"t": rnd(r.t, 2), "track_id": to_id(r.track_id),
+                  "x": rnd(r.x, 2), "y": rnd(r.y, 2), "speed": rnd(r.speed, 3)}
+                 for r in window.itertuples()]
+
+    event_list = []
+    for r in ev.sort_values("risk_peak", ascending=False).itertuples():
+        factors = parse_factors(r.factors) if hasattr(r, "factors") else {}
+        event_list.append({
+            "event_id": str(r.event_id), "track_id_a": to_id(r.track_id_a), "track_id_b": to_id(r.track_id_b),
+            "t_start": rnd(r.t_start, 2), "t_end": rnd(r.t_end, 2), "t_peak": rnd(r.t_peak, 2),
+            "risk_peak": rnd(r.risk_peak, 1), "risk_level": str(r.risk_level),
+            "min_ttc": rnd(r.min_ttc, 2), "distance": rnd(r.distance, 2),
+            "closing_speed": rnd(r.closing_speed, 3),
+            "type_name": str(r.type_name), "reason": str(r.reason),
+            "x_a": rnd(r.x_a, 2) if hasattr(r, "x_a") else None,
+            "y_a": rnd(r.y_a, 2) if hasattr(r, "y_a") else None,
+            "x_b": rnd(r.x_b, 2) if hasattr(r, "x_b") else None,
+            "y_b": rnd(r.y_b, 2) if hasattr(r, "y_b") else None,
+            "primary_factor": str(r.primary_factor) if hasattr(r, "primary_factor") else "",
+            "factors": {k: rnd(v, 4) for k, v in factors.items()} if factors else {},
+        })
+
+    return {"events": event_list, "traj": traj_list}
+
+
 def build_evidence() -> dict | None:
     """Evaluation tables (held-out scenes, SUMO ground truth) so the frontend can show how well the model works."""
     res = ROOT / "evaluation" / "results"
@@ -311,7 +357,7 @@ def main() -> None:
     if not scenes:
         raise SystemExit("No scenes with events.csv found under outputs/")
 
-    index, overview, hotspots, whatif, compare_rows = [], {}, {}, {}, []
+    index, overview, hotspots, whatif, compare_rows, events_data = [], {}, {}, {}, [], {}
 
     for scene in scenes:
         ev = load_events(scene)
@@ -330,6 +376,7 @@ def main() -> None:
         wf = build_whatif(scene, ev)
         if wf is not None:
             whatif[scene] = wf
+        events_data[scene] = build_events(scene, ev, traj)
 
         compare_rows.append({
             "scenario": scenario, "scene": scene,
@@ -348,6 +395,7 @@ def main() -> None:
         "overview": overview,
         "hotspots": hotspots,
         "whatif": whatif,
+        "events": events_data,
         "evidence": build_evidence(),
     }
 
