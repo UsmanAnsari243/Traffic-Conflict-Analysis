@@ -10,6 +10,7 @@ import { renderWhatif } from "./views/whatif.js";
 import { renderEvidence } from "./views/evidence.js";
 import { renderEvents } from "./views/events.js";
 import { renderSimulation } from "./views/simulation.js";
+import { renderPlayground } from "./views/playground.js";
 import { animateNumbers } from "./views/ui.js";
 
 const ICONS = {
@@ -17,6 +18,7 @@ const ICONS = {
   events: '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>',
   hotspots: '<path d="M12 21s-7-5.2-7-11a7 7 0 0 1 14 0c0 5.8-7 11-7 11Z"/><circle cx="12" cy="10" r="2.5"/>',
   whatif: '<path d="M4 7h11M4 7l3-3M4 7l3 3"/><path d="M20 17H9m11 0-3-3m3 3-3 3"/>',
+  playground: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
   evidence: '<circle cx="12" cy="12" r="9"/><path d="m8 12.5 3 3 5-6"/>',
   sim: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9.5 5 2.5-5 2.5Z"/>',
   compare: '<path d="M8 3 4 7l4 4"/><path d="M4 7h12"/><path d="m16 21 4-4-4-4"/><path d="M20 17H8"/>',
@@ -27,6 +29,7 @@ const VIEWS = [
   { id: "simulation", label: "Simulation", icon: "sim", render: renderSimulation, ready: true },
   { id: "compare", label: "Compare scenarios", icon: "compare", render: renderCompare, ready: true },
   { id: "events", label: "Event explorer", icon: "events", render: renderEvents, ready: true },
+  { id: "playground", label: "Model sandbox", icon: "playground", render: renderPlayground, ready: true },
   { id: "hotspots", label: "Hotspots", icon: "hotspots", render: renderHotspots, ready: true },
   { id: "whatif", label: "What-if analysis", icon: "whatif", render: renderWhatif, ready: true },
   { id: "evidence", label: "Model evidence", icon: "evidence", render: renderEvidence, ready: true },
