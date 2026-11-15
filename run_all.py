@@ -55,8 +55,7 @@ def main():
         return 1
 
     step("Launching dashboard")
-    procs = [subprocess.Popen([PY, "-m", "http.server", "8000", "-d", "frontend"], cwd=ROOT,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)]
+    procs = [subprocess.Popen([PY, "-m", "http.server", "8000", "-d", "frontend"], cwd=ROOT)]
     threading.Thread(target=open_when_ready, args=("http://localhost:8000", "Main dashboard"), daemon=True).start()
     if args.streamlit and not args.no_streamlit:
         procs.append(subprocess.Popen([PY, "-m", "streamlit", "run", "dashboard/app.py",
@@ -68,7 +67,10 @@ def main():
             step("Running tests (pytest) - dashboard is already open")
             code = subprocess.run([PY, "-m", "pytest", "-q", "-p", "no:cacheprovider"], cwd=ROOT).returncode
             print("\nALL TESTS PASSED" if code == 0 else "\nSOME TESTS FAILED - scroll up for details. Dashboard stays open.", flush=True)
-        procs[0].wait()
+        while procs[0].poll() is None:
+            time.sleep(1)
+        if procs[0].returncode != 0:
+            print(f"\nWeb server exited (code {procs[0].returncode}). Make sure port 8000 is not in use.", file=sys.stderr)
     except KeyboardInterrupt:
         pass
     finally:
