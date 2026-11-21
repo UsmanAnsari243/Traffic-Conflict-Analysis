@@ -91,16 +91,16 @@ def run_pipeline_worker(job_id: str, video_path: str, calib_path: str | None = N
 
         pairs, events = analyse(traj, str(model_p) if model_p.exists() else None, str(out_dir), event_threshold=30.0)
 
-        # 4. Render Annotated Video
+        # 4. Render Annotated Video with Multi-Vehicle Risk & Speed HUD
         JOBS[job_id]["progress"] = 85
-        JOBS[job_id]["step"] = "Rendering annotated video with collision warning overlays..."
+        JOBS[job_id]["step"] = "Rendering annotated video with multi-vehicle speed & risk HUD..."
 
         annotated_mp4 = out_dir / "annotated.mp4"
-        if len(events):
-            render_video(video_path, tracks, events, str(annotated_mp4))
-        else:
-            # Copy original if no conflicts to annotate
-            shutil.copyfile(video_path, annotated_mp4)
+        try:
+            render_video(video_path, tracks, events, str(annotated_mp4), traj=traj, pairs=pairs)
+        except Exception:
+            if not annotated_mp4.exists():
+                shutil.copyfile(video_path, annotated_mp4)
 
         # 5. Build Final Report
         JOBS[job_id]["progress"] = 100

@@ -46,4 +46,4 @@ stats = {"scene": scene, "video_fps": fps, "processing_fps": proc_fps, "frames":
 Path("evaluation/results").mkdir(parents=True, exist_ok=True)
 json.dump(stats, open(f"evaluation/results/video_stats_{scene}.json", "w"), indent=2)
 if len(events):
-    render_video(args.video, tracks, events, f"outputs/{scene}/annotated.mp4")
+    render_video(args.video, tracks, events, f"outputs/{scene}/annotated.mp4", traj=traj, pairs=pairs)

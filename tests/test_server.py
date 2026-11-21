@@ -180,3 +180,28 @@ def test_api_export_report_endpoints():
     assert out_json["accident_probability"] == 45.0
 
 
+def test_render_video_multi_vehicle_hud(tmp_path):
+    from traffic_conflict.utils.visualization import render_video
+    video_p = "data/samples/demo_traffic.mp4"
+    if not Path(video_p).exists():
+        return
+    out_mp4 = tmp_path / "test_annotated.mp4"
+    tracks = pd.DataFrame([
+        {"frame": 0, "track_id": 1, "cls": "car", "x1": 100, "y1": 100, "x2": 200, "y2": 200},
+        {"frame": 0, "track_id": 2, "cls": "car", "x1": 300, "y1": 100, "x2": 400, "y2": 200},
+    ])
+    traj = pd.DataFrame([
+        {"frame": 0, "track_id": 1, "speed": 12.0},
+        {"frame": 0, "track_id": 2, "speed": 15.0},
+    ])
+    pairs = pd.DataFrame([
+        {"frame": 0, "track_id_a": 1, "track_id_b": 2, "risk": 75.0, "ttc_capped": 1.2, "distance": 8.0},
+    ])
+    events = pd.DataFrame()
+
+    render_video(video_p, tracks, events, str(out_mp4), traj=traj, pairs=pairs)
+    assert out_mp4.exists()
+    assert out_mp4.stat().st_size > 0
+
+
+
