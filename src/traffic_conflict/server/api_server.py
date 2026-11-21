@@ -350,6 +350,10 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
             if data_file.exists():
                 return self._serve_custom_file(data_file)
 
+        # Health check probes (Docker, orchestrators, load balancers)
+        if path in ("/health", "/api/v1/health"):
+            return self._send_json({"status": "ok", "service": "traffic_conflict_ai"})
+
         # API: Status
         if path == "/api/status":
             job_id = query.get("job_id", [""])[0]
