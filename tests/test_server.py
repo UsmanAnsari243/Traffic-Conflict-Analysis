@@ -39,6 +39,7 @@ def test_build_report_dict(tmp_path):
         "closing_speed": 12.0,
         "conflict_type": "rear_end",
         "summary": "Dangerous tailgating with high closing velocity.",
+        "factors": {"ttc_capped": 1.5, "closing_speed": 0.5},
     }])
     pairs = pd.DataFrame()
     traj = pd.DataFrame([{"t": 1.0, "track_id": 1}, {"t": 1.0, "track_id": 2}])
@@ -50,7 +51,123 @@ def test_build_report_dict(tmp_path):
     assert report["total_conflicts"] == 1
     assert len(report["events"]) == 1
     assert report["events"][0]["track_a"] == 1
-    assert len(report["primary_factors"]) > 0
+    # primary factors come from the events' SHAP attributions, not placeholder text
+    assert [f["feature"] for f in report["primary_factors"]] == ["ttc_capped", "closing_speed"]
+    assert report["primary_factors"][0]["impact"].startswith("75%")
+
+
+def test_report_rating_uses_shared_tiers():
+    traj = pd.DataFrame([{"t": 1.0, "track_id": 1}])
+    pairs = pd.DataFrame([{"risk": 12.0, "track_id_a": 1, "track_id_b": 2, "t": 1.0, "ttc": 4.0,
+                           "distance": 9.0, "closing_speed": 1.0}])
+    rep = _build_report_dict("j", "x.mp4", pd.DataFrame(), pairs, traj, fps=25.0)
+    assert rep["overall_rating"] == "LOW RISK"          # 10 <= 12 < 30 (configs/risk.yaml)
+    assert rep["total_conflicts"] == 0                  # below 'medium' is not an incident
+    assert rep["primary_factors"] == [] and rep["interventions"] == []
+
+
+def _handler(path="/", headers=None):
+    import io
+    from unittest.mock import MagicMock
+    from traffic_conflict.server.api_server import TrafficApiHandler
+    h = TrafficApiHandler.__new__(TrafficApiHandler)
+    h.path = path
+    h.headers = headers or {}
+    h.wfile = io.BytesIO()
+    h.send_response = MagicMock()
+    h.send_header = MagicMock()
+    h.end_headers = MagicMock()
+    h.send_error = MagicMock()
+    return h
+
+
+def test_static_serving_blocks_path_traversal():
+    h = _handler("/outputs/../src/traffic_conflict/server/api_server.py")
+    h.do_GET()
+    h.send_error.assert_called_once()
+    assert h.send_error.call_args[0][0] == 403
+    h2 = _handler("/data/%2e%2e/requirements.txt")
+    h2.do_GET()
+    assert h2.send_error.call_args[0][0] == 403
+
+
+def test_frontend_data_files_are_served():
+    """/data/dashboard.json lives in frontend/data/, not the repo's data/: it must fall through, not 404."""
+    import json
+    h = _handler("/data/dashboard.json")
+    h.do_GET = h.do_GET   # real handler; SimpleHTTPRequestHandler needs these attributes
+    h.directory = str(Path(__file__).resolve().parents[1] / "frontend")
+    h.request_version = "HTTP/1.1"
+    h.command = "GET"
+    h.do_GET()
+    h.send_error.assert_not_called()
+    h.send_response.assert_called_with(200)
+    assert json.loads(h.wfile.getvalue())["generated_at"]
+
+
+def test_range_requests(tmp_path):
+    f = tmp_path / "clip.mp4"
+    f.write_bytes(bytes(range(100)))
+    h = _handler(headers={"Range": "bytes=-10"})
+    h._serve_custom_file(f)
+    h.send_response.assert_called_with(206)
+    assert h.wfile.getvalue() == bytes(range(90, 100))      # suffix range = last 10 bytes
+    h = _handler(headers={"Range": "bytes=10-19"})
+    h._serve_custom_file(f)
+    assert h.wfile.getvalue() == bytes(range(10, 20))
+    h = _handler(headers={"Range": "bytes=500-"})
+    h._serve_custom_file(f)
+    h.send_response.assert_called_with(416)
+
+
+def test_analyze_rejects_unknown_or_escaping_filename():
+    import io
+    import json
+    for name in ("../../requirements.txt", "does_not_exist.mp4", ""):
+        body = json.dumps({"job_id": "x", "filename": name}).encode()
+        h = _handler(headers={"Content-Length": str(len(body))})
+        h.rfile = io.BytesIO(body)
+        h._handle_analyze()
+        assert json.loads(h.wfile.getvalue())["error"]
+        h.send_response.assert_called_with(400)
+
+
+def test_kinematic_gate():
+    from traffic_conflict.risk.scorer import kinematic_adjust
+    inf = np.inf
+    f = pd.DataFrame([
+        # parked next to parked: model says 70 -> impossible
+        dict(distance=3.0, closing_speed=0.0, ttc_2d=inf, miss_distance=3.0, speed_a=0.0, speed_b=0.0),
+        # adjacent-lane overtake: closing but will clear by 4.5 m -> capped below medium
+        dict(distance=12.0, closing_speed=3.0, ttc_2d=inf, miss_distance=4.5, speed_a=10.0, speed_b=13.0),
+        # car pulling out across the path: model missed it, TTC 1.0 s -> floored to high
+        dict(distance=8.0, closing_speed=8.0, ttc_2d=1.0, miss_distance=0.5, speed_a=8.0, speed_b=2.0),
+        # ordinary risky following, untouched
+        dict(distance=10.0, closing_speed=2.0, ttc_2d=4.0, miss_distance=0.2, speed_a=12.0, speed_b=10.0),
+    ])
+    r = kinematic_adjust(f, [70.0, 65.0, 5.0, 42.0])
+    assert r[0] == 0.0
+    assert r[1] < 30
+    assert r[2] >= 60
+    assert r[3] == 42.0
+
+
+def test_fast_close_pass_is_flagged():
+    """Oncoming car passing 3.6 m (centre to centre) away at 150 km/h closing: no collision course, still a near miss."""
+    from traffic_conflict.risk.scorer import kinematic_adjust
+    f = pd.DataFrame([dict(distance=18.0, closing_speed=42.0, ttc_2d=np.inf, miss_distance=3.6, t_closest=0.42,
+                           speed_a=6.0, speed_b=45.0)])
+    assert kinematic_adjust(f, [4.6])[0] >= 30
+
+
+def test_short_high_risk_moment_becomes_an_event():
+    """A head-on pass lasts 0.2 s (2 moments at 10 Hz): below min_steps, but kept when its peak is 'high'."""
+    from traffic_conflict.risk.events import extract_events
+    f = pd.DataFrame({"scene_id": "s", "pair_id": "0_8", "t": [3.8, 3.9], "risk": [60.0, 60.0], "ttc": [0.8, 0.5],
+                      "heading_diff": [90.0, 90.0], "abs_lat": [1.0, 1.0], "lateral_closing": [0.0, 0.0]})
+    assert extract_events(f, threshold=30, min_steps=3).empty                  # simulation rule: unchanged
+    ev = extract_events(f, threshold=30, min_steps=3, keep_if_peak=60)
+    assert len(ev) == 1 and ev.iloc[0].min_ttc == 0.5
 
 
 def test_fallback_motion_tracks():
@@ -63,12 +180,14 @@ def test_fallback_motion_tracks():
         assert "x1" in tracks.columns
 
 
-def test_api_upload_multipart():
+def test_api_upload_multipart(tmp_path, monkeypatch):
     import io
     import json
     from unittest.mock import MagicMock
+    from traffic_conflict.server import api_server
     from traffic_conflict.server.api_server import TrafficApiHandler
 
+    monkeypatch.setattr(api_server, "ROOT", tmp_path)   # never write test uploads into the repo
     handler = TrafficApiHandler.__new__(TrafficApiHandler)
     boundary = "----TestBoundary12345"
     body = (
@@ -94,6 +213,7 @@ def test_api_upload_multipart():
     assert response["success"] is True
     assert "job_id" in response
     assert response["filename"].endswith("unit_test.mp4")
+    assert (tmp_path / "data/raw/videos" / response["filename"]).read_bytes() == b"dummy_video_bytes_content"
 
 
 def test_generate_markdown_report():

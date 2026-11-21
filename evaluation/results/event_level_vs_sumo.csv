@@ -1,7 +1,7 @@
 ,sumo_conflicts,caught,event_recall,median_lead_s,caught_1s_early,alert_episodes,event_precision,false_alarms_per_min
-Baseline: TTC now < 1.5 s,156,59,0.378,1.7,0.276,383,0.125,16.75
-Baseline: TTC now < 2.5 s,156,86,0.551,2.3,0.404,841,0.092,38.2
-Baseline: TTC now < 3.5 s,156,87,0.558,2.4,0.423,1196,0.068,55.75
-Rule-based score (thr 56),156,74,0.474,2.25,0.378,715,0.095,32.35
-ML risk score (trained on TTC label) (thr 82),156,51,0.327,1.7,0.263,217,0.212,8.55
-ML risk score (trained on SUMO label) (thr 33),156,127,0.814,1.9,0.724,202,0.629,3.75
+Baseline: TTC now < 1.5 s,156,113,0.724,1.7,0.628,6366,0.017,312.75
+Baseline: TTC now < 2.5 s,156,141,0.904,2.3,0.776,8291,0.017,407.65
+Baseline: TTC now < 3.5 s,156,143,0.917,2.5,0.821,9749,0.015,480.3
+Rule-based score (thr 61),156,120,0.769,1.8,0.712,6881,0.017,338.2
+ML risk score (trained on TTC label) (thr 92),156,117,0.75,2.1,0.66,6431,0.018,315.9
+ML risk score (trained on SUMO label) (thr 36),156,122,0.782,1.85,0.667,178,0.68,2.85

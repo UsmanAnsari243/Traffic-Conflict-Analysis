@@ -36,5 +36,5 @@ RUN python scripts/export_dashboard_data.py || true
 # Expose ports: 8000 (Unified HTML Dashboard) and 8501 (Streamlit if desired)
 EXPOSE 8000 8501
 
-# Default command: launch the unified dashboard
-CMD ["python", "-m", "http.server", "8000", "-d", "frontend"]
+# Default command: the unified API server (frontend + upload/analysis + /health)
+CMD ["python", "src/traffic_conflict/server/api_server.py", "8000"]

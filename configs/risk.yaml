@@ -34,3 +34,15 @@ model:                    # gradient boosting; depth 6 beat depth 3 and matched 
   max_depth: 6
   learning_rate: 0.05
   neg_frac: 0.05          # keep this share of the (mostly safe) rows when a table is huge; weights restore calibration
+
+video_gate:               # physical plausibility gate applied to VIDEO risk only (risk/scorer.py::kinematic_adjust)
+  stationary_mps: 0.3     # both vehicles slower than this -> risk 0 (two parked cars cannot collide)
+  min_closing_mps: 0.2    # not closing (and not touching) -> capped below 'medium'
+  clearance_m: 4.0        # predicted closest approach above this and 2D TTC infinite -> capped (adjacent-lane pass)
+  near_m: 5.0
+  contact_m: 2.5
+  ttc_high_s: 1.5         # on a collision course with 2D TTC below this -> at least 'high'
+  ttc_medium_s: 2.5       # ... below this -> at least 'medium'
+  close_pass_m: 4.0       # predicted closest approach (centre to centre) below this ...
+  close_pass_s: 1.5       # ... within this time ...
+  close_pass_closing_mps: 8.0   # ... while closing faster than this -> at least 'medium' (fast close pass)

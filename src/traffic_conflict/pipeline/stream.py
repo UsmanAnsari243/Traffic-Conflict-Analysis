@@ -19,9 +19,11 @@ try:
 except ImportError:
     YOLO = None
 
-from ..metrics.ttc import ttc_2d
-from ..risk.scorer import MLScorer, rule_score
+from ..metrics.pairs import build_pairs
+from ..risk.features import add_features
+from ..risk.scorer import MLScorer, kinematic_adjust, risk_tier, rule_score
 from ..tracking.tracker import VEHICLE_CLASSES
+from ..trajectory.calibration import default_homography
 
 # BGR color palette
 COLORS = {
@@ -76,18 +78,22 @@ class LiveConflictDetector:
 
     def pixel_to_world(self, px: float, py: float) -> tuple[float, float]:
         """Convert image pixel coordinate to ground-plane world coordinate (metres)."""
-        if self.homography is not None:
-            pt = np.array([[[px, py]]], dtype=np.float32)
-            transformed = cv2.perspectiveTransform(pt, self.homography)[0][0]
-            return float(transformed[0]), float(transformed[1])
-        # Default approximation: 1 pixel ~ 0.05 metres from normalized perspective
-        return px * 0.05, py * 0.05
+        if self.homography is None:
+            # Same generic road perspective as uploaded videos (a flat 5 cm/pixel ignored perspective, so a far
+            # car looked as slow as a near one). Built from the first frame's size.
+            w, h = getattr(self, "_frame_size", (1280, 720))
+            self.homography = default_homography(w, h)
+        pt = np.array([[[px, py]]], dtype=np.float32)
+        transformed = cv2.perspectiveTransform(pt, self.homography)[0][0]
+        return float(transformed[0]), float(transformed[1])
 
     def process_frame(
         self, frame: np.ndarray, timestamp: float | None = None
     ) -> tuple[np.ndarray, list[dict[str, Any]]]:
         """Process a single frame: detect, track, compute kinematics & TTC, render HUD."""
         self.frame_count += 1
+        if not hasattr(self, "_frame_size"):
+            self._frame_size = (frame.shape[1], frame.shape[0])
         t_now = time.time()
         dt = t_now - self.last_time
         if dt > 0:
@@ -123,7 +129,7 @@ class LiveConflictDetector:
                 hist.append({"t": timestamp, "px": cx, "py": bottom_y, "gx": gx, "gy": gy})
 
                 # Compute instantaneous velocity (m/s)
-                vx, vy, speed = 0.0, 0.0, 0.0
+                vx, vy, speed, accel = 0.0, 0.0, 0.0, 0.0
                 if len(hist) >= 3:
                     p_old = hist[0]
                     dt_hist = timestamp - p_old["t"]
@@ -131,8 +137,13 @@ class LiveConflictDetector:
                         vx = (gx - p_old["gx"]) / dt_hist
                         vy = (gy - p_old["gy"]) / dt_hist
                         speed = float(np.hypot(vx, vy))
+                    p_mid = hist[len(hist) // 2]
+                    if p_mid.get("speed") is not None and timestamp - p_mid["t"] > 0.2:
+                        accel = (speed - p_mid["speed"]) / (timestamp - p_mid["t"])
+                hist[-1]["speed"] = speed if len(hist) >= 3 else None   # not yet measurable
 
                 active_vehicles[tid] = {
+                    "accel": accel,
                     "box": (int(x1), int(y1), int(x2), int(y2)),
                     "class": VEHICLE_CLASSES.get(c, "vehicle"),
                     "gx": gx,
@@ -151,81 +162,35 @@ class LiveConflictDetector:
             if len(self.tracks_history[tid]) and (timestamp - self.tracks_history[tid][-1]["t"] > 2.0):
                 del self.tracks_history[tid]
 
-        # 2. Pairwise conflict analysis
+        # 2. Pairwise conflict analysis: the SAME pair geometry, features, model and physical gate as the
+        # uploaded-video pipeline (metrics.pairs -> risk.features -> scorer -> kinematic_adjust), so a live
+        # view and an upload of the same footage agree. (This used to hand-build a feature row with TTC capped
+        # at 5 s instead of the trained 10 s and heading / lateral / braking features left at 0.)
         conflicts: list[dict[str, Any]] = []
-        vids = list(active_vehicles.keys())
-
-        for i in range(len(vids)):
-            for j in range(i + 1, len(vids)):
-                id_a, id_b = vids[i], vids[j]
-                va, vb = active_vehicles[id_a], active_vehicles[id_b]
-
-                dx = vb["gx"] - va["gx"]
-                dy = vb["gy"] - va["gy"]
-                dist = float(np.hypot(dx, dy))
-
-                # Only evaluate vehicles within interaction distance (e.g. 35m)
-                if dist > 35.0:
-                    continue
-
-                dvx = vb["vx"] - va["vx"]
-                dvy = vb["vy"] - va["vy"]
-
-                # Closing speed along line of sight
-                closing_speed = 0.0
-                if dist > 1e-3:
-                    closing_speed = -(dx * dvx + dy * dvy) / dist
-
-                # 2D Time to collision (circle collision radius ~ 2.5m)
-                ttc_val = float(ttc_2d(dx, dy, dvx, dvy, radius=2.5))
-                ttc_capped = min(ttc_val, 5.0)
-
-                # Feature dictionary for risk scoring
-                feature_row = pd.DataFrame([{
-                    "ttc_capped": ttc_capped,
-                    "closing_speed": max(closing_speed, 0.0),
-                    "distance": dist,
-                    "max_decel": 0.0,
-                    "lateral_closing": 0.0,
-                    "rel_speed": float(np.hypot(dvx, dvy)),
-                    "heading_diff": 0.0,
-                    "speed_max": max(va["speed"], vb["speed"]),
-                    "abs_lat": 0.0,
-                    "density": len(active_vehicles),
-                    "in_zone": 1,
-                }])
-
-                # Compute risk score (0 - 100)
-                risk = float(rule_score(feature_row).iloc[0])
-                if self.ml_scorer is not None:
-                    try:
-                        risk = float(self.ml_scorer.score(feature_row)[0])
-                    except Exception:
-                        pass
-
-                level = "safe"
-                if risk >= 60.0 or (ttc_val < 1.8 and closing_speed > 1.0):
-                    level = "high"
-                elif risk >= 30.0 or (ttc_val < 3.0 and closing_speed > 0.5):
-                    level = "medium"
-                elif risk >= 15.0:
-                    level = "low"
-
+        rows = [{"scene_id": "live", "frame": self.frame_count, "t": timestamp, "track_id": tid,
+                 "x": v["gx"], "y": v["gy"], "vx": v["vx"], "vy": v["vy"], "speed": v["speed"],
+                 "accel": v["accel"],
+                 "heading": float(np.arctan2(v["vy"], v["vx"])) if v["speed"] > 0.5 else np.pi / 2}
+                for tid, v in active_vehicles.items()]
+        pairs = add_features(build_pairs(pd.DataFrame(rows), max_dist=35.0)) if len(rows) >= 2 else pd.DataFrame()
+        if len(pairs):
+            risk = rule_score(pairs).to_numpy()
+            if self.ml_scorer is not None:
+                try:
+                    risk = self.ml_scorer.score(pairs)
+                except Exception:
+                    pass
+            pairs["risk"] = kinematic_adjust(pairs, risk)
+            for p in pairs.itertuples():
+                id_a, id_b, r = int(p.track_id_a), int(p.track_id_b), float(p.risk)
+                level = risk_tier(r)
                 if level != "safe":
-                    conflicts.append({
-                        "id_a": id_a,
-                        "id_b": id_b,
-                        "risk": risk,
-                        "level": level,
-                        "ttc": ttc_val,
-                        "distance": dist,
-                        "closing_speed": closing_speed,
-                    })
-
-                # Update max risk level on individual vehicles
+                    conflicts.append({"id_a": id_a, "id_b": id_b, "risk": r, "level": level,
+                                      "ttc": float(p.ttc_2d), "distance": float(p.distance),
+                                      "closing_speed": float(p.closing_speed)})
                 for tid in (id_a, id_b):
-                    if risk > active_vehicles[tid]["max_risk"]:
-                        active_vehicles[tid]["max_risk"] = risk
+                    if r > active_vehicles[tid]["max_risk"]:
+                        active_vehicles[tid]["max_risk"] = r
                         active_vehicles[tid]["risk_level"] = level
 
         # 3. Render HUD and Overlays on frame

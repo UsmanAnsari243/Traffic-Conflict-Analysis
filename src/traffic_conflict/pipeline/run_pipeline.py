@@ -9,13 +9,19 @@ from ..metrics.pairs import build_pairs
 from ..metrics.pet import event_pets
 from ..risk.events import extract_events
 from ..risk.features import add_features
-from ..risk.scorer import MLScorer, risk_level
+from ..risk.scorer import MLScorer, kinematic_adjust, risk_level, tier_thresholds
 from ..utils.config import get
 
 
 def score_trajectories(traj: pd.DataFrame, scorer: MLScorer, zone=None) -> pd.DataFrame:
     f = add_features(build_pairs(traj), zone)
-    f["risk"] = scorer.score(f) if len(f) else []   # no pairs within 30 m -> nothing to score
+    if not len(f):                                   # no pairs within 30 m -> nothing to score
+        f["risk"] = []
+        return f
+    f["risk"] = scorer.score(f)
+    if "source" in traj and len(traj) and (traj["source"] == "video").all():
+        f["risk_model"] = f["risk"]                  # raw model output, kept for auditing
+        f["risk"] = kinematic_adjust(f, f["risk"])   # simulation scores stay untouched (evaluated as trained)
     return f
 
 
@@ -32,8 +38,12 @@ def analyse(traj: pd.DataFrame, model_path: str, out_dir: str, zone=None,
     out.mkdir(parents=True, exist_ok=True)
     scorer = MLScorer.load(model_path)
     pairs = score_trajectories(traj, scorer, zone)
+    is_video = "source" in traj and len(traj) and (traj["source"] == "video").all()
     events = extract_events(pairs, threshold=event_threshold,
-                            max_gap_s=get("risk", "events", "max_gap_s", default=0.5), min_steps=min_steps)
+                            max_gap_s=get("risk", "events", "max_gap_s", default=0.5), min_steps=min_steps,
+                            # video: a short but HIGH-risk moment is a real near miss (fast oncoming pass);
+                            # simulation keeps the evaluated rule unchanged
+                            keep_if_peak=tier_thresholds()["high"] if is_video else None)
     if ground_truth is not None:
         ground_truth.to_csv(out / "ground_truth.csv", index=False)
     if events.empty:

@@ -49,3 +49,6 @@ Thumbs.db
 
 # Impeccable design-detector cache
 .impeccable/hook.cache.json
+
+# run_all.py single-run lock
+.run_all.lock

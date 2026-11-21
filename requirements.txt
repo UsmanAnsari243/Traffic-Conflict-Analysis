@@ -9,7 +9,11 @@ tqdm>=4.66
 
 # Detection and tracking (ultralytics ships YOLO + ByteTrack)
 ultralytics>=8.2
+lap>=0.5.12          # ByteTrack's assignment solver (without it tracking fails)
 supervision>=0.20
+
+# Browser-playable H.264 output (without it annotated videos fall back to mp4v)
+av>=12.0
 
 # Risk models and explainability
 scikit-learn>=1.4

@@ -353,7 +353,15 @@ def main() -> None:
     if not OUT.exists():
         raise SystemExit(f"No outputs/ directory at {OUT}")
 
-    scenes = sorted(p.name for p in OUT.iterdir() if (p / "events.csv").exists())
+    def is_simulation(p: Path) -> bool:
+        # Web uploads also write outputs/<job_id>/events.csv; the dashboard covers simulation scenes only.
+        try:
+            src = pd.read_csv(p / "trajectories.csv", usecols=["source"], nrows=1)["source"]
+            return not len(src) or src.iloc[0] != "video"
+        except (FileNotFoundError, ValueError):
+            return True
+
+    scenes = sorted(p.name for p in OUT.iterdir() if (p / "events.csv").exists() and is_simulation(p))
     if not scenes:
         raise SystemExit("No scenes with events.csv found under outputs/")
 

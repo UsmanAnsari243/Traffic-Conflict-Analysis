@@ -162,6 +162,11 @@ export function renderUpload(root) {
     const isMed = rep.accident_probability >= 30;
     const tone = isHigh ? "danger" : isMed ? "warning" : "good";
     const levelCls = isHigh ? "high" : isMed ? "medium" : "low";
+    // KPIs over ALL events (events are sorted by risk, not by TTC); 0 s is a real value (contact), not "missing"
+    const ttcs = (rep.events || []).map((e) => e.min_ttc).filter((v) => v !== null && v !== undefined);
+    const minTtc = ttcs.length ? Math.min(...ttcs) : null;
+    const closings = (rep.events || []).map((e) => e.closing_speed_kmh).filter((v) => v !== null && v !== undefined);
+    const maxClosing = closings.length ? Math.max(...closings) : null;
 
     const eventsRows = (rep.events || []).map((e) => {
       const aName = e.track_a_label || (e.track_a === 0 ? "Host (Learner)" : `#${e.track_a}`);
@@ -173,7 +178,7 @@ export function renderUpload(root) {
         <td class="strong">${esc(aName)} vs ${esc(bName)}</td>
         <td class="strong">${esc(e.conflict_type)}</td>
         <td class="num">${e.time_s} s</td>
-        <td class="num danger">${e.min_ttc ? e.min_ttc + " s" : "—"}</td>
+        <td class="num danger">${e.min_ttc !== null && e.min_ttc !== undefined ? e.min_ttc + " s" : "—"}</td>
         <td class="num">${e.distance_m} m</td>
         <td class="num">${e.closing_speed_kmh} km/h</td>
         <td style="font-size:12.5px">${esc(e.reason)}</td>
@@ -201,7 +206,10 @@ export function renderUpload(root) {
           <div>
             <span style="font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:1px">Safety Assessment Report</span>
             <h2 style="margin:4px 0 2px;font-size:24px;color:var(--ink)">Footage: ${esc(rep.video_filename)}</h2>
-            <p style="margin:0;font-size:13px;color:var(--muted)">Analyzed ${rep.vehicles_analyzed} vehicles across ${rep.video_duration_s} seconds of traffic.</p>
+            <p style="margin:0;font-size:13px;color:var(--muted)">Analyzed ${rep.vehicles_analyzed} vehicles across ${rep.video_duration_s} seconds of traffic.
+              ${rep.camera === "moving"
+                ? ` Moving camera: host vehicle ${rep.ego_speed_kmh != null ? "≈ " + rep.ego_speed_kmh + " km/h" : "speed unknown"}${rep.ego_motion === "visual_odometry" ? " (road-surface odometry)" : rep.ego_motion === "parked_reference" ? " (from parked vehicles)" : ""}.`
+                : " Fixed camera."}</p>
           </div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <div>${pill(levelCls, rep.overall_rating)}</div>
@@ -217,6 +225,12 @@ export function renderUpload(root) {
             </button>
           </div>
         </div>
+
+        ${(rep.warnings || []).length ? `
+          <div role="note" style="margin-bottom:16px;padding:10px 14px;border-radius:8px;background:var(--surface-2);border:1px solid var(--medium);font-size:12.5px;color:var(--ink)">
+            <b>Analysis caveats</b>
+            <ul style="margin:4px 0 0;padding-left:18px">${rep.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>
+          </div>` : ""}
 
         <!-- KPI Metrics -->
         <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(180px, 1fr));gap:12px;margin-bottom:20px">
@@ -234,15 +248,15 @@ export function renderUpload(root) {
           </div>
           <div style="background:var(--surface-2);padding:14px;border-radius:8px">
             <div style="font-size:12px;color:var(--muted)">Closest TTC</div>
-            <div style="font-size:30px;font-weight:800;color:${rep.events[0]?.min_ttc < 1.5 ? "var(--high)" : "var(--ink)"}">
-              ${rep.events[0]?.min_ttc ? rep.events[0].min_ttc + "s" : "—"}
+            <div style="font-size:30px;font-weight:800;color:${minTtc !== null && minTtc < 1.5 ? "var(--high)" : "var(--ink)"}">
+              ${minTtc !== null ? minTtc + "s" : "—"}
             </div>
             <div style="font-size:11px;color:var(--muted)">Danger below 1.5 s</div>
           </div>
           <div style="background:var(--surface-2);padding:14px;border-radius:8px">
             <div style="font-size:12px;color:var(--muted)">Max Closing Speed</div>
             <div style="font-size:30px;font-weight:800;color:var(--ink)">
-              ${rep.events[0]?.closing_speed_kmh ? rep.events[0].closing_speed_kmh + " km/h" : "—"}
+              ${maxClosing !== null ? maxClosing + " km/h" : "—"}
             </div>
             <div style="font-size:11px;color:var(--muted)">Relative velocity vector</div>
           </div>
@@ -267,7 +281,7 @@ export function renderUpload(root) {
               <a href="${rep.annotated_video_url}" download="annotated_conflict_${rep.job_id}.mp4" class="btn btn-ghost" style="font-size:12px;display:inline-flex;align-items:center;gap:6px;padding:5px 12px">
                 ⬇️ Download Annotated MP4
               </a>
-              <span style="font-size:11.5px;color:var(--muted)">H.264 / 25 FPS with Live HUD</span>
+              <span style="font-size:11.5px;color:var(--muted)">H.264 / ${rep.fps ? Math.round(rep.fps) : "—"} FPS with Live HUD</span>
             </div>
           </div>
 
@@ -278,7 +292,11 @@ export function renderUpload(root) {
               <p class="sec-find">Feature attribution explaining the primary danger causes</p>
             </div>
             <div style="display:flex;flex-direction:column;gap:10px">
-              ${rep.primary_factors.map((f) => `
+              ${(rep.primary_factors || []).length ? "" : `
+                <div style="background:var(--surface-2);padding:12px 16px;border-radius:8px;font-size:13px;color:var(--muted)">
+                  No conflict event was flagged, so there is nothing to attribute.
+                </div>`}
+              ${(rep.primary_factors || []).map((f) => `
                 <div style="background:var(--surface-2);padding:12px 16px;border-radius:8px;display:flex;justify-content:space-between;align-items:center;border-left:3px solid var(--line)">
                   <span style="font-size:13.5px;font-weight:600;color:var(--ink)">${esc(f.factor)}</span>
                   <span style="font-size:12.5px;color:var(--line);font-weight:700">${esc(f.impact)}</span>
@@ -286,7 +304,12 @@ export function renderUpload(root) {
               `).join("")}
             </div>
             <div style="margin-top:14px;padding:12px;background:var(--surface-2);border-radius:8px;font-size:12.5px;color:var(--muted)">
-              💡 <b>Recommended Counterfactual:</b> An early deceleration of 15% or a 1.2-second yielding delay would defuse the conflict below the medium-risk threshold.
+              💡 <b>Counterfactual (riskiest event, model estimate):</b>
+              ${(rep.interventions || []).length
+                ? `<ul style="margin:6px 0 0;padding-left:18px">${rep.interventions.map((c) => `
+                    <li>${esc(c.intervention)} (${esc(c.vehicle)}): risk ${c.risk_before}% → ${c.risk_after}%
+                      (${c.reduction_pct}% reduction)</li>`).join("")}</ul>`
+                : " no conflict event was flagged, so no intervention was simulated."}
             </div>
           </div>
 

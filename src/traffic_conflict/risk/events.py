@@ -5,8 +5,9 @@ from ..classification.conflict_types import classify
 
 
 def extract_events(f: pd.DataFrame, risk_col: str = "risk", threshold: float = 60,
-                   max_gap_s: float = 0.5, min_steps: int = 1) -> pd.DataFrame:
-    """min_steps: drop events shorter than this many moments (a one-frame spike is noise, not a conflict)."""
+                   max_gap_s: float = 0.5, min_steps: int = 1, keep_if_peak: float | None = None) -> pd.DataFrame:
+    """min_steps: drop events shorter than this many moments (a one-frame spike is noise, not a conflict).
+    keep_if_peak: ...unless the event's peak reaches this risk (a fast head-on pass lasts only 0.1-0.2 s)."""
     hot = f[f[risk_col] >= threshold].sort_values(["scene_id", "pair_id", "t"]).copy()
     if hot.empty:
         return hot
@@ -18,7 +19,10 @@ def extract_events(f: pd.DataFrame, risk_col: str = "risk", threshold: float = 6
     min_ttc = hot.groupby("event_no")["ttc"].min().rename("min_ttc")
     n_steps = hot.groupby("event_no").size().rename("n_steps")
     ev = ev.join(span, on="event_no").join(min_ttc, on="event_no").join(n_steps, on="event_no")
-    ev = ev[ev.n_steps >= min_steps]
+    keep = ev.n_steps >= min_steps
+    if keep_if_peak is not None:
+        keep |= ev[risk_col] >= keep_if_peak
+    ev = ev[keep]
     if ev.empty:
         return ev
     ev["conflict_type"] = classify(ev, risk_col, threshold)

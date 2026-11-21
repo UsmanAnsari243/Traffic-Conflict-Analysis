@@ -33,9 +33,15 @@ def mock_yolo():
 def test_pixel_to_world():
     detector = LiveConflictDetector.__new__(LiveConflictDetector)
     detector.homography = None
-    gx, gy = detector.pixel_to_world(100.0, 200.0)
-    assert gx == pytest.approx(5.0)
-    assert gy == pytest.approx(10.0)
+    detector._frame_size = (640, 480)
+    # no calibration: the same generic road perspective as uploaded videos (not a flat 5 cm/pixel)
+    from traffic_conflict.trajectory.calibration import default_homography, pixels_to_metres
+    gx, gy = detector.pixel_to_world(100.0, 400.0)
+    ex, ey = pixels_to_metres(default_homography(640, 480), [[100.0, 400.0]])[0]
+    assert (gx, gy) == (pytest.approx(ex, abs=1e-4), pytest.approx(ey, abs=1e-4))
+    far = detector.pixel_to_world(320.0, 200.0)[1]
+    near = detector.pixel_to_world(320.0, 450.0)[1]
+    assert far > near            # higher in the picture = farther away
 
 
 def test_stream_detector_process_frame(mock_yolo):

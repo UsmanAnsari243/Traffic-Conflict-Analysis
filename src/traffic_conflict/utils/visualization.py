@@ -6,6 +6,11 @@ import cv2
 import numpy as np
 import pandas as pd
 
+from ..risk.scorer import risk_tier
+from ..trajectory.motion import EGO_TRACK_ID, filter_ego_tracks
+
+ALERT_HOLD_S = 1.0
+
 # BGR color palette
 COLOR_SAFE = (50, 205, 50)       # Green
 COLOR_LOW = (0, 215, 255)        # Light Yellow/Orange
@@ -55,50 +60,43 @@ def render_video(video_path: str, tracks: pd.DataFrame, events: pd.DataFrame, ou
         out = cv2.VideoWriter(out_path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
         use_av = False
 
-    # Detect phantom ego vehicle tracks to prevent rendering full-screen bottom bounding boxes
-    screen_area = w * h
-    ego_tids = set()
-    if not tracks.empty:
-        for tid, grp in tracks.groupby("track_id"):
-            first = grp.iloc[0]
-            w_box = first.x2 - first.x1
-            h_box = first.y2 - first.y1
-            area_frac = (w_box * h_box) / screen_area
-            if (first.y2 >= 0.88 * h and w_box >= 0.30 * w) or area_frac > 0.45:
-                ego_tids.add(int(tid))
+    # Phantom host-vehicle boxes (hood / handlebars): same rule as the trajectory stage
+    ego_tids = set(filter_ego_tracks(tracks, w, h)[1]) if not tracks.empty else set()
+    ego_tids.add(EGO_TRACK_ID)
 
-    by_frame = dict(tuple(tracks.groupby("frame")))
+    by_frame = dict(tuple(tracks.groupby("frame"))) if not tracks.empty else {}
 
-    # Pre-build speed lookup: map (track_id, frame) -> speed in km/h
+    # Trajectories and pairs exist only on the ~10 Hz resampled frames. Every video frame looks up the
+    # latest sample at or before it, so 30 fps footage does not flicker on 2 of every 3 frames.
+    sample_frames = sorted(set(traj.frame.astype(int))) if traj is not None and len(traj) else []
+    rs = int(np.median(np.diff(sample_frames))) if len(sample_frames) > 1 else max(1, round(fps / 10))
+
+    def key_of(f: int) -> int:
+        return f - (f % rs)
+
     speed_map: dict[tuple[int, int], float] = {}
-    last_speed: dict[int, float] = {}
     if traj is not None and "speed" in traj.columns:
-        for r in traj.sort_values(["track_id", "frame"]).itertuples():
-            tid = int(r.track_id)
-            f = int(r.frame)
-            spd_kmh = round(float(r.speed) * 3.6, 1)
-            speed_map[(tid, f)] = spd_kmh
+        for r in traj.itertuples():
+            speed_map[(int(r.track_id), int(r.frame))] = round(float(r.speed) * 3.6, 1)
 
-    # Pre-build instantaneous pair interactions by frame
     pair_risk_map: dict[tuple[int, int], dict] = {}
     frame_conflicts: dict[int, list[dict]] = {}
-    if pairs is not None and "risk" in pairs.columns:
+    if pairs is not None and len(pairs) and "risk" in pairs.columns:
         for r in pairs.itertuples():
             f = int(r.frame)
-            a = int(r.track_id_a)
-            b = int(r.track_id_b)
+            a, b = int(r.track_id_a), int(r.track_id_b)
             r_val = float(r.risk)
-            ttc_val = float(r.ttc_capped) if hasattr(r, "ttc_capped") else float(getattr(r, "ttc", 10.0))
+            ttc_val = float(getattr(r, "ttc_2d", getattr(r, "ttc_capped", getattr(r, "ttc", np.inf))))
             dist_val = float(getattr(r, "distance", 0.0))
-
-            for tid, partner in [(a, b), (b, a)]:
+            for tid, partner in ((a, b), (b, a)):
                 if (tid, f) not in pair_risk_map or r_val > pair_risk_map[(tid, f)]["risk"]:
                     pair_risk_map[(tid, f)] = {"risk": r_val, "partner": partner, "ttc": ttc_val, "distance": dist_val}
+            if risk_tier(r_val) in ("medium", "high"):
+                frame_conflicts.setdefault(f, []).append({"a": a, "b": b, "risk": r_val, "ttc": ttc_val,
+                                                          "dist": dist_val})
 
-            if r_val >= 25.0:
-                frame_conflicts.setdefault(f, []).append({
-                    "a": a, "b": b, "risk": r_val, "ttc": ttc_val, "dist": dist_val
-                })
+    def fmt_ttc(v: float) -> str:
+        return f"{v:.1f}s" if np.isfinite(v) and v < 10 else ">10s"
 
     frame_idx = 0
     while True:
@@ -108,7 +106,9 @@ def render_video(video_path: str, tracks: pd.DataFrame, events: pd.DataFrame, ou
         t = frame_idx / fps
 
         # Check for active macro events from pipeline
-        live_events = events[(events.t_start <= t) & (events.t_end >= t)] if len(events) else pd.DataFrame()
+        # hold each alert for ALERT_HOLD_S after it ends: a fast near miss lasts 0.1-0.2 s, too short to see
+        live_events = (events[(events.t_start <= t) & (events.t_end + ALERT_HOLD_S >= t)]
+                       if len(events) else pd.DataFrame())
         event_levels: dict[int, tuple[str, float]] = {}
         for _, e in live_events.iterrows():
             for tid in (int(e.track_id_a), int(e.track_id_b)):
@@ -116,6 +116,7 @@ def render_video(video_path: str, tracks: pd.DataFrame, events: pd.DataFrame, ou
 
         current_boxes = by_frame.get(frame_idx, pd.DataFrame())
         vehicle_centers: dict[int, tuple[int, int]] = {}
+        key = key_of(frame_idx)
 
         # 1. Draw each tracked vehicle
         for _, r in current_boxes.iterrows():
@@ -128,30 +129,27 @@ def render_video(video_path: str, tracks: pd.DataFrame, events: pd.DataFrame, ou
             vehicle_centers[tid] = (cx, cy)
             cls_name = str(getattr(r, "cls", "car")).title()
 
-            # Retrieve speed
-            spd = speed_map.get((tid, frame_idx))
-            if spd is not None:
-                last_speed[tid] = spd
-            else:
-                spd = last_speed.get(tid, 0.0)
-
-            # Determine risk tier
-            p_info = pair_risk_map.get((tid, frame_idx))
-            instant_risk = p_info["risk"] if p_info else 0.0
-            ev_tier, ev_peak = event_levels.get(tid, (None, 0.0))
-
-            is_parked = (spd < 1.0)
-            if is_parked:
+            # Speed: None = no trajectory here (beyond the calibrated range or a flicker track)
+            spd = speed_map.get((tid, key))
+            if spd is None:
+                spd_str = "far"
+            elif spd < 2.0:
                 spd_str = "0 km/h (PARKED)"
             else:
                 spd_str = f"{spd:.0f} km/h"
 
-            if ev_tier == "high" or instant_risk >= 50.0:
+            # Risk tier: the live pair risk (already kinematically gated) or the event it belongs to
+            p_info = pair_risk_map.get((tid, key))
+            instant_risk = p_info["risk"] if p_info else 0.0
+            ev_tier, ev_peak = event_levels.get(tid, (None, 0.0))
+            tier = risk_tier(instant_risk)
+
+            if ev_tier == "high" or tier == "high":
                 color = COLOR_HIGH
                 risk_tag = f"HIGH RISK ({max(instant_risk, ev_peak):.0f}%)"
                 badge_bg = (30, 30, 220)
                 box_thick = 3
-            elif ev_tier == "medium" or instant_risk >= 20.0:
+            elif ev_tier == "medium" or tier == "medium":
                 color = COLOR_MED
                 risk_tag = f"MED RISK ({max(instant_risk, ev_peak):.0f}%)"
                 badge_bg = (0, 120, 240)
@@ -181,7 +179,7 @@ def render_video(video_path: str, tracks: pd.DataFrame, events: pd.DataFrame, ou
 
         # 2. Draw conflict lines between interacting high/medium risk vehicles
         ego_anchor = (w // 2, h - 35)
-        conflicts = frame_conflicts.get(frame_idx, [])
+        conflicts = frame_conflicts.get(key, [])
         for c in conflicts:
             a, b = c["a"], c["b"]
             is_a_ego = (a == 0 or a in ego_tids)
@@ -199,12 +197,12 @@ def render_video(video_path: str, tracks: pd.DataFrame, events: pd.DataFrame, ou
             else:
                 continue
 
-            line_color = COLOR_HIGH if c["risk"] >= 50.0 else COLOR_MED
+            line_color = COLOR_HIGH if risk_tier(c["risk"]) == "high" else COLOR_MED
             cv2.line(frame, ca, cb, line_color, 2, cv2.LINE_AA)
 
             # Midpoint tag
             mx, my = (ca[0] + cb[0]) // 2, (ca[1] + cb[1]) // 2
-            mid_text = f"TTC {c['ttc']:.1f}s | {c['dist']:.1f}m"
+            mid_text = f"TTC {fmt_ttc(c['ttc'])} | {c['dist']:.1f}m"
             (mtw, mth), _ = cv2.getTextSize(mid_text, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
             cv2.rectangle(frame, (mx - mtw // 2 - 4, my - mth - 4), (mx + mtw // 2 + 4, my + 4), (0, 0, 0), -1)
             cv2.putText(frame, mid_text, (mx - mtw // 2, my), cv2.FONT_HERSHEY_SIMPLEX, 0.45, line_color, 1, cv2.LINE_AA)
@@ -225,8 +223,8 @@ def render_video(video_path: str, tracks: pd.DataFrame, events: pd.DataFrame, ou
             top_c = max(conflicts, key=lambda x: x["risk"])
             tid_a_str = "Host" if (top_c["a"] == 0 or top_c["a"] in ego_tids) else f"#{top_c['a']}"
             tid_b_str = "Host" if (top_c["b"] == 0 or top_c["b"] in ego_tids) else f"#{top_c['b']}"
-            hud_text = f"[!] CAUTION: {tid_a_str} & {tid_b_str} Proximity Conflict - Risk {top_c['risk']:.0f}% | TTC {top_c['ttc']:.1f}s"
-            hud_color = COLOR_HIGH if top_c["risk"] >= 50 else COLOR_MED
+            hud_text = f"[!] CAUTION: {tid_a_str} & {tid_b_str} Proximity Conflict - Risk {top_c['risk']:.0f}% | TTC {fmt_ttc(top_c['ttc'])}"
+            hud_color = COLOR_HIGH if risk_tier(top_c["risk"]) == "high" else COLOR_MED
         else:
             n_active = len([tid for tid in vehicle_centers if tid not in ego_tids and tid != 0])
             hud_text = f"[OK] ALL SAFE: {n_active} Vehicles Tracked | Nominal Headways"

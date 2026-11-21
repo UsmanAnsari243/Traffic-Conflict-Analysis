@@ -16,7 +16,9 @@ import socketserver
 import sys
 import threading
 import time
+import traceback
 import urllib.parse
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -28,14 +30,52 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "src"))
 
 from traffic_conflict.pipeline.run_pipeline import analyse
+from traffic_conflict.risk.scorer import tier_thresholds
 from traffic_conflict.tracking.tracker import track_video
 from traffic_conflict.trajectory.calibration import default_homography, load_homography
-from traffic_conflict.trajectory.motion import tracks_to_trajectories
+from traffic_conflict.trajectory.motion import EGO_TRACK_ID, detect_active_area, tracks_to_trajectories
+from traffic_conflict.utils.io import TRAJ_COLUMNS
 from traffic_conflict.utils.visualization import render_video
 
 # In-memory store for background job progress
 JOBS: dict[str, dict[str, Any]] = {}
 REPORTS: dict[str, dict[str, Any]] = {}
+
+UPLOAD_DIR = "data/raw/videos"
+WEIGHTS = "models/detector/yolov8n.pt"
+SERVE_ROOTS = ("outputs", "data")      # the only repo folders served besides frontend/
+
+FEATURE_LABELS = {
+    "ttc_capped": "Short Time-to-Collision (TTC)",
+    "closing_speed": "High Closing Velocity",
+    "distance": "Insufficient Gap",
+    "max_decel": "Hard Braking",
+    "lateral_closing": "Lateral Cut-in Motion",
+    "rel_speed": "Large Speed Difference",
+    "heading_diff": "Conflicting Headings",
+    "speed_max": "High Approach Speed",
+    "abs_lat": "Lateral Offset",
+    "density": "Traffic Density",
+    "in_zone": "Junction / Merge Zone",
+}
+
+
+def _new_job_id(prefix: str = "video") -> str:
+    """Unique even for two uploads in the same second."""
+    return f"{prefix}_{int(time.time())}_{uuid.uuid4().hex[:6]}"
+
+
+def _safe_child(base: Path, rel: str) -> Path | None:
+    """base / rel, or None if rel escapes base (path traversal) or is empty."""
+    if not rel:
+        return None
+    try:
+        base_r = base.resolve()
+        cand = (base_r / rel).resolve()
+        cand.relative_to(base_r)
+    except (ValueError, OSError):
+        return None
+    return cand
 
 
 def run_pipeline_worker(job_id: str, video_path: str, calib_path: str | None = None):
@@ -55,30 +95,55 @@ def run_pipeline_worker(job_id: str, video_path: str, calib_path: str | None = N
         n_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 100
         cap.release()
 
+        warnings: list[str] = []
+        model_p = ROOT / "models/risk/gbm.joblib"
+        if not model_p.exists():
+            raise FileNotFoundError("Risk model models/risk/gbm.joblib is missing (models are not in git). "
+                                    "Train it first: python scripts/train_risk.py --label label_ssm")
+
         # 1. Run Detection & Tracking
         JOBS[job_id]["progress"] = 25
         JOBS[job_id]["step"] = "Detecting vehicles & tracking trajectories with YOLO..."
 
+        detector = "yolov8n+bytetrack"
         try:
-            tracks, proc_fps = track_video(video_path, scene_id=job_id, weights="models/detector/yolov8n.pt")
-        except Exception:
+            tracks, _ = track_video(video_path, scene_id=job_id, weights=str(ROOT / WEIGHTS))
+        except Exception as exc:
+            traceback.print_exc()
             tracks = pd.DataFrame()
-            proc_fps = 30.0
+            warnings.append(f"YOLO detection failed ({type(exc).__name__}: {exc}); "
+                            "used background-subtraction boxes instead (lower accuracy, every object labelled 'car').")
 
-        # If zero tracks detected (e.g. synthetic test shapes), generate trajectory from motion detection
+        # No vehicles found (e.g. synthetic test shapes): fall back to motion blobs, and say so
         if len(tracks) < 10:
+            if not warnings:
+                warnings.append("YOLO found no vehicles; used background-subtraction boxes instead "
+                                "(lower accuracy, every object labelled 'car').")
             tracks = _fallback_motion_tracks(video_path, job_id, fps, w, h)
+            detector = "background_subtraction"
 
         # 2. Camera Homography
         JOBS[job_id]["progress"] = 45
         JOBS[job_id]["step"] = "Projecting camera pixels to ground-plane metres..."
 
+        active_area = None
         if calib_path and Path(calib_path).exists():
-            H = load_homography(calib_path)
+            H = load_homography(calib_path)       # calibrated on full-frame pixels: keep them
         else:
-            H = default_homography(w, h)
+            # black bars (common in re-shared clips) are not part of the road view
+            active_area = detect_active_area(video_path)
+            aw, ah = (active_area[2] - active_area[0], active_area[3] - active_area[1]) if active_area else (w, h)
+            H = default_homography(aw, ah)
+            warnings.append("No camera calibration supplied: a generic road perspective was assumed, so "
+                            "distances and speeds are approximate.")
 
-        traj = tracks_to_trajectories(tracks, H, fps, video_path=video_path, frame_dims=(w, h))
+        motion_info: dict[str, Any] = {}
+        traj = tracks_to_trajectories(tracks, H, fps, video_path=video_path, frame_dims=(w, h), info=motion_info,
+                                      active_area=active_area, auto_scale=not (calib_path and Path(calib_path).exists()))
+        warnings.extend(motion_info.get("warnings", []))
+        if traj.empty:
+            traj = pd.DataFrame(columns=TRAJ_COLUMNS)
+            warnings.append("No vehicle was tracked long enough (>= 1 s) inside the analysable road area.")
         traj["scene_id"] = job_id
 
         # 3. Risk Scoring & AI Analysis
@@ -87,9 +152,9 @@ def run_pipeline_worker(job_id: str, video_path: str, calib_path: str | None = N
 
         out_dir = ROOT / "outputs" / job_id
         out_dir.mkdir(parents=True, exist_ok=True)
-        model_p = ROOT / "models/risk/gbm.joblib"
 
-        pairs, events = analyse(traj, str(model_p) if model_p.exists() else None, str(out_dir), event_threshold=30.0)
+        pairs, events = analyse(traj, str(model_p), str(out_dir),
+                                event_threshold=tier_thresholds()["medium"])
 
         # 4. Render Annotated Video with Multi-Vehicle Risk & Speed HUD
         JOBS[job_id]["progress"] = 85
@@ -98,19 +163,24 @@ def run_pipeline_worker(job_id: str, video_path: str, calib_path: str | None = N
         annotated_mp4 = out_dir / "annotated.mp4"
         try:
             render_video(video_path, tracks, events, str(annotated_mp4), traj=traj, pairs=pairs)
-        except Exception:
-            if not annotated_mp4.exists():
-                shutil.copyfile(video_path, annotated_mp4)
+        except Exception as exc:
+            traceback.print_exc()
+            warnings.append(f"Annotated video rendering failed ({exc}); showing the original footage.")
+            shutil.copyfile(video_path, annotated_mp4)
 
-        # 5. Build Final Report
+        # 5. Build Final Report (before flagging completion, so /api/report never 404s on a finished job)
+        cf_path = out_dir / "counterfactuals.csv"
+        cf = pd.read_csv(cf_path) if cf_path.exists() else pd.DataFrame()
+        report = _build_report_dict(job_id, video_path, events, pairs, traj, fps, counterfactuals=cf,
+                                    warnings=warnings, motion_info=motion_info, detector=detector)
+        REPORTS[job_id] = report
         JOBS[job_id]["progress"] = 100
         JOBS[job_id]["step"] = "Analysis completed!"
+        JOBS[job_id]["warnings"] = warnings
         JOBS[job_id]["status"] = "completed"
 
-        report = _build_report_dict(job_id, video_path, events, pairs, traj, fps)
-        REPORTS[job_id] = report
-
     except Exception as exc:
+        traceback.print_exc()
         JOBS[job_id] = {
             "status": "failed",
             "progress": 100,
@@ -125,16 +195,21 @@ def _fallback_motion_tracks(video_path: str, scene_id: str, fps: float, w: int, 
     rows = []
     frame_idx = 0
     bg = cv2.createBackgroundSubtractorMOG2(history=30, varThreshold=16, detectShadows=False)
+    warmup = 5                       # the first frames are all 'foreground' while the model initialises
+    max_area = 0.25 * w * h          # a blob this big is a lighting change / camera shake, not a vehicle
 
     while True:
         ok, frame = cap.read()
         if not ok:
             break
         mask = bg.apply(frame)
+        if frame_idx < warmup:
+            frame_idx += 1
+            continue
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         tid = 1
-        for cnt in contours:
-            if cv2.contourArea(cnt) > 600:
+        for cnt in sorted(contours, key=lambda c: cv2.boundingRect(c)[0]):   # stable-ish ids left to right
+            if 600 < cv2.contourArea(cnt) and cv2.boundingRect(cnt)[2] * cv2.boundingRect(cnt)[3] < max_area:
                 x, y, bw, bh = cv2.boundingRect(cnt)
                 rows.append({
                     "scene_id": scene_id, "frame": frame_idx, "track_id": tid,
@@ -159,8 +234,55 @@ def _fallback_motion_tracks(video_path: str, scene_id: str, fps: float, w: int, 
     return pd.DataFrame(rows)
 
 
-def _build_report_dict(job_id: str, video_path: str, events: pd.DataFrame, pairs: pd.DataFrame, traj: pd.DataFrame, fps: float) -> dict[str, Any]:
-    """Format analysis outputs into a comprehensive academic report."""
+def _label(tid: int) -> str:
+    return "Host (Learner)" if tid == EGO_TRACK_ID else f"#{tid}"
+
+
+def _primary_factors(events: pd.DataFrame, top_k: int = 3) -> list[dict[str, str]]:
+    """Share of the positive SHAP attribution per feature, summed over the events (real model output)."""
+    if events is None or not len(events) or "factors" not in events.columns:
+        return []
+    total: dict[str, float] = {}
+    for fac in events["factors"]:
+        if isinstance(fac, str):
+            try:
+                fac = json.loads(fac.replace("'", '"'))
+            except ValueError:
+                continue
+        if not isinstance(fac, dict):
+            continue
+        for k, v in fac.items():
+            if float(v) > 0:
+                total[k] = total.get(k, 0.0) + float(v)
+    s = sum(total.values())
+    if s <= 0:
+        return []
+    ranked = sorted(total.items(), key=lambda kv: kv[1], reverse=True)[:top_k]
+    return [{"factor": FEATURE_LABELS.get(k, k), "feature": k,
+             "impact": f"{100 * v / s:.0f}% of SHAP risk attribution"} for k, v in ranked]
+
+
+def _interventions(cf: pd.DataFrame | None, events: pd.DataFrame) -> list[dict[str, Any]]:
+    """Counterfactual results for the riskiest event (slow down 20% / delay 1 s), as computed by the model."""
+    if cf is None or not len(cf) or not len(events):
+        return []
+    top = str(events.sort_values("risk_peak", ascending=False).iloc[0].event_id)
+    rows = cf[cf.event_id.astype(str) == top]
+    names = {"slow_down": "Slow down by 20% from 2 s before", "delay": "Arrive 1 s later (yield)"}
+    out = []
+    for r in rows.itertuples():
+        out.append({"event_id": top, "vehicle": _label(int(r.vehicle)), "intervention": names.get(r.intervention, r.intervention),
+                    "risk_before": round(float(r.risk_before), 1), "risk_after": round(float(r.risk_after), 1),
+                    "reduction_pct": round(float(r.reduction_pct), 1)})
+    return out
+
+
+def _build_report_dict(job_id: str, video_path: str, events: pd.DataFrame, pairs: pd.DataFrame, traj: pd.DataFrame,
+                       fps: float, counterfactuals: pd.DataFrame | None = None, warnings: list[str] | None = None,
+                       motion_info: dict[str, Any] | None = None, detector: str = "yolov8n+bytetrack") -> dict[str, Any]:
+    """Format analysis outputs into the report the web UI and the exports read."""
+    th = tier_thresholds()
+    motion_info = motion_info or {}
     n_events = len(events)
     if n_events:
         peak_risk = float(events.risk_peak.max())
@@ -170,11 +292,11 @@ def _build_report_dict(job_id: str, video_path: str, events: pd.DataFrame, pairs
         peak_risk = 0.0
 
     level = "SAFE"
-    if peak_risk >= 60.0:
+    if peak_risk >= th["high"]:
         level = "HIGH RISK"
-    elif peak_risk >= 30.0:
+    elif peak_risk >= th["medium"]:
         level = "MEDIUM RISK"
-    elif peak_risk >= 15.0:
+    elif peak_risk >= th["low"]:
         level = "LOW RISK"
 
     event_list = []
@@ -182,8 +304,7 @@ def _build_report_dict(job_id: str, video_path: str, events: pd.DataFrame, pairs
         for r in events.sort_values("risk_peak", ascending=False).itertuples():
             tid_a = int(r.track_id_a)
             tid_b = int(r.track_id_b)
-            tid_a_name = "Host (Learner)" if tid_a == 0 else f"#{tid_a}"
-            tid_b_name = "Host (Learner)" if tid_b == 0 else f"#{tid_b}"
+            tid_a_name, tid_b_name = _label(tid_a), _label(tid_b)
             event_list.append({
                 "event_id": str(r.event_id),
                 "track_a": tid_a,
@@ -199,13 +320,12 @@ def _build_report_dict(job_id: str, video_path: str, events: pd.DataFrame, pairs
                 "conflict_type": str(getattr(r, "conflict_type", "Near Miss")).replace("_", " ").title(),
                 "reason": str(getattr(r, "summary", "Dangerous closing proximity and insufficient time-to-collision.")),
             })
-    elif len(pairs) and "risk" in pairs.columns and peak_risk >= 15.0:
-        # Fallback to top pair interaction if event clustering didn't group continuous steps
+    elif len(pairs) and "risk" in pairs.columns and peak_risk >= th["medium"]:
+        # A risky moment too short to form an event (< min_steps): still show it, as one incident
         top_p = pairs.sort_values("risk", ascending=False).iloc[0]
         tid_a = int(top_p.track_id_a)
         tid_b = int(top_p.track_id_b)
-        tid_a_name = "Host (Learner)" if tid_a == 0 else f"#{tid_a}"
-        tid_b_name = "Host (Learner)" if tid_b == 0 else f"#{tid_b}"
+        tid_a_name, tid_b_name = _label(tid_a), _label(tid_b)
         event_list.append({
             "event_id": f"{job_id}_peak",
             "track_a": tid_a,
@@ -215,33 +335,42 @@ def _build_report_dict(job_id: str, video_path: str, events: pd.DataFrame, pairs
             "time_s": round(float(top_p.t), 2),
             "risk_score": round(float(top_p.risk), 1),
             "risk_level": level,
-            "min_ttc": round(float(top_p.ttc_capped), 2) if np.isfinite(top_p.ttc_capped) else None,
+            "min_ttc": round(float(top_p.ttc), 2) if np.isfinite(top_p.ttc) and top_p.ttc < 10 else None,
             "distance_m": round(float(top_p.distance), 1),
             "closing_speed_kmh": round(abs(float(top_p.closing_speed)) * 3.6, 1),
             "conflict_type": "Near Miss",
-            "reason": "Rapid closing velocity and tight spatial headway.",
+            "reason": "Brief risky moment (shorter than an event): rapid closing and a tight gap.",
         })
         n_events = 1
 
-    # Summary of primary causal factors
-    primary_factors = [
-        {"factor": "Short Time-to-Collision (TTC)", "impact": "+35% risk contribution"},
-        {"factor": "High Closing Velocity", "impact": "+24% risk contribution"},
-        {"factor": "Insufficient Following Gap", "impact": "+18% risk contribution"},
-    ]
-
+    vehicles = traj[traj.track_id != EGO_TRACK_ID].track_id.nunique() if len(traj) else 0
     return {
         "job_id": job_id,
         "video_filename": Path(video_path).name,
         "accident_probability": round(peak_risk, 1),
         "overall_rating": level,
         "total_conflicts": n_events,
-        "vehicles_analyzed": int(traj.track_id.nunique()) if len(traj) else 0,
-        "video_duration_s": round(len(traj.drop_duplicates("t")) / 10.0, 1) if len(traj) else 0.0,
+        "vehicles_analyzed": int(vehicles),
+        "video_duration_s": round(_video_duration(video_path, fps), 1),
+        "fps": round(float(fps), 2),
+        "camera": motion_info.get("camera", "static"),
+        "ego_motion": motion_info.get("ego_motion", "none"),
+        "ego_speed_kmh": motion_info.get("ego_speed_kmh"),
+        "parked_vehicles": len(motion_info.get("parked_tracks", [])),
+        "detector": detector,
         "events": event_list,
-        "primary_factors": primary_factors,
+        "primary_factors": _primary_factors(events),
+        "interventions": _interventions(counterfactuals, events),
+        "warnings": list(warnings or []),
         "annotated_video_url": f"/outputs/{job_id}/annotated.mp4",
     }
+
+
+def _video_duration(video_path: str, fps: float) -> float:
+    cap = cv2.VideoCapture(str(video_path))
+    n = cap.get(cv2.CAP_PROP_FRAME_COUNT) if cap.isOpened() else 0
+    cap.release()
+    return float(n) / fps if n and fps else 0.0
 
 
 def generate_markdown_report(report: dict[str, Any]) -> str:
@@ -255,6 +384,8 @@ def generate_markdown_report(report: dict[str, Any]) -> str:
     duration = report.get("video_duration_s", 0.0)
     events = report.get("events", [])
     factors = report.get("primary_factors", [])
+    interventions = report.get("interventions", [])
+    warnings = report.get("warnings", [])
 
     lines = [
         "# 🚦 Traffic Conflict Analysis — Executive Safety Audit Report",
@@ -284,6 +415,8 @@ def generate_markdown_report(report: dict[str, Any]) -> str:
 
     for f in factors:
         lines.append(f"- **{f.get('factor')}**: {f.get('impact')}")
+    if not factors:
+        lines.append("- No conflict event was flagged, so there is nothing to attribute.")
 
     lines.extend([
         "",
@@ -313,14 +446,19 @@ def generate_markdown_report(report: dict[str, Any]) -> str:
         "",
         "## 4. Recommended Counterfactual Interventions",
         "",
-        "To eliminate or mitigate the identified conflict risk, the counterfactual engine recommends:",
-        "1. **Early Deceleration:** A proactive 15% reduction in approach speed defuses closing velocities below the critical kinetic energy threshold.",
-        "2. **Yielding Margin (Delay):** A 1.2-second pause or gap adjustment creates an adequate temporal buffer, extending Time-to-Collision (TTC) well beyond the 1.5-second safety baseline.",
-        "3. **Geometric Roadway Guidance:** High closing velocities in merge or crossing zones indicate inadequate sight distance or conflicting signal phasing.",
-        "",
-        "---",
-        "*Report generated automatically by Traffic Conflict Analysis AI Engine.*",
     ])
+    if interventions:
+        lines.append("Re-scoring the riskiest event with each intervention applied (model estimates, not guarantees):")
+        lines.append("")
+        for i, c in enumerate(interventions, 1):
+            lines.append(f"{i}. **{c.get('intervention')}** ({c.get('vehicle')}): risk {c.get('risk_before')}% -> "
+                         f"{c.get('risk_after')}% ({c.get('reduction_pct')}% reduction)")
+    else:
+        lines.append("No conflict event was flagged, so no intervention was simulated.")
+    if warnings:
+        lines.extend(["", "---", "", "## 5. Analysis Caveats", ""])
+        lines.extend(f"- {w}" for w in warnings)
+    lines.extend(["", "---", "*Report generated automatically by Traffic Conflict Analysis AI Engine.*"])
 
     return "\n".join(lines)
 
@@ -338,17 +476,16 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         path = url.path
         query = urllib.parse.parse_qs(url.query)
 
-        # Serve outputs directory (for annotated MP4 videos)
-        if path.startswith("/outputs/"):
-            out_file = ROOT / path.lstrip("/")
-            if out_file.exists():
-                return self._serve_custom_file(out_file)
-
-        # Serve data directory
-        if path.startswith("/data/"):
-            data_file = ROOT / path.lstrip("/")
-            if data_file.exists():
-                return self._serve_custom_file(data_file)
+        # Serve outputs/ (annotated MP4s) and data/ - never anything outside them
+        for top in SERVE_ROOTS:
+            if path.startswith(f"/{top}/"):
+                rel = urllib.parse.unquote(path[len(top) + 2:])
+                target = _safe_child(ROOT / top, rel)
+                if target is None:
+                    return self.send_error(403, "Forbidden")
+                if target.is_file():
+                    return self._serve_custom_file(target)
+                break   # not in the repo folder: fall through to frontend/ (e.g. /data/dashboard.json)
 
         # Health check probes (Docker, orchestrators, load balancers)
         if path in ("/health", "/api/v1/health"):
@@ -438,11 +575,23 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
 
         # Support HTTP 206 Partial Content for streaming/scrubbing in HTML5 video players
         if range_header and range_header.startswith("bytes="):
-            ranges = range_header[6:].split("-")
-            start = int(ranges[0]) if ranges[0] else 0
-            end = int(ranges[1]) if len(ranges) > 1 and ranges[1] else file_size - 1
-            start = max(0, min(start, file_size - 1))
-            end = max(start, min(end, file_size - 1))
+            spec = range_header[6:].split(",")[0].strip()       # first range only
+            first, _, last = spec.partition("-")
+            try:
+                if first:
+                    start = int(first)
+                    end = int(last) if last else file_size - 1
+                else:                                           # suffix range: the last N bytes
+                    start, end = max(0, file_size - int(last)), file_size - 1
+            except ValueError:
+                start, end = 0, file_size - 1
+            if start >= file_size or start > end:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{file_size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            end = min(end, file_size - 1)
             length = end - start + 1
 
             self.send_response(206)
@@ -522,10 +671,10 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         if file_payload is None:
             return self._send_json({"error": "No video file found in upload form"}, status=400)
 
-        job_id = f"video_{int(time.time())}"
-        clean_name = Path(orig_filename).name.replace(" ", "_")
+        job_id = _new_job_id("video")
+        clean_name = "".join(c if c.isalnum() or c in "._-" else "_" for c in Path(orig_filename).name) or "upload.mp4"
         safe_name = f"{job_id}_{clean_name}"
-        dest_dir = ROOT / "data/raw/videos"
+        dest_dir = ROOT / UPLOAD_DIR
         dest_dir.mkdir(parents=True, exist_ok=True)
         dest_path = dest_dir / safe_name
 
@@ -541,19 +690,28 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
 
     def _handle_analyze(self):
         length = int(self.headers.get("Content-Length", 0))
-        body = self.rfile.read(length)
-        payload = json.loads(body.decode("utf-8"))
+        try:
+            payload = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+        except ValueError:
+            return self._send_json({"error": "Body must be JSON"}, status=400)
 
-        job_id = payload.get("job_id", f"job_{int(time.time())}")
-        filename = payload.get("filename")
-        video_path = str(ROOT / "data/raw/videos" / filename)
+        filename = str(payload.get("filename") or "")
+        video = _safe_child(ROOT / UPLOAD_DIR, Path(filename).name) if filename else None
+        if video is None or not video.is_file():
+            return self._send_json({"error": "Unknown video: upload it first via /api/upload"}, status=400)
+        job_id = "".join(c for c in str(payload.get("job_id") or "") if c.isalnum() or c in "_-") or _new_job_id("job")
+        if JOBS.get(job_id, {}).get("status") == "processing":
+            return self._send_json({"started": False, "job_id": job_id, "error": "Job already running"}, status=409)
 
-        threading.Thread(target=run_pipeline_worker, args=(job_id, video_path), daemon=True).start()
+        JOBS[job_id] = {"status": "processing", "progress": 5, "step": "Queued...", "job_id": job_id}
+        threading.Thread(target=run_pipeline_worker, args=(job_id, str(video)), daemon=True).start()
         return self._send_json({"started": True, "job_id": job_id})
 
     def _handle_demo_analyze(self):
         demo_src = ROOT / "data/samples/demo_traffic.mp4"
-        job_id = f"demo_{int(time.time())}"
+        if not demo_src.is_file():
+            return self._send_json({"error": "Demo clip data/samples/demo_traffic.mp4 is missing"}, status=404)
+        job_id = _new_job_id("demo")
         dest_path = ROOT / f"data/raw/videos/{job_id}_demo.mp4"
         dest_path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(demo_src, dest_path)

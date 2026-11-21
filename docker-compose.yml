@@ -11,5 +11,6 @@ services:
       - ./data:/app/data
       - ./outputs:/app/outputs
       - ./configs:/app/configs
+      - ./models:/app/models          # trained risk model + YOLO weights are not in git
     restart: unless-stopped
-    command: python -m http.server 8000 -d frontend
+    command: python src/traffic_conflict/server/api_server.py 8000
