@@ -11,10 +11,12 @@ import { renderEvidence } from "./views/evidence.js";
 import { renderEvents } from "./views/events.js";
 import { renderSimulation } from "./views/simulation.js";
 import { renderPlayground } from "./views/playground.js";
+import { renderUpload } from "./views/upload.js";
 import { animateNumbers } from "./views/ui.js";
 
 const ICONS = {
   overview: '<path d="M4 13h7V4H4v9Zm0 7h7v-5H4v5Zm9 0h7V11h-7v9Zm0-16v5h7V4h-7Z"/>',
+  upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
   events: '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>',
   hotspots: '<path d="M12 21s-7-5.2-7-11a7 7 0 0 1 14 0c0 5.8-7 11-7 11Z"/><circle cx="12" cy="10" r="2.5"/>',
   whatif: '<path d="M4 7h11M4 7l3-3M4 7l3 3"/><path d="M20 17H9m11 0-3-3m3 3-3 3"/>',
@@ -26,6 +28,7 @@ const ICONS = {
 
 const VIEWS = [
   { id: "overview", label: "Overview", icon: "overview", render: renderOverview, ready: true },
+  { id: "upload", label: "Video analysis", icon: "upload", render: renderUpload, ready: true },
   { id: "simulation", label: "Simulation", icon: "sim", render: renderSimulation, ready: true },
   { id: "compare", label: "Compare scenarios", icon: "compare", render: renderCompare, ready: true },
   { id: "events", label: "Event explorer", icon: "events", render: renderEvents, ready: true },

@@ -55,7 +55,7 @@ def main():
         return 1
 
     step("Launching dashboard")
-    procs = [subprocess.Popen([PY, "-m", "http.server", "8000", "-d", "frontend"], cwd=ROOT)]
+    procs = [subprocess.Popen([PY, "src/traffic_conflict/server/api_server.py", "8000"], cwd=ROOT)]
     threading.Thread(target=open_when_ready, args=("http://localhost:8000", "Main dashboard"), daemon=True).start()
     if args.streamlit and not args.no_streamlit:
         procs.append(subprocess.Popen([PY, "-m", "streamlit", "run", "dashboard/app.py",

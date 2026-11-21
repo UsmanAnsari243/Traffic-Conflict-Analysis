@@ -24,6 +24,8 @@ models/**/*.pth
 models/**/*.onnx
 models/**/*.pkl
 models/**/*.joblib
+models/**/*.part
+models/**/.*
 
 # Generated outputs
 outputs/**/*
