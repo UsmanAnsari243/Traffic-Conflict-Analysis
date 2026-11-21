@@ -5,36 +5,24 @@ export function renderUpload(root) {
   root.innerHTML = `
     ${pageHead("Video Analysis & Report", "Upload any traffic video to detect vehicles, calculate collision probability, and generate a full safety audit.")}
 
-    <!-- Upload & Quick Demo Panel -->
+    <!-- Upload Panel -->
     <div class="panel pad-lg" style="margin-bottom:20px">
       <div class="sec-head">
         <p class="sec-title">Submit traffic footage</p>
-        <p class="sec-find">Upload an MP4 / AVI / MOV recording, or run our pre-loaded junction test clip</p>
+        <p class="sec-find">Upload any dashcam, junction, or roadway recording to detect conflicts and generate a safety report</p>
       </div>
 
-      <div style="display:grid;grid-template-columns:2fr 1fr;gap:20px;align-items:stretch">
-        
-        <!-- Drag & Drop Zone -->
-        <div id="drop-zone" style="border:2px dashed var(--border-strong);border-radius:12px;padding:36px 20px;text-align:center;background:var(--surface-2);cursor:pointer;transition:border-color 0.2s">
-          <svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="var(--line)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="margin:0 auto 12px">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-            <polyline points="17 8 12 3 7 8"/>
-            <line x1="12" y1="3" x2="12" y2="15"/>
-          </svg>
-          <p style="margin:0 0 6px;font-size:15px;font-weight:700;color:var(--ink)">Drag and drop traffic video here</p>
-          <p style="margin:0 0 16px;font-size:12.5px;color:var(--muted)">Supports MP4, AVI, MOV, MKV up to 500 MB</p>
-          <input type="file" id="video-input" accept="video/*" style="display:none">
-          <button type="button" class="btn btn-primary" id="browse-btn" style="padding:8px 18px">Browse files</button>
-        </div>
-
-        <!-- 1-Click Demo Box -->
-        <div style="background:var(--surface-2);border-radius:12px;padding:24px;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;border:1px solid var(--border)">
-          <span style="font-size:28px;margin-bottom:8px">⚡</span>
-          <p style="margin:0 0 6px;font-size:15px;font-weight:700;color:var(--ink)">Instant 1-Click Test</p>
-          <p style="margin:0 0 16px;font-size:12px;color:var(--muted)">Test the complete AI pipeline immediately using our calibrated sample clip</p>
-          <button type="button" class="btn btn-secondary" id="demo-btn" style="width:100%;padding:10px 14px">Run sample demo clip</button>
-        </div>
-
+      <!-- Full-Width Drag & Drop Zone -->
+      <div id="drop-zone" style="border:2px dashed var(--border-strong);border-radius:12px;padding:44px 20px;text-align:center;background:var(--surface-2);cursor:pointer;transition:border-color 0.2s">
+        <svg viewBox="0 0 24 24" width="46" height="46" fill="none" stroke="var(--line)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="margin:0 auto 12px">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+          <polyline points="17 8 12 3 7 8"/>
+          <line x1="12" y1="3" x2="12" y2="15"/>
+        </svg>
+        <p style="margin:0 0 6px;font-size:16px;font-weight:700;color:var(--ink)">Drag and drop any traffic video here</p>
+        <p style="margin:0 0 16px;font-size:13px;color:var(--muted)">Supports MP4, WEBM, AVI, MOV recordings up to 500 MB</p>
+        <input type="file" id="video-input" accept="video/*" style="display:none">
+        <button type="button" class="btn btn-primary" id="browse-btn" style="padding:9px 22px;font-size:13.5px">Select video file</button>
       </div>
     </div>
 
@@ -67,7 +55,6 @@ export function renderUpload(root) {
   const dropZone = root.querySelector("#drop-zone");
   const fileInput = root.querySelector("#video-input");
   const browseBtn = root.querySelector("#browse-btn");
-  const demoBtn = root.querySelector("#demo-btn");
   const progressCard = root.querySelector("#progress-card");
   const progressStep = root.querySelector("#progress-step");
   const progressPct = root.querySelector("#progress-pct");
@@ -97,19 +84,6 @@ export function renderUpload(root) {
   fileInput.addEventListener("change", () => {
     if (fileInput.files.length) {
       handleFileUpload(fileInput.files[0]);
-    }
-  });
-
-  demoBtn.addEventListener("click", async () => {
-    showProgress("Initializing sample conflict video...", 10);
-    try {
-      const res = await fetch("/api/demo-analyze", { method: "POST" });
-      const data = await res.json();
-      if (data.job_id) {
-        pollStatus(data.job_id);
-      }
-    } catch (err) {
-      showError("Could not launch sample demo: " + err.message);
     }
   });
 
@@ -277,13 +251,19 @@ export function renderUpload(root) {
           <div>
             <div class="sec-head">
               <p class="sec-title">AI Annotated Video</p>
-              <p class="sec-find">YOLO bounding boxes, live speeds, and risk alert overlay</p>
+              <p class="sec-find">Multi-vehicle tracking: green (safe), orange (medium), red (high risk)</p>
             </div>
-            <div style="background:#000;border-radius:8px;overflow:hidden">
-              <video controls autoplay loop muted style="width:100%;display:block">
-                <source src="${rep.annotated_video_url}" type="video/mp4">
-                Your browser does not support HTML5 video.
+            <div style="background:#000;border-radius:8px;overflow:hidden;box-shadow:0 4px 12px rgba(0,0,0,0.4)">
+              <video id="annotated-player" controls autoplay loop muted playsinline style="width:100%;max-height:460px;display:block">
+                <source src="${rep.annotated_video_url}?t=${Date.now()}" type="video/mp4">
+                Your browser does not support HTML5 video playback.
               </video>
+            </div>
+            <div style="margin-top:8px;display:flex;justify-content:space-between;align-items:center">
+              <a href="${rep.annotated_video_url}" download="annotated_conflict_${rep.job_id}.mp4" class="btn btn-ghost" style="font-size:12px;display:inline-flex;align-items:center;gap:6px;padding:5px 12px">
+                ⬇️ Download Annotated MP4
+              </a>
+              <span style="font-size:11.5px;color:var(--muted)">H.264 / 25 FPS with Live HUD</span>
             </div>
           </div>
 

@@ -32,7 +32,25 @@ def render_video(video_path: str, tracks: pd.DataFrame, events: pd.DataFrame, ou
     fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
     w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 1280
     h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 720
-    out = cv2.VideoWriter(out_path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
+
+    # Initialize high-compatibility H.264 video writer (HTML5 web browser compatible)
+    use_av = False
+    container = None
+    stream = None
+    out = None
+
+    try:
+        import av
+        container = av.open(out_path, mode="w")
+        stream = container.add_stream("h264", rate=fps)
+        stream.width = w
+        stream.height = h
+        stream.pix_fmt = "yuv420p"
+        stream.options = {"crf": "23", "preset": "veryfast"}
+        use_av = True
+    except Exception:
+        out = cv2.VideoWriter(out_path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
+        use_av = False
 
     by_frame = dict(tuple(tracks.groupby("frame")))
 
@@ -175,9 +193,20 @@ def render_video(video_path: str, tracks: pd.DataFrame, events: pd.DataFrame, ou
         timer_text = f"Time: {t:4.1f}s"
         cv2.putText(frame, timer_text, (w - 130, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (200, 200, 200), 1, cv2.LINE_AA)
 
-        out.write(frame)
+        if use_av and stream and container:
+            av_frame = av.VideoFrame.from_ndarray(frame, format="bgr24")
+            for packet in stream.encode(av_frame):
+                container.mux(packet)
+        elif out is not None:
+            out.write(frame)
+
         frame_idx += 1
 
     cap.release()
-    out.release()
+    if use_av and stream and container:
+        for packet in stream.encode():
+            container.mux(packet)
+        container.close()
+    elif out is not None:
+        out.release()
 

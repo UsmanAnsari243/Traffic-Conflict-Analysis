@@ -406,15 +406,49 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         self.send_error(404, "Unknown endpoint")
 
     def _serve_custom_file(self, filepath: Path):
-        self.send_response(200)
+        file_size = filepath.stat().st_size
+        range_header = self.headers.get("Range")
         ext = filepath.suffix.lower()
         if ext == ".mp4":
-            self.send_header("Content-Type", "video/mp4")
+            content_type = "video/mp4"
         elif ext == ".json":
-            self.send_header("Content-Type", "application/json")
+            content_type = "application/json"
         else:
-            self.send_header("Content-Type", "application/octet-stream")
-        self.send_header("Content-Length", str(filepath.stat().st_size))
+            content_type = "application/octet-stream"
+
+        # Support HTTP 206 Partial Content for streaming/scrubbing in HTML5 video players
+        if range_header and range_header.startswith("bytes="):
+            ranges = range_header[6:].split("-")
+            start = int(ranges[0]) if ranges[0] else 0
+            end = int(ranges[1]) if len(ranges) > 1 and ranges[1] else file_size - 1
+            start = max(0, min(start, file_size - 1))
+            end = max(start, min(end, file_size - 1))
+            length = end - start + 1
+
+            self.send_response(206)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+            self.send_header("Content-Length", str(length))
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+
+            with open(filepath, "rb") as f:
+                f.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = f.read(min(remaining, 65536))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+            return
+
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(file_size))
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         with open(filepath, "rb") as f:
             shutil.copyfileobj(f, self.wfile)
