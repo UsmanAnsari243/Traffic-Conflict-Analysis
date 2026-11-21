@@ -24,6 +24,8 @@ models/**/*.pth
 models/**/*.onnx
 models/**/*.pkl
 models/**/*.joblib
+models/**/*.part
+models/**/.*
 
 # Generated outputs
 outputs/**/*
@@ -44,3 +46,6 @@ simulation/**/fcd*.xml
 Thumbs.db
 .vscode/
 .idea/
+
+# Impeccable design-detector cache
+.impeccable/hook.cache.json

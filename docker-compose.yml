@@ -1,0 +1,15 @@
+services:
+  traffic-analysis:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: traffic_conflict_dashboard
+    ports:
+      - "8000:8000"
+      - "8501:8501"
+    volumes:
+      - ./data:/app/data
+      - ./outputs:/app/outputs
+      - ./configs:/app/configs
+    restart: unless-stopped
+    command: python -m http.server 8000 -d frontend

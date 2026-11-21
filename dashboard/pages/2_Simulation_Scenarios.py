@@ -1,5 +1,4 @@
 """Compare the controlled SUMO scenarios side by side."""
-from pathlib import Path
 
 import plotly.graph_objects as go
 import pandas as pd
@@ -13,7 +12,7 @@ NAMES = {s: s.replace("_", " ").capitalize() for s in SCENARIOS}
 ui.header("Compare scenarios", "Four controlled traffic simulations, from calm traffic to near misses, "
                                "plus the same junction after a safety fix")
 rows = []
-for d in sorted(Path("outputs").glob("*_s*")):
+for d in sorted(ui.OUT.glob("*_s*")):
     scenario = d.name.rsplit("_s", 1)[0]
     if scenario in SCENARIOS and (d / "events.csv").exists():
         ev = ui.load_events(d.name)

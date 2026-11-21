@@ -11,7 +11,8 @@ def wrap_angle(a):
 
 def build_pairs(traj: pd.DataFrame, max_dist: float = 30.0, radius: float = 2.5) -> pd.DataFrame:
     keep = ["scene_id", "frame", "t", "track_id", "x", "y", "vx", "vy", "speed", "accel", "heading"]
-    a = traj[keep]
+    has_lc = "lane_change" in traj.columns          # simulation only: SUMO knows the lanes, a video does not
+    a = traj[keep + ["lane_change"] if has_lc else keep]
     p = a.merge(a, on=["scene_id", "frame", "t"], suffixes=("_a", "_b"))
     p = p[p.track_id_a < p.track_id_b]
     dx, dy = p.x_b - p.x_a, p.y_b - p.y_a
@@ -28,8 +29,11 @@ def build_pairs(traj: pd.DataFrame, max_dist: float = 30.0, radius: float = 2.5)
     p["lon"] = p.dx * ca + p.dy * sa
     p["lat"] = -p.dx * sa + p.dy * ca
     lat_v = -dvx * sa + dvy * ca
-    p["lateral_closing"] = -np.sign(p["lat"]) * lat_v       # >0: sideways gap shrinking
+    # sideways closing speed; 0 when the sideways gap is growing (a diverging pair is not cutting in)
+    p["lateral_closing"] = (-np.sign(p["lat"]) * lat_v).clip(lower=0)
     p["max_decel"] = -np.minimum(np.minimum(p.accel_a, p.accel_b), 0)
     p["density"] = p.groupby(["scene_id", "frame"]).track_id_a.transform("size")
+    if has_lc:
+        p["lane_change"] = np.maximum(p.lane_change_a, p.lane_change_b)   # either vehicle changed lane in the last 2 s
     p["pair_id"] = p.track_id_a.astype(str) + "_" + p.track_id_b.astype(str)
     return p.reset_index(drop=True)

@@ -80,30 +80,55 @@ pytest                              # quick check that the scaffold works
 Step-by-step explanation of every module: `docs/build-guide.html`.
 
 ```bash
-# 1. Simulation data: build the 4 scenarios once, then run several seeds of each
+# 1. Simulation data. Which seeds are train / val / test / demo is fixed in configs/splits.yaml
 python scripts/build_scenarios.py
-for sc in safe_interaction potentially_dangerous near_miss after_intervention; do
-  for s in 1 2 3; do python scripts/run_simulation.py --scenario $sc --seed $s --no-analyse; done
-done
+python scripts/run_all_scenarios.py --split train val test      # also writes SUMO's own conflict log (ground truth)
 
-# 2. Video data (optional until the videos are ready): calibrate each camera once, then run
+# 2. Train. Features are cached per scene; the model is calibrated on the validation seed
+python scripts/build_dataset.py
+python scripts/train_risk.py                                      # label = SUMO conflicts (primary model)
+python scripts/train_risk.py --label label --out models/risk/gbm_ttc.joblib   # TTC-label model, for comparison
+
+# 3. Evaluate on the held-out test seed, against SUMO's ground truth
+python scripts/evaluate.py            # moment-level + event-level tables -> evaluation/results/
+python scripts/compare_models.py      # GBM vs random forest vs logistic regression + feature-group ablation
+python scripts/make_figures.py        # report/figures/
+
+# 4. Demo scenes (never used for training), then the dashboards
+python scripts/run_all_scenarios.py --split demo --analyse
+python scripts/export_dashboard_data.py                           # -> frontend/data/dashboard.json
+python scripts/export_simulation_data.py                          # -> frontend/data/sim/ (the animated Simulation view)
+python -m http.server 8000 -d frontend                            # static dashboard, or:
+streamlit run dashboard/app.py
+
+# 5. Real video (see "Recording and calibrating real video" below)
 python scripts/download_weights.py
 python scripts/calibrate.py --video data/raw/videos/junction1.mp4 --out configs/calib_junction1.json
-
-# 3. Train the risk model (split by scene) and evaluate against the TTC baseline
-python scripts/build_dataset.py
-python scripts/train_risk.py \
-  --val-scenes safe_interaction_s2 potentially_dangerous_s2 near_miss_s2 after_intervention_s2 \
-  --test-scenes safe_interaction_s3 potentially_dangerous_s3 near_miss_s3 after_intervention_s3
-python scripts/evaluate.py
-
-# 4. Full analysis of demo scenes (events, explanations, counterfactuals), then the dashboard
-for sc in safe_interaction potentially_dangerous near_miss after_intervention; do
-  python scripts/run_simulation.py --scenario $sc --seed 7
-done
 python scripts/run_video.py --video data/raw/videos/junction1.mp4 --calib configs/calib_junction1.json
-streamlit run dashboard/app.py
+python -m evaluation.tracking --gt labels/junction1_mot.txt --tracks data/interim/tracks/junction1.csv
 ```
+
+## Results (simulation, 4 unseen test scenes, 156 SUMO-flagged conflicts)
+
+Ground truth is SUMO's own surrogate-safety log (TTC < 1.5 s, PET < 1.0 s, collisions), independent of the model's features.
+
+| Method | Conflicts caught | Warned >= 1 s early | Alert precision | False alarms / min |
+|---|---|---|---|---|
+| TTC < 1.5 s (baseline) | 38% | 28% | 12.5% | 16.8 |
+| TTC < 2.5 s | 55% | 40% | 9% | 38.2 |
+| **ML risk score (calibrated GBM)** | **81%** | **72%** | **63%** | **3.8** |
+
+Moment level: PR-AUC 0.68 vs 0.08 for the best TTC threshold. Risk bands are calibrated (0.1%, 24%, 47%, 69%, 93% real conflict rate per band). Median lead time (1.9 s vs 1.7 s) is about the same as the baseline: the gain is fewer misses and fewer false alarms, not earlier warnings.
+
+Honest limits: simulation only (no real video evaluated yet); one test seed; the `unsafe_lane_merge` class almost never occurs in SUMO and is unvalidated; counterfactual results are the model's estimate on replayed trajectories, not a re-simulation.
+
+## Recording and calibrating real video
+
+1. Film from a fixed, elevated position (bridge, rooftop, drone hovering still) looking down on one junction. 1080p, 25-30 FPS, tripod, no zoom changes, 3-10 minutes per clip, daylight, include at least a few tight interactions.
+2. Measure at least 4 ground points that are visible in the frame and not on one line (lane-marking ends, kerb corners, zebra-crossing corners) with a tape or from a map, in metres.
+3. `python scripts/calibrate.py` lets you click those points and writes `configs/calib_<name>.json`. Check that the printed reprojection error is under 0.5 m. Optionally add `"zone_world": [[x, y], ...]` (the junction box in the same metres) to the JSON so the junction-context feature works on video.
+4. `run_video.py` writes `evaluation/results/video_stats_<name>.json` (FPS, vehicles, track length). For tracking accuracy, label about 300 frames in CVAT, export as MOT 1.1, and run `python -m evaluation.tracking` (MOTA, IDF1, ID switches).
+5. The risk model was trained on simulation. Expect a domain gap on video: report the video results as a qualitative check, and compare with the TTC baseline on the same clip.
 
 SUMO now installs through pip (`eclipse-sumo` in requirements.txt), so no separate installer or `SUMO_HOME` is needed.
 

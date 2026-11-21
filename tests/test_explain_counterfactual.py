@@ -21,10 +21,12 @@ def test_slow_down_keeps_path_and_scales_speed():
     assert np.isclose(out.loc[out.t.round(1) == 3.0, "x"].item(), 20.0)   # 10 m + 0.5 * 2 s * 10 m/s
 
 
-def test_delay_holds_position():
-    out = delay(_traj(), track_id=1, t0=1.0, seconds=1.0)
-    hold = out[(out.t >= 1.0) & (out.t < 2.0)]
-    assert np.allclose(hold.x, 10.0) and np.allclose(hold.speed, 0.0)
+def test_delay_lags_the_vehicle_by_the_delay_without_an_instant_stop():
+    out = delay(_traj(n=120), track_id=1, t0=1.0, seconds=1.0, ramp=4.0).set_index(_traj(n=120).t.round(1))
+    # once the ease-off is over, it is exactly 1 s behind where it originally was (10 m at 10 m/s)
+    assert np.isclose(out.loc[8.0, "x"], 10.0 * 8.0 - 10.0, atol=0.2)
+    assert np.isclose(out.loc[9.0, "speed"], 10.0, atol=0.2)            # original speed restored
+    assert out.speed.min() > 4.0 and out.accel.abs().max() < 4.0         # gentle: never stops, never harsh braking
 
 
 def test_explainer_names_ttc_for_ttc_driven_risk():

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Traffic Conflict Analysis</title>
+  <meta name="description" content="Spots near misses before they become crashes — conflict analysis across recorded and simulated traffic." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <meta name="theme-color" content="#1f2021" />
+  <link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;500;600;700;800&family=Overpass+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="assets/css/app.css" />
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <!-- two lane edges and a dashed centre-line -->
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M5 3v18M19 3v18" opacity=".55" />
+            <path d="M12 3v4M12 10v4M12 17v4" />
+          </svg>
+        </div>
+        <div class="brand-text">
+          <p class="brand-name">Traffic Conflict Analysis</p>
+          <p class="brand-sub">Spots near misses before they become crashes</p>
+        </div>
+      </div>
+
+      <div class="scene-field">
+        <label for="scene-select" class="field-label">Scene</label>
+        <div class="select-wrap">
+          <select id="scene-select" aria-label="Scene"></select>
+          <svg class="select-caret" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </div>
+        <p class="scene-hint" id="scene-hint">A recorded video or simulation run that has been analysed.</p>
+      </div>
+
+      <nav class="nav" id="nav" aria-label="Views"></nav>
+
+      <details class="glossary">
+        <summary>What the terms mean</summary>
+        <div class="glossary-body">
+          <p><b>Conflict event</b> — two road users on course to hit each other, flagged before anything happens.</p>
+          <p><b>Risk score</b> — the chance, 0–100%, that this encounter becomes a real near miss within 2&nbsp;s. 30%+ is medium, 60%+ is high.</p>
+          <p><b>Time to collision (TTC)</b> — seconds until impact if nobody reacts. Under 1.5&nbsp;s is <span class="danger">dangerous</span>.</p>
+          <p><b>What-if</b> — the event replayed with one vehicle slowed or delayed, to see the smallest change that defuses it.</p>
+        </div>
+      </details>
+
+      <div class="sidebar-foot">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="generated-at">—</span>
+      </div>
+    </aside>
+
+    <main class="main" id="main">
+      <div class="view" id="view" role="region" aria-live="polite"></div>
+    </main>
+  </div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.6.0/echarts.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+  <script type="module" src="assets/js/app.js"></script>
+</body>
+</html>

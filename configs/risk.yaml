@@ -1,5 +1,36 @@
+# Risk scoring, events, labels, baseline and ground-truth settings. Read through traffic_conflict.utils.config.
 baseline:
   ttc_threshold_s: 1.5
   pet_threshold_s: 1.0
 features: [relative_speed, distance, trajectory_intersection, braking, lane_change, road_context]
-risk_levels: {low: 0.3, medium: 0.6, high: 0.8}
+# The score is a calibrated probability: "risk 60" = about 60-70% of such moments were followed by a SUMO-confirmed
+# conflict within 2 s on held-out scenes (see evaluation/results/calibration_sumo_labels.csv).
+risk_levels: {low: 0.10, medium: 0.30, high: 0.60}
+
+events:
+  risk_threshold: 30      # a pair-moment at or above this risk belongs to a conflict event (= "medium"; validation-optimal is ~33)
+  max_gap_s: 0.5          # moments closer than this are the same event
+  min_steps: 3            # an event must last at least this many 10 Hz moments (0.3 s); drops one-frame flickers
+
+label:                    # "conflict" = TTC drops below the threshold within the next horizon
+  horizon_s: 2.0
+  hz: 10.0
+  ttc_threshold_s: 1.5
+
+pet:
+  zone_radius_m: 1.5      # two paths "meet" where they come this close
+  window_s: 6.0           # only look this far around an event for the second vehicle
+
+ground_truth:             # independent labels from SUMO's own surrogate-safety (SSM) device
+  measures: [ttc, pet, collision]   # add 'drac' to also count it: ~70% of SUMO's DRAC flags happen with the cars >30 m
+                                    # apart (advance warnings along the route, not near misses), so it is off by default
+  ttc_s: 1.5              # SUMO minTTC below this = conflict
+  pet_s: 1.0              # SUMO PET below this = conflict
+  drac_ms2: 3.35          # SUMO max DRAC above this = conflict (Hyden's threshold), only if 'drac' is in measures
+  lookback_s: 5.0         # how far before the critical moment an alert still counts as a warning
+
+model:                    # gradient boosting; depth 6 beat depth 3 and matched a random forest (evaluation/results/model_comparison.csv)
+  n_estimators: 200
+  max_depth: 6
+  learning_rate: 0.05
+  neg_frac: 0.05          # keep this share of the (mostly safe) rows when a table is huge; weights restore calibration

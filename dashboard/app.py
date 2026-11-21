@@ -12,6 +12,7 @@ pages = [
     st.Page("pages/4_Hotspots.py", title="Hotspots", icon=":material/location_on:", url_path="hotspots"),
     st.Page("pages/3_Counterfactuals.py", title="What-if analysis", icon=":material/alt_route:", url_path="what-if"),
     st.Page("pages/2_Simulation_Scenarios.py", title="Compare scenarios", icon=":material/compare_arrows:", url_path="scenarios"),
+    st.Page("pages/5_Model_Evidence.py", title="Model evidence", icon=":material/verified:", url_path="evidence"),
 ]
 nav = st.navigation(pages)
 
@@ -29,7 +30,8 @@ with st.sidebar:
             "**Conflict event** — two road users on course to hit each other. "
             "Flagged before anything happens, so no crash is needed.\n\n"
             "**Risk score** — how likely the model thinks the encounter is a real near miss, 0–100%. "
-            "60% or more is *medium*, 80% or more is *high*.\n\n"
+            f"{ui.LEVEL_CUTS['medium']}% or more is *medium*, {ui.LEVEL_CUTS['high']}% or more is *high*. "
+            "The score is calibrated: 60% means about 6 in 10 such moments really were near misses.\n\n"
             f"**Time to collision (TTC)** — seconds until they would hit if nobody braked or steered. "
             f"Under {ui.TTC_DANGER} s is dangerous.\n\n"
             "**Conflict types** — crossing paths, head-on, rear-end, or an unsafe lane merge.\n\n"

@@ -75,3 +75,21 @@ with ui.panel():
             "risk_after": st.column_config.ProgressColumn("Risk after", min_value=0, max_value=100, format="%.0f%%"),
             "reduction_pct": st.column_config.NumberColumn("Risk cut", format="%.0f pts"),
         })
+
+mi = ui.load_min_intervention(scene)
+if mi is not None and not mi.empty:
+    mi = mi.assign(type=mi.event_id.map(lambda i: ev.type_name.get(i, "")),
+                   when=mi.event_id.map(lambda i: ui.fmt_time(ev.t_peak.get(i, 0))),
+                   vehicle=mi.vehicle.map(lambda v: f"#{v}"))
+    ok = mi.min_slowdown_pct.notna()
+    with ui.panel():
+        ui.section("Smallest slowdown that defuses each event",
+                   f"{int(ok.sum())} of {len(mi)} events drop under {ui.LEVEL_CUTS['medium']}% risk by slowing one vehicle; "
+                   f"median cut needed is {mi.min_slowdown_pct.median():.0f}%.")
+        st.dataframe(mi[["when", "type", "vehicle", "min_slowdown_pct", "risk_before", "risk_after"]],
+                     hide_index=True, width="stretch",
+                     column_config={"when": "At", "type": "Type", "vehicle": "Vehicle slowed",
+                                    "min_slowdown_pct": st.column_config.NumberColumn("Speed cut needed", format="%.0f%%"),
+                                    "risk_before": st.column_config.NumberColumn("Risk before", format="%.0f%%"),
+                                    "risk_after": st.column_config.NumberColumn("Risk after", format="%.0f%%")})
+        st.caption("Slowdown starts 2 s before the conflict, in 5% steps up to 50%.")

@@ -1,26 +1,29 @@
-"""CLI: turn every scene's trajectories into one labelled feature table for training."""
+"""CLI: turn each training / validation / test scene into a labelled feature table (one small file per scene).
+
+Demo scenes (configs/splits.yaml) are left out on purpose: the dashboard shows them, the model never sees them.
+"""
 import argparse
-import glob
 import sys
 from pathlib import Path
 
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from traffic_conflict.metrics.pairs import build_pairs
-from traffic_conflict.risk.features import add_features, add_future_label
+from traffic_conflict.risk.dataset import build_scene_features, save_scene
+from traffic_conflict.risk.ground_truth import load_ground_truth
+from traffic_conflict.simulation.sumo_runner import junction_zones
+from traffic_conflict.utils.config import scenes_for
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--traj-glob", default="data/processed/trajectories/*.csv")
-ap.add_argument("--out", default="data/processed/features/features.parquet")
+ap.add_argument("--scenes", nargs="+", default=scenes_for("train") + scenes_for("val") + scenes_for("test"))
 args = ap.parse_args()
 
-parts = []
-for path in sorted(glob.glob(args.traj_glob)):
-    traj = pd.read_csv(path)
-    parts.append(add_future_label(add_features(build_pairs(traj))))
-    print(path, len(parts[-1]), "pair rows")
-feats = pd.concat(parts, ignore_index=True)
-Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-feats.to_parquet(args.out, index=False)
-print("saved", args.out, feats.shape, "conflict rate", round(feats.label.mean(), 4))
+zone = junction_zones()
+for scene in args.scenes:
+    path = Path(f"data/processed/trajectories/{scene}.csv")
+    if not path.exists():
+        print("missing trajectories, skipped:", scene)
+        continue
+    f = build_scene_features(pd.read_csv(path), zone, load_ground_truth(scene))
+    save_scene(scene, f)
+    print(f"{scene}: {len(f):>8} pair rows, conflict rate {f.label.mean():.4f}, SUMO-labelled {f.label_ssm.mean():.4f}")

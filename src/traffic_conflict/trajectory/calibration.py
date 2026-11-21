@@ -31,3 +31,21 @@ def load_homography(path) -> np.ndarray:
     with open(path) as f:
         c = json.load(f)
     return fit_homography(c["pixel_pts"], c["world_pts"])
+
+
+def default_homography(img_w: int = 1280, img_h: int = 720) -> np.ndarray:
+    """Create a default perspective homography mapping a standard perspective view to 40x25m."""
+    pixel_pts = [
+        [img_w * 0.25, img_h * 0.40],
+        [img_w * 0.75, img_h * 0.40],
+        [img_w * 0.95, img_h * 0.95],
+        [img_w * 0.05, img_h * 0.95],
+    ]
+    world_pts = [
+        [0.0, 40.0],
+        [25.0, 40.0],
+        [25.0, 0.0],
+        [0.0, 0.0],
+    ]
+    return fit_homography(pixel_pts, world_pts)
+

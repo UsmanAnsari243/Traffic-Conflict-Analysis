@@ -1,0 +1,4 @@
+conflict_type,events,with_lane_change
+crossing,29,0.034
+head_on,82,0.012
+rear_end,91,0.022
