@@ -4,7 +4,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from traffic_conflict.server.api_server import _build_report_dict, _fallback_motion_tracks
+from traffic_conflict.server.api_server import (
+    _build_report_dict,
+    _fallback_motion_tracks,
+    generate_markdown_report,
+    REPORTS,
+)
 from traffic_conflict.trajectory.calibration import default_homography
 
 
@@ -89,4 +94,89 @@ def test_api_upload_multipart():
     assert response["success"] is True
     assert "job_id" in response
     assert response["filename"].endswith("unit_test.mp4")
+
+
+def test_generate_markdown_report():
+    sample_report = {
+        "job_id": "test_audit_123",
+        "video_filename": "junction_cam.mp4",
+        "accident_probability": 78.5,
+        "overall_rating": "HIGH RISK",
+        "total_conflicts": 2,
+        "vehicles_analyzed": 5,
+        "video_duration_s": 12.0,
+        "events": [
+            {
+                "event_id": "ev_1",
+                "track_a": 10,
+                "track_b": 12,
+                "time_s": 4.5,
+                "risk_score": 78.5,
+                "risk_level": "HIGH",
+                "min_ttc": 0.9,
+                "distance_m": 3.2,
+                "closing_speed_kmh": 34.0,
+                "conflict_type": "Rear End",
+                "reason": "Dangerous tailgating.",
+            }
+        ],
+        "primary_factors": [
+            {"factor": "Short Time-to-Collision (TTC)", "impact": "+35% risk contribution"}
+        ],
+    }
+
+    md = generate_markdown_report(sample_report)
+    assert "# 🚦 Traffic Conflict Analysis — Executive Safety Audit Report" in md
+    assert "test_audit_123" in md
+    assert "78.5%" in md
+    assert "Rear End" in md
+    assert "Recommended Counterfactual Interventions" in md
+
+
+def test_api_export_report_endpoints():
+    import io
+    import json
+    from unittest.mock import MagicMock
+    from traffic_conflict.server.api_server import TrafficApiHandler
+
+    test_id = "test_export_job"
+    REPORTS[test_id] = {
+        "job_id": test_id,
+        "video_filename": "export_test.mp4",
+        "accident_probability": 45.0,
+        "overall_rating": "MEDIUM RISK",
+        "total_conflicts": 1,
+        "vehicles_analyzed": 3,
+        "video_duration_s": 8.0,
+        "events": [],
+        "primary_factors": [],
+    }
+
+    # Test Markdown export
+    handler_md = TrafficApiHandler.__new__(TrafficApiHandler)
+    handler_md.path = f"/api/export-report?job_id={test_id}&format=markdown"
+    handler_md.headers = {}
+    handler_md.wfile = io.BytesIO()
+    handler_md.send_response = MagicMock()
+    handler_md.send_header = MagicMock()
+    handler_md.end_headers = MagicMock()
+
+    handler_md.do_GET()
+    out_md = handler_md.wfile.getvalue().decode("utf-8")
+    assert f"Report ID:** `{test_id}`" in out_md
+
+    # Test JSON export
+    handler_json = TrafficApiHandler.__new__(TrafficApiHandler)
+    handler_json.path = f"/api/export-report?job_id={test_id}&format=json"
+    handler_json.headers = {}
+    handler_json.wfile = io.BytesIO()
+    handler_json.send_response = MagicMock()
+    handler_json.send_header = MagicMock()
+    handler_json.end_headers = MagicMock()
+
+    handler_json.do_GET()
+    out_json = json.loads(handler_json.wfile.getvalue().decode("utf-8"))
+    assert out_json["job_id"] == test_id
+    assert out_json["accident_probability"] == 45.0
+
 

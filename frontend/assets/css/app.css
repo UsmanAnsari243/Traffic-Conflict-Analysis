@@ -509,3 +509,86 @@ th.sortable[data-dir="desc"]::after { border-bottom: none; border-top: 4px solid
 .sim-ev-t { font-weight: 700; }
 .sim-ev-m { grid-column: 2; color: var(--muted); font-size: 13px; }
 @media (max-width: 900px) { .sim-grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* --------------------------------------------------------------------------
+   Print & Formal Audit Report Styles
+   -------------------------------------------------------------------------- */
+@media screen {
+  .print-header { display: none !important; }
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 1.5cm;
+  }
+
+  /* Hide interactive web chrome */
+  #nav, #header-top, #drop-zone, #browse-btn, #demo-btn, .btn, #spinner-style,
+  .sim-ctl, #sim-scrub, video, .page-head {
+    display: none !important;
+  }
+
+  body, html, #app, #view, main {
+    background: #ffffff !important;
+    color: #111827 !important;
+    font-size: 10pt !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    width: 100% !important;
+    box-shadow: none !important;
+  }
+
+  .panel {
+    background: #ffffff !important;
+    border: 1px solid #d1d5db !important;
+    box-shadow: none !important;
+    color: #111827 !important;
+    page-break-inside: avoid;
+    margin-bottom: 16px !important;
+    padding: 14px !important;
+  }
+
+  .print-header {
+    display: block !important;
+  }
+
+  .sec-title, h1, h2, h3 {
+    color: #111827 !important;
+  }
+
+  .sec-find, .text-muted, p, span {
+    color: #374151 !important;
+  }
+
+  .table-wrap {
+    overflow: visible !important;
+  }
+
+  table.data {
+    border-collapse: collapse !important;
+    width: 100% !important;
+  }
+
+  table.data th, table.data td {
+    border: 1px solid #d1d5db !important;
+    color: #111827 !important;
+    padding: 6px 8px !important;
+    font-size: 8.5pt !important;
+  }
+
+  table.data th {
+    background: #f3f4f6 !important;
+    font-weight: 700 !important;
+  }
+
+  .pill {
+    border: 1px solid #4b5563 !important;
+    color: #111827 !important;
+    background: #f9fafb !important;
+  }
+
+  tr {
+    page-break-inside: avoid;
+  }
+}

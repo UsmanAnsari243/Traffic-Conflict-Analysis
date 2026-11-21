@@ -205,13 +205,39 @@ export function renderUpload(root) {
     reportContainer.innerHTML = `
       <!-- Executive Summary Card -->
       <div class="panel pad-lg" style="margin-bottom:20px;border-top:4px solid var(--${isHigh ? "high" : isMed ? "medium" : "good"})">
+        <!-- Print-only Formal Header -->
+        <div class="print-header" style="display:none">
+          <div style="display:flex;justify-content:space-between;align-items:flex-end;border-bottom:2px solid #111;padding-bottom:12px;margin-bottom:16px">
+            <div>
+              <h1 style="font-size:18pt;margin:0;color:#000;font-weight:800;letter-spacing:-0.5px">MUNICIPAL & TRANSPORTATION SAFETY AUDIT</h1>
+              <p style="font-size:10pt;margin:3px 0 0;color:#444">Automated AI Conflict Analysis & Surrogate Safety Assessment System</p>
+            </div>
+            <div style="text-align:right">
+              <p style="font-size:9pt;margin:0;color:#444">Inspection ID: <b>${esc(rep.job_id)}</b></p>
+              <p style="font-size:8.5pt;margin:2px 0 0;color:#666">Generated: ${new Date().toLocaleString()}</p>
+            </div>
+          </div>
+        </div>
+
         <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px;margin-bottom:16px">
           <div>
             <span style="font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:1px">Safety Assessment Report</span>
             <h2 style="margin:4px 0 2px;font-size:24px;color:var(--ink)">Footage: ${esc(rep.video_filename)}</h2>
             <p style="margin:0;font-size:13px;color:var(--muted)">Analyzed ${rep.vehicles_analyzed} vehicles across ${rep.video_duration_s} seconds of traffic.</p>
           </div>
-          <div>${pill(levelCls, rep.overall_rating)}</div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <div>${pill(levelCls, rep.overall_rating)}</div>
+            <button type="button" class="btn btn-primary" id="print-report-btn" style="padding:6px 14px;font-size:12.5px;display:flex;align-items:center;gap:6px">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+              Print / Save PDF
+            </button>
+            <button type="button" class="btn btn-secondary" id="export-md-btn" style="padding:6px 12px;font-size:12.5px">
+              Export Markdown
+            </button>
+            <button type="button" class="btn btn-secondary" id="export-json-btn" style="padding:6px 12px;font-size:12.5px">
+              Export JSON
+            </button>
+          </div>
         </div>
 
         <!-- KPI Metrics -->
@@ -307,5 +333,28 @@ export function renderUpload(root) {
 
       </div>
     `;
+
+    // Wire up export & print actions
+    const printBtn = reportContainer.querySelector("#print-report-btn");
+    const exportMdBtn = reportContainer.querySelector("#export-md-btn");
+    const exportJsonBtn = reportContainer.querySelector("#export-json-btn");
+
+    if (printBtn) {
+      printBtn.addEventListener("click", () => {
+        window.print();
+      });
+    }
+
+    if (exportMdBtn) {
+      exportMdBtn.addEventListener("click", () => {
+        window.open(`/api/export-report?job_id=${encodeURIComponent(rep.job_id)}&format=markdown`, "_blank");
+      });
+    }
+
+    if (exportJsonBtn) {
+      exportJsonBtn.addEventListener("click", () => {
+        window.open(`/api/export-report?job_id=${encodeURIComponent(rep.job_id)}&format=json`, "_blank");
+      });
+    }
   }
 }
