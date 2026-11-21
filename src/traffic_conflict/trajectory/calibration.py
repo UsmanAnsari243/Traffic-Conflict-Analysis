@@ -11,8 +11,11 @@ def fit_homography(pixel_pts, world_pts) -> np.ndarray:
     return H
 
 
-def pixels_to_metres(H: np.ndarray, uv) -> np.ndarray:
-    pts = np.float32(uv).reshape(-1, 1, 2)
+def pixels_to_metres(H: np.ndarray, uv, min_v: float | None = None) -> np.ndarray:
+    pts = np.float32(uv).copy()
+    if min_v is not None and len(pts):
+        pts[:, 1] = np.maximum(pts[:, 1], min_v)
+    pts = pts.reshape(-1, 1, 2)
     return cv2.perspectiveTransform(pts, H).reshape(-1, 2)
 
 

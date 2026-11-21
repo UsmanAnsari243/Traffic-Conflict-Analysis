@@ -163,10 +163,14 @@ export function renderUpload(root) {
     const tone = isHigh ? "danger" : isMed ? "warning" : "good";
     const levelCls = isHigh ? "high" : isMed ? "medium" : "low";
 
-    const eventsRows = (rep.events || []).map((e) => `
+    const eventsRows = (rep.events || []).map((e) => {
+      const aName = e.track_a_label || (e.track_a === 0 ? "Host (Learner)" : `#${e.track_a}`);
+      const bName = e.track_b_label || (e.track_b === 0 ? "Host (Learner)" : `#${e.track_b}`);
+      return `
       <tr>
         <td style="width:140px">${meter(e.risk_score, e.risk_level.toLowerCase())}</td>
         <td>${pill(e.risk_level.toLowerCase(), e.risk_level)}</td>
+        <td class="strong">${esc(aName)} vs ${esc(bName)}</td>
         <td class="strong">${esc(e.conflict_type)}</td>
         <td class="num">${e.time_s} s</td>
         <td class="num danger">${e.min_ttc ? e.min_ttc + " s" : "—"}</td>
@@ -174,7 +178,7 @@ export function renderUpload(root) {
         <td class="num">${e.closing_speed_kmh} km/h</td>
         <td style="font-size:12.5px">${esc(e.reason)}</td>
       </tr>
-    `).join("");
+    `}).join("");
 
     reportContainer.innerHTML = `
       <!-- Executive Summary Card -->
@@ -254,7 +258,7 @@ export function renderUpload(root) {
               <p class="sec-find">Multi-vehicle tracking: green (safe), orange (medium), red (high risk)</p>
             </div>
             <div style="background:#000;border-radius:8px;overflow:hidden;box-shadow:0 4px 12px rgba(0,0,0,0.4)">
-              <video id="annotated-player" controls autoplay loop muted playsinline style="width:100%;max-height:460px;display:block">
+              <video id="annotated-player" src="${rep.annotated_video_url}?t=${Date.now()}" controls autoplay loop muted playsinline preload="auto" style="width:100%;max-height:460px;display:block">
                 <source src="${rep.annotated_video_url}?t=${Date.now()}" type="video/mp4">
                 Your browser does not support HTML5 video playback.
               </video>
@@ -299,6 +303,7 @@ export function renderUpload(root) {
               <tr>
                 <th>Risk Score</th>
                 <th>Level</th>
+                <th>Interacting Vehicles</th>
                 <th>Type</th>
                 <th class="num">Time</th>
                 <th class="num">Min TTC</th>
@@ -313,6 +318,15 @@ export function renderUpload(root) {
 
       </div>
     `;
+
+    // Ensure video player loads immediately
+    const vid = reportContainer.querySelector("#annotated-player");
+    if (vid) {
+      vid.load();
+      vid.play().catch(() => {
+        // Autoplay policy prevented playback until user clicks play
+      });
+    }
 
     // Wire up export & print actions
     const printBtn = reportContainer.querySelector("#print-report-btn");

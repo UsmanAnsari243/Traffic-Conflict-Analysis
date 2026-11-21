@@ -1,6 +1,7 @@
 """Drawing boxes, track IDs, speed vectors, telemetry, and risk overlays on video frames."""
 from __future__ import annotations
 
+from fractions import Fraction
 import cv2
 import numpy as np
 import pandas as pd
@@ -24,9 +25,9 @@ def render_video(video_path: str, tracks: pd.DataFrame, events: pd.DataFrame, ou
                  traj: pd.DataFrame | None = None, pairs: pd.DataFrame | None = None):
     """Draw multi-vehicle tracking boxes with real-time speed and color-coded risk HUD.
 
-    Green: Safe
-    Orange: Medium Risk
-    Red: High Risk
+    Green: Safe (nominal headways or parked cars)
+    Orange: Medium Risk (proximity/closing speed warning)
+    Red: High Risk (critical near-miss, short TTC)
     """
     cap = cv2.VideoCapture(video_path)
     fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
@@ -41,16 +42,30 @@ def render_video(video_path: str, tracks: pd.DataFrame, events: pd.DataFrame, ou
 
     try:
         import av
-        container = av.open(out_path, mode="w")
-        stream = container.add_stream("h264", rate=fps)
+        container = av.open(out_path, mode="w", options={"movflags": "+faststart"})
+        fps_fraction = Fraction(float(fps)).limit_denominator(1000)
+        stream = container.add_stream("h264", rate=fps_fraction)
         stream.width = w
         stream.height = h
         stream.pix_fmt = "yuv420p"
-        stream.options = {"crf": "23", "preset": "veryfast"}
+        stream.options = {"crf": "22", "preset": "fast"}
         use_av = True
-    except Exception:
+    except Exception as exc:
+        print(f"[Warning] PyAV H.264 writer init failed: {exc}. Falling back to OpenCV mp4v.")
         out = cv2.VideoWriter(out_path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
         use_av = False
+
+    # Detect phantom ego vehicle tracks to prevent rendering full-screen bottom bounding boxes
+    screen_area = w * h
+    ego_tids = set()
+    if not tracks.empty:
+        for tid, grp in tracks.groupby("track_id"):
+            first = grp.iloc[0]
+            w_box = first.x2 - first.x1
+            h_box = first.y2 - first.y1
+            area_frac = (w_box * h_box) / screen_area
+            if (first.y2 >= 0.88 * h and w_box >= 0.30 * w) or area_frac > 0.45:
+                ego_tids.add(int(tid))
 
     by_frame = dict(tuple(tracks.groupby("frame")))
 
@@ -105,6 +120,9 @@ def render_video(video_path: str, tracks: pd.DataFrame, events: pd.DataFrame, ou
         # 1. Draw each tracked vehicle
         for _, r in current_boxes.iterrows():
             tid = int(r.track_id)
+            if tid in ego_tids or tid == 0:
+                continue
+
             x1, y1, x2, y2 = int(r.x1), int(r.y1), int(r.x2), int(r.y2)
             cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
             vehicle_centers[tid] = (cx, cy)
@@ -121,6 +139,12 @@ def render_video(video_path: str, tracks: pd.DataFrame, events: pd.DataFrame, ou
             p_info = pair_risk_map.get((tid, frame_idx))
             instant_risk = p_info["risk"] if p_info else 0.0
             ev_tier, ev_peak = event_levels.get(tid, (None, 0.0))
+
+            is_parked = (spd < 1.0)
+            if is_parked:
+                spd_str = "0 km/h (PARKED)"
+            else:
+                spd_str = f"{spd:.0f} km/h"
 
             if ev_tier == "high" or instant_risk >= 50.0:
                 color = COLOR_HIGH
@@ -141,8 +165,8 @@ def render_video(video_path: str, tracks: pd.DataFrame, events: pd.DataFrame, ou
             # Bounding box
             cv2.rectangle(frame, (x1, y1), (x2, y2), color, box_thick)
 
-            # Badge text: "#{tid} {cls} | {spd} km/h | {risk_tag}"
-            text = f"#{tid} {cls_name} | {spd:.0f} km/h | {risk_tag}"
+            # Badge text: "#{tid} {cls} | {spd_str} | {risk_tag}"
+            text = f"#{tid} {cls_name} | {spd_str} | {risk_tag}"
             font_scale = 0.52
             font_thick = 1
             (tw, th), baseline = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, font_scale, font_thick)
@@ -156,20 +180,34 @@ def render_video(video_path: str, tracks: pd.DataFrame, events: pd.DataFrame, ou
             cv2.putText(frame, text, (x1 + 5, badge_y2 - 4), cv2.FONT_HERSHEY_SIMPLEX, font_scale, (255, 255, 255), font_thick, cv2.LINE_AA)
 
         # 2. Draw conflict lines between interacting high/medium risk vehicles
+        ego_anchor = (w // 2, h - 35)
         conflicts = frame_conflicts.get(frame_idx, [])
         for c in conflicts:
             a, b = c["a"], c["b"]
-            if a in vehicle_centers and b in vehicle_centers:
-                ca, cb = vehicle_centers[a], vehicle_centers[b]
-                line_color = COLOR_HIGH if c["risk"] >= 50.0 else COLOR_MED
-                cv2.line(frame, ca, cb, line_color, 2, cv2.LINE_AA)
+            is_a_ego = (a == 0 or a in ego_tids)
+            is_b_ego = (b == 0 or b in ego_tids)
 
-                # Midpoint tag
-                mx, my = (ca[0] + cb[0]) // 2, (ca[1] + cb[1]) // 2
-                mid_text = f"TTC {c['ttc']:.1f}s | {c['dist']:.1f}m"
-                (mtw, mth), _ = cv2.getTextSize(mid_text, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
-                cv2.rectangle(frame, (mx - mtw // 2 - 4, my - mth - 4), (mx + mtw // 2 + 4, my + 4), (0, 0, 0), -1)
-                cv2.putText(frame, mid_text, (mx - mtw // 2, my), cv2.FONT_HERSHEY_SIMPLEX, 0.45, line_color, 1, cv2.LINE_AA)
+            if is_a_ego and b in vehicle_centers:
+                ca = ego_anchor
+                cb = vehicle_centers[b]
+            elif is_b_ego and a in vehicle_centers:
+                ca = vehicle_centers[a]
+                cb = ego_anchor
+            elif a in vehicle_centers and b in vehicle_centers:
+                ca = vehicle_centers[a]
+                cb = vehicle_centers[b]
+            else:
+                continue
+
+            line_color = COLOR_HIGH if c["risk"] >= 50.0 else COLOR_MED
+            cv2.line(frame, ca, cb, line_color, 2, cv2.LINE_AA)
+
+            # Midpoint tag
+            mx, my = (ca[0] + cb[0]) // 2, (ca[1] + cb[1]) // 2
+            mid_text = f"TTC {c['ttc']:.1f}s | {c['dist']:.1f}m"
+            (mtw, mth), _ = cv2.getTextSize(mid_text, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
+            cv2.rectangle(frame, (mx - mtw // 2 - 4, my - mth - 4), (mx + mtw // 2 + 4, my + 4), (0, 0, 0), -1)
+            cv2.putText(frame, mid_text, (mx - mtw // 2, my), cv2.FONT_HERSHEY_SIMPLEX, 0.45, line_color, 1, cv2.LINE_AA)
 
         # 3. Top HUD Bar
         overlay = frame.copy()
@@ -179,14 +217,19 @@ def render_video(video_path: str, tracks: pd.DataFrame, events: pd.DataFrame, ou
         # Status text in HUD
         if len(live_events):
             top_ev = live_events.sort_values("risk_peak", ascending=False).iloc[0]
-            hud_text = f"[!] {str(top_ev.risk_level).upper()} ALERT: #{top_ev.track_id_a} & #{top_ev.track_id_b} ({str(top_ev.conflict_type).title()}) - Risk {top_ev.risk_peak:.0f}% | Min TTC {top_ev.min_ttc:.2f}s"
+            tid_a_str = "Host (Learner)" if (int(top_ev.track_id_a) == 0 or int(top_ev.track_id_a) in ego_tids) else f"#{int(top_ev.track_id_a)}"
+            tid_b_str = "Host (Learner)" if (int(top_ev.track_id_b) == 0 or int(top_ev.track_id_b) in ego_tids) else f"#{int(top_ev.track_id_b)}"
+            hud_text = f"[!] {str(top_ev.risk_level).upper()} ALERT: {tid_a_str} & {tid_b_str} ({str(top_ev.conflict_type).title()}) - Risk {top_ev.risk_peak:.0f}% | Min TTC {top_ev.min_ttc:.2f}s"
             hud_color = COLOR_HIGH if top_ev.risk_level == "high" else COLOR_MED
         elif len(conflicts):
             top_c = max(conflicts, key=lambda x: x["risk"])
-            hud_text = f"[!] CAUTION: #{top_c['a']} & #{top_c['b']} Proximity Conflict - Risk {top_c['risk']:.0f}% | TTC {top_c['ttc']:.1f}s"
+            tid_a_str = "Host" if (top_c["a"] == 0 or top_c["a"] in ego_tids) else f"#{top_c['a']}"
+            tid_b_str = "Host" if (top_c["b"] == 0 or top_c["b"] in ego_tids) else f"#{top_c['b']}"
+            hud_text = f"[!] CAUTION: {tid_a_str} & {tid_b_str} Proximity Conflict - Risk {top_c['risk']:.0f}% | TTC {top_c['ttc']:.1f}s"
             hud_color = COLOR_HIGH if top_c["risk"] >= 50 else COLOR_MED
         else:
-            hud_text = f"[OK] ALL SAFE: {len(current_boxes)} Vehicles Tracked | Nominal Headways"
+            n_active = len([tid for tid in vehicle_centers if tid not in ego_tids and tid != 0])
+            hud_text = f"[OK] ALL SAFE: {n_active} Vehicles Tracked | Nominal Headways"
             hud_color = COLOR_SAFE
 
         cv2.putText(frame, hud_text, (15, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.55, hud_color, 2, cv2.LINE_AA)
@@ -209,4 +252,3 @@ def render_video(video_path: str, tracks: pd.DataFrame, events: pd.DataFrame, ou
         container.close()
     elif out is not None:
         out.release()
-

@@ -31,3 +31,18 @@ def test_tracks_to_trajectories_gives_metres_per_second():
     mid = traj[(traj.t > 0.5) & (traj.t < 2.5)]       # ignore the smoothing edges
     assert abs(mid.speed.median() - 12) < 0.5
     assert abs(np.degrees(mid.heading.median())) < 5  # driving along +x
+
+
+def test_filter_ego_tracks():
+    from traffic_conflict.trajectory.motion import filter_ego_tracks
+    # Simulate ego vehicle occupying 75% of screen at the bottom
+    w, h = 900, 500
+    tracks = pd.DataFrame([
+        {"scene_id": "test", "frame": 0, "track_id": 1, "cls": "motorcycle", "x1": 50, "y1": 100, "x2": 850, "y2": 500},
+        {"scene_id": "test", "frame": 0, "track_id": 2, "cls": "car", "x1": 200, "y1": 150, "x2": 320, "y2": 240},
+    ])
+    clean, ego_tids = filter_ego_tracks(tracks, w, h)
+    assert 1 in ego_tids
+    assert 2 not in ego_tids
+    assert len(clean) == 1
+    assert clean.iloc[0].track_id == 2

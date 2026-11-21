@@ -78,7 +78,7 @@ def run_pipeline_worker(job_id: str, video_path: str, calib_path: str | None = N
         else:
             H = default_homography(w, h)
 
-        traj = tracks_to_trajectories(tracks, H, fps)
+        traj = tracks_to_trajectories(tracks, H, fps, video_path=video_path, frame_dims=(w, h))
         traj["scene_id"] = job_id
 
         # 3. Risk Scoring & AI Analysis
@@ -180,10 +180,16 @@ def _build_report_dict(job_id: str, video_path: str, events: pd.DataFrame, pairs
     event_list = []
     if n_events:
         for r in events.sort_values("risk_peak", ascending=False).itertuples():
+            tid_a = int(r.track_id_a)
+            tid_b = int(r.track_id_b)
+            tid_a_name = "Host (Learner)" if tid_a == 0 else f"#{tid_a}"
+            tid_b_name = "Host (Learner)" if tid_b == 0 else f"#{tid_b}"
             event_list.append({
                 "event_id": str(r.event_id),
-                "track_a": int(r.track_id_a),
-                "track_b": int(r.track_id_b),
+                "track_a": tid_a,
+                "track_b": tid_b,
+                "track_a_label": tid_a_name,
+                "track_b_label": tid_b_name,
                 "time_s": round(float(r.t_peak), 2),
                 "risk_score": round(float(r.risk_peak), 1),
                 "risk_level": str(r.risk_level).upper(),
@@ -194,12 +200,18 @@ def _build_report_dict(job_id: str, video_path: str, events: pd.DataFrame, pairs
                 "reason": str(getattr(r, "summary", "Dangerous closing proximity and insufficient time-to-collision.")),
             })
     elif len(pairs) and "risk" in pairs.columns and peak_risk >= 15.0:
-        # Fallback to top pair interaction if event clustering didn't group 3 continuous steps
+        # Fallback to top pair interaction if event clustering didn't group continuous steps
         top_p = pairs.sort_values("risk", ascending=False).iloc[0]
+        tid_a = int(top_p.track_id_a)
+        tid_b = int(top_p.track_id_b)
+        tid_a_name = "Host (Learner)" if tid_a == 0 else f"#{tid_a}"
+        tid_b_name = "Host (Learner)" if tid_b == 0 else f"#{tid_b}"
         event_list.append({
             "event_id": f"{job_id}_peak",
-            "track_a": int(top_p.track_id_a),
-            "track_b": int(top_p.track_id_b),
+            "track_a": tid_a,
+            "track_b": tid_b,
+            "track_a_label": tid_a_name,
+            "track_b_label": tid_b_name,
             "time_s": round(float(top_p.t), 2),
             "risk_score": round(float(top_p.risk), 1),
             "risk_level": level,
@@ -407,6 +419,10 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
 
     def _serve_custom_file(self, filepath: Path):
         file_size = filepath.stat().st_size
+        if file_size == 0:
+            self.send_error(404, "File is empty")
+            return
+
         range_header = self.headers.get("Range")
         ext = filepath.suffix.lower()
         if ext == ".mp4":
@@ -430,28 +446,40 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
             self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
             self.send_header("Content-Length", str(length))
             self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+            self.send_header("Pragma", "no-cache")
+            self.send_header("Expires", "0")
             self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
 
-            with open(filepath, "rb") as f:
-                f.seek(start)
-                remaining = length
-                while remaining > 0:
-                    chunk = f.read(min(remaining, 65536))
-                    if not chunk:
-                        break
-                    self.wfile.write(chunk)
-                    remaining -= len(chunk)
+            try:
+                with open(filepath, "rb") as f:
+                    f.seek(start)
+                    remaining = length
+                    while remaining > 0:
+                        chunk = f.read(min(remaining, 65536))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        remaining -= len(chunk)
+            except (ConnectionResetError, BrokenPipeError):
+                pass
             return
 
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(file_size))
         self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+        self.send_header("Pragma", "no-cache")
+        self.send_header("Expires", "0")
         self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
-        with open(filepath, "rb") as f:
-            shutil.copyfileobj(f, self.wfile)
+        try:
+            with open(filepath, "rb") as f:
+                shutil.copyfileobj(f, self.wfile)
+        except (ConnectionResetError, BrokenPipeError):
+            pass
 
     def _send_json(self, data: dict, status: int = 200):
         body = json.dumps(data).encode("utf-8")
