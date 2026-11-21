@@ -89,7 +89,7 @@ def run_pipeline_worker(job_id: str, video_path: str, calib_path: str | None = N
         out_dir.mkdir(parents=True, exist_ok=True)
         model_p = ROOT / "models/risk/gbm.joblib"
 
-        pairs, events = analyse(traj, str(model_p) if model_p.exists() else None, str(out_dir))
+        pairs, events = analyse(traj, str(model_p) if model_p.exists() else None, str(out_dir), event_threshold=30.0)
 
         # 4. Render Annotated Video
         JOBS[job_id]["progress"] = 85
@@ -162,7 +162,12 @@ def _fallback_motion_tracks(video_path: str, scene_id: str, fps: float, w: int, 
 def _build_report_dict(job_id: str, video_path: str, events: pd.DataFrame, pairs: pd.DataFrame, traj: pd.DataFrame, fps: float) -> dict[str, Any]:
     """Format analysis outputs into a comprehensive academic report."""
     n_events = len(events)
-    peak_risk = float(events.risk_peak.max()) if n_events else 0.0
+    if n_events:
+        peak_risk = float(events.risk_peak.max())
+    elif len(pairs) and "risk" in pairs.columns and len(pairs["risk"]):
+        peak_risk = float(pairs["risk"].max())
+    else:
+        peak_risk = 0.0
 
     level = "SAFE"
     if peak_risk >= 60.0:
@@ -185,9 +190,26 @@ def _build_report_dict(job_id: str, video_path: str, events: pd.DataFrame, pairs
                 "min_ttc": round(float(r.min_ttc), 2) if np.isfinite(r.min_ttc) else None,
                 "distance_m": round(float(r.distance), 1),
                 "closing_speed_kmh": round(abs(float(r.closing_speed)) * 3.6, 1),
-                "conflict_type": str(r.conflict_type).replace("_", " ").title(),
+                "conflict_type": str(getattr(r, "conflict_type", "Near Miss")).replace("_", " ").title(),
                 "reason": str(getattr(r, "summary", "Dangerous closing proximity and insufficient time-to-collision.")),
             })
+    elif len(pairs) and "risk" in pairs.columns and peak_risk >= 15.0:
+        # Fallback to top pair interaction if event clustering didn't group 3 continuous steps
+        top_p = pairs.sort_values("risk", ascending=False).iloc[0]
+        event_list.append({
+            "event_id": f"{job_id}_peak",
+            "track_a": int(top_p.track_id_a),
+            "track_b": int(top_p.track_id_b),
+            "time_s": round(float(top_p.t), 2),
+            "risk_score": round(float(top_p.risk), 1),
+            "risk_level": level,
+            "min_ttc": round(float(top_p.ttc_capped), 2) if np.isfinite(top_p.ttc_capped) else None,
+            "distance_m": round(float(top_p.distance), 1),
+            "closing_speed_kmh": round(abs(float(top_p.closing_speed)) * 3.6, 1),
+            "conflict_type": "Near Miss",
+            "reason": "Rapid closing velocity and tight spatial headway.",
+        })
+        n_events = 1
 
     # Summary of primary causal factors
     primary_factors = [
