@@ -5,12 +5,12 @@ and runs the end-to-end AI conflict analysis pipeline asynchronously.
 """
 from __future__ import annotations
 
-import email
-from email.parser import BytesParser
-from email.policy import default
+import concurrent.futures
 import http.server
 import json
+import math
 import os
+import re
 import shutil
 import socketserver
 import sys
@@ -29,20 +29,72 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "src"))
 
+from traffic_conflict.analytics.traffic_stats import compute_traffic_analytics
+from traffic_conflict.classification.conflict_types import classify, classify_subtype
+from traffic_conflict.explainability.explainer import RiskExplainer, _kinematic_override_reason, full_contributions
+from traffic_conflict.metrics.pairs import build_pairs
 from traffic_conflict.pipeline.run_pipeline import analyse
-from traffic_conflict.risk.scorer import tier_thresholds
-from traffic_conflict.tracking.tracker import track_video
-from traffic_conflict.trajectory.calibration import default_homography, load_homography
-from traffic_conflict.trajectory.motion import EGO_TRACK_ID, detect_active_area, tracks_to_trajectories
+from traffic_conflict.pipeline.stream import LiveConflictDetector
+from traffic_conflict.risk.evt import enrich_safety_indicators, evt_safety_summary
+from traffic_conflict.risk.features import FEATURES, add_features, ensure_feature_columns
+from traffic_conflict.risk.scorer import MLScorer, kinematic_adjust, risk_tier, rule_components, rule_score, tier_thresholds
+from traffic_conflict.server.studio_bridge import (
+    compute_calibration_diagnostics,
+    convert_video_report_to_studio_dashboard,
+)
+from traffic_conflict.tracking.tracker import get_device_spec, resolve_profile_spec, resolve_weights, track_video
+from traffic_conflict.trajectory.calibration import (
+    auto_estimate_homography,
+    default_homography,
+    fit_homography,
+    load_homography,
+    pixels_to_metres,
+    reprojection_error_m,
+)
+from traffic_conflict.trajectory.motion import EGO_TRACK_ID, detect_active_area, filter_ego_tracks, tracks_to_trajectories
+from traffic_conflict.utils.config import get
 from traffic_conflict.utils.io import TRAJ_COLUMNS
 from traffic_conflict.utils.visualization import render_video
 
-# In-memory store for background job progress
+MAX_UPLOAD_BYTES = 500 * 1024 * 1024
+MAX_MEMORY_JOBS = 50
+MAX_RAW_VIDEOS = 15
+STALE_PART_AGE_S = 3600.0
+MAX_WORKERS = max(1, int(os.environ.get("TCA_MAX_WORKERS", "2")))
+
+# In-memory store for background job progress + cached ML/YOLO/SHAP singletons
 JOBS: dict[str, dict[str, Any]] = {}
 REPORTS: dict[str, dict[str, Any]] = {}
+_STATE_LOCK = threading.Lock()
+_EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS, thread_name_prefix="tca-worker")
+_SCORER_LOCK = threading.Lock()
+_CACHED_SCORER: tuple[float, MLScorer, RiskExplainer] | None = None
+_YOLO_LOCK = threading.Lock()
+_CACHED_YOLO: dict[str, Any] = {}
+
+_LIVE_LOCK = threading.Lock()
+_LIVE_STOP_EVENT = threading.Event()
+_LIVE_GEN = 0
+_LIVE_STATE: dict[str, Any] = {
+    "running": False,
+    "source": None,
+    "mode": "fast",
+    "tracker": "bytetrack.yaml",
+    "device": "cpu",
+    "fps": 0.0,
+    "frame": 0,
+    "vehicles": 0,
+    "alerts": 0,
+    "ego_speed_kmh": None,
+    "camera_mode": "static",
+    "tracks": [],
+    "recent_conflicts": [],
+    "error": None,
+}
 
 UPLOAD_DIR = "data/raw/videos"
-WEIGHTS = "models/detector/yolov8n.pt"
+WEIGHTS = "models/detector/yolo26n.pt"
+WEIGHTS_PRECISION = "models/detector/yolo26s.pt"
 SERVE_ROOTS = ("outputs", "data")      # the only repo folders served besides frontend/
 
 FEATURE_LABELS = {
@@ -57,7 +109,81 @@ FEATURE_LABELS = {
     "abs_lat": "Lateral Offset",
     "density": "Traffic Density",
     "in_zone": "Junction / Merge Zone",
+    "ttc_obb_capped": "Oriented Bounding-Box TTC",
+    "drac": "Required Deceleration (DRAC)",
+    "psd": "Stopping Distance Margin (PSD)",
+    "vru_involved": "Vulnerable Road User Involvement",
+    "dttc_dt": "TTC Closure Rate",
+    "accel_min": "Peak Braking Intensity",
+    "closing_trend": "Closure Acceleration",
 }
+
+
+class _UploadTooLargeError(Exception):
+    """Raised when a streamed upload exceeds MAX_UPLOAD_BYTES."""
+
+
+def _store_job(job_id: str, data: dict[str, Any]) -> None:
+    with _STATE_LOCK:
+        JOBS[job_id] = data
+        while len(JOBS) > MAX_MEMORY_JOBS:
+            victim = next(
+                (k for k, v in JOBS.items() if k != job_id and v.get("status") != "processing"),
+                next((k for k in JOBS if k != job_id), None),
+            )
+            if victim is None:
+                break
+            JOBS.pop(victim, None)
+
+
+def _update_job(job_id: str, **fields: Any) -> None:
+    with _STATE_LOCK:
+        cur = JOBS.get(job_id)
+        if cur is None:
+            JOBS[job_id] = {"job_id": job_id, **fields}
+        else:
+            cur.update(fields)
+
+
+def _store_report(job_id: str, report: dict[str, Any]) -> None:
+    with _STATE_LOCK:
+        REPORTS[job_id] = report
+        while len(REPORTS) > MAX_MEMORY_JOBS:
+            oldest = next((k for k in REPORTS if k != job_id), None)
+            if oldest is None:
+                break
+            REPORTS.pop(oldest, None)
+
+
+def _prune_raw_uploads() -> None:
+    """Prune stale .tmp_*.part uploads (>1 h) and keep only the newest raw uploads."""
+    upload_dir = ROOT / UPLOAD_DIR
+    if not upload_dir.is_dir():
+        return
+    now = time.time()
+    raw_files: list[tuple[float, Path]] = []
+    for p in upload_dir.iterdir():
+        if not p.is_file():
+            continue
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        if p.name.startswith(".tmp_") and p.name.endswith(".part"):
+            if (now - st.st_mtime) > STALE_PART_AGE_S:
+                try:
+                    p.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        elif not p.name.startswith("."):
+            raw_files.append((st.st_mtime, p))
+
+    raw_files.sort(key=lambda item: item[0], reverse=True)
+    for _, old_path in raw_files[MAX_RAW_VIDEOS:]:
+        try:
+            old_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _new_job_id(prefix: str = "video") -> str:
@@ -78,21 +204,30 @@ def _safe_child(base: Path, rel: str) -> Path | None:
     return cand
 
 
-def run_pipeline_worker(job_id: str, video_path: str, calib_path: str | None = None):
+def run_pipeline_worker(
+    job_id: str,
+    video_path: str,
+    calib_path: str | None = None,
+    mode: str = "fast",
+    tripwires: list[dict] | None = None,
+    speed_limit_kmh: float = 50.0,
+):
     """Background worker that runs the full 8-stage video analysis pipeline."""
+    t_start = time.time()
     try:
-        JOBS[job_id] = {
+        _store_job(job_id, {
             "status": "processing",
-            "progress": 10,
-            "step": "Ingesting video and extracting metadata...",
+            "progress": 8,
+            "step": "Inspecting video stream metadata...",
+            "stage": "ingest",
+            "elapsed_s": 0.0,
             "job_id": job_id,
-        }
+        })
 
         cap = cv2.VideoCapture(video_path)
         fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
         w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 1280
         h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 720
-        n_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 100
         cap.release()
 
         warnings: list[str] = []
@@ -101,141 +236,487 @@ def run_pipeline_worker(job_id: str, video_path: str, calib_path: str | None = N
             raise FileNotFoundError("Risk model models/risk/gbm.joblib is missing (models are not in git). "
                                     "Train it first: python scripts/train_risk.py --label label_ssm")
 
-        # 1. Run Detection & Tracking
-        JOBS[job_id]["progress"] = 25
-        JOBS[job_id]["step"] = "Detecting vehicles & tracking trajectories with YOLO..."
+        # 1. Run SOTA Multi-Scale Detection & Tracking via shared profile spec
+        spec = resolve_profile_spec(str(mode or "balanced").lower())
+        profile = spec["profile"]
+        det_weights = spec["weights"]
+        det_name = spec["model_label"]
+        trk_algo = spec["tracker_label"]
+        trk_cfg = spec["tracker"]
+        imgsz = int(spec["imgsz"])
+        multiscale = bool(spec["multiscale"])
+        conf_thr = float(spec["conf"])
+        vid_stride = max(1, int(fps // 30.0)) if (profile == "fast" and fps > 55.0) else 1
 
-        detector = "yolov8n+bytetrack"
+        _update_job(
+            job_id,
+            progress=14,
+            stage="detect",
+            step=f"Loading {det_name} + {trk_algo} ({w}x{h} @ {fps:.0f} fps, {imgsz}px{' horizon-zoom' if multiscale else ''})...",
+            elapsed_s=round(time.time() - t_start, 1),
+        )
+
+        def on_detect_progress(cur_f: int, tot_f: int):
+            frac = min(1.0, cur_f / max(tot_f, 1))
+            _update_job(
+                job_id,
+                progress=15 + int(frac * 40),
+                step=f"Detecting & tracking road users [{det_name}+{trk_algo}] (frame {cur_f} / {tot_f})...",
+                elapsed_s=round(time.time() - t_start, 1),
+            )
+
+        detector = f"{det_name}+{trk_algo} ({profile})"
         try:
-            tracks, _ = track_video(video_path, scene_id=job_id, weights=str(ROOT / WEIGHTS))
+            yolo_model = _get_yolo(det_weights)
+            tracks, _ = track_video(
+                video_path, scene_id=job_id, weights=det_weights, conf=conf_thr, tracker=trk_cfg,
+                imgsz=imgsz, vid_stride=vid_stride, model=yolo_model,
+                densify=True, progress_cb=on_detect_progress, multiscale=multiscale,
+            )
         except Exception as exc:
             traceback.print_exc()
             tracks = pd.DataFrame()
-            warnings.append(f"YOLO detection failed ({type(exc).__name__}: {exc}); "
-                            "used background-subtraction boxes instead (lower accuracy, every object labelled 'car').")
+            warnings.append(f"YOLO detection failed ({type(exc).__name__}: {exc}).")
 
-        # No vehicles found (e.g. synthetic test shapes): fall back to motion blobs, and say so
-        if len(tracks) < 10:
+        if tracks.empty:
             if not warnings:
-                warnings.append("YOLO found no vehicles; used background-subtraction boxes instead "
-                                "(lower accuracy, every object labelled 'car').")
-            tracks = _fallback_motion_tracks(video_path, job_id, fps, w, h)
-            detector = "background_subtraction"
+                warnings.append("No road users detected in this video; try Balanced or SOTA Multi-Scale mode.")
 
-        # 2. Camera Homography
-        JOBS[job_id]["progress"] = 45
-        JOBS[job_id]["step"] = "Projecting camera pixels to ground-plane metres..."
+        # 2. Camera Homography & Trajectory Smoothing
+        _update_job(
+            job_id,
+            progress=58,
+            stage="project",
+            step="Projecting camera pixels to ground-plane metres...",
+            elapsed_s=round(time.time() - t_start, 1),
+        )
 
         active_area = None
-        if calib_path and Path(calib_path).exists():
+        zone = None
+        has_calib = bool(calib_path and Path(calib_path).exists())
+        auto_calibrated = False
+        if has_calib:
             H = load_homography(calib_path)       # calibrated on full-frame pixels: keep them
+            try:
+                calib_data = json.loads(Path(calib_path).read_text(encoding="utf-8"))
+                zone = calib_data.get("zone_world")
+                if zone is None and isinstance(calib_data.get("zone_pts"), list) and len(calib_data["zone_pts"]) >= 3:
+                    zone = np.round(pixels_to_metres(H, calib_data["zone_pts"]), 3).tolist()
+                if not tripwires and isinstance(calib_data.get("tripwires"), list):
+                    tripwires = calib_data.get("tripwires")
+            except Exception:
+                zone = None
         else:
             # black bars (common in re-shared clips) are not part of the road view
             active_area = detect_active_area(video_path)
             aw, ah = (active_area[2] - active_area[0], active_area[3] - active_area[1]) if active_area else (w, h)
-            H = default_homography(aw, ah)
-            warnings.append("No camera calibration supplied: a generic road perspective was assumed, so "
-                            "distances and speeds are approximate.")
+            calib_tracks = tracks
+            if active_area is not None and not tracks.empty:
+                calib_tracks = tracks.copy()
+                calib_tracks[["x1", "x2"]] = (calib_tracks[["x1", "x2"]] - active_area[0]).clip(0, aw)
+                calib_tracks[["y1", "y2"]] = (calib_tracks[["y1", "y2"]] - active_area[1]).clip(0, ah)
+            calib_tracks_clean, _ = filter_ego_tracks(calib_tracks, aw, ah) if not calib_tracks.empty else (calib_tracks, set())
+            H = auto_estimate_homography(video_path, calib_tracks_clean, aw, ah, active_area=active_area)
+            H_def = default_homography(aw, ah)
+            auto_calibrated = bool(H is not None and H_def is not None and not np.allclose(H, H_def, atol=1e-4))
+            if auto_calibrated:
+                warnings.append("No camera calibration supplied: vanishing-point pinhole perspective auto-calibration "
+                                "applied (distances and speeds are approximate).")
+            else:
+                warnings.append("No camera calibration supplied: a generic road perspective was assumed, so "
+                                "distances and speeds are approximate.")
 
         motion_info: dict[str, Any] = {}
-        traj = tracks_to_trajectories(tracks, H, fps, video_path=video_path, frame_dims=(w, h), info=motion_info,
-                                      active_area=active_area, auto_scale=not (calib_path and Path(calib_path).exists()))
+        traj = tracks_to_trajectories(
+            tracks, H, fps, video_path=video_path, frame_dims=(w, h), info=motion_info,
+            active_area=active_area, auto_scale=(not has_calib and not auto_calibrated),
+        )
+        motion_info["auto_calibrated"] = auto_calibrated
         warnings.extend(motion_info.get("warnings", []))
         if traj.empty:
             traj = pd.DataFrame(columns=TRAJ_COLUMNS)
-            warnings.append("No vehicle was tracked long enough (>= 1 s) inside the analysable road area.")
+            warnings.append("No vehicle was tracked long enough (>= 0.5 s) inside the analysable road area.")
         traj["scene_id"] = job_id
 
-        # 3. Risk Scoring & AI Analysis
-        JOBS[job_id]["progress"] = 65
-        JOBS[job_id]["step"] = "Calculating collision probability & SHAP explanations..."
+        # 3. Risk Scoring, TreeSHAP & Counterfactuals (cached scorer & explainer)
+        _update_job(
+            job_id,
+            progress=70,
+            stage="score",
+            step="Computing calibrated ML risk, SHAP causes & counterfactuals...",
+            elapsed_s=round(time.time() - t_start, 1),
+        )
 
         out_dir = ROOT / "outputs" / job_id
         out_dir.mkdir(parents=True, exist_ok=True)
 
-        pairs, events = analyse(traj, str(model_p), str(out_dir),
-                                event_threshold=tier_thresholds()["medium"])
+        scorer = _get_scorer()
+        explainer = _get_explainer()
+        pairs, events = analyse(
+            traj, str(model_p), str(out_dir), zone=zone,
+            event_threshold=tier_thresholds()["medium"],
+            n_counterfactuals=3, compute_min_cut=False,
+            scorer=scorer, explainer=explainer,
+        )
 
         # 4. Render Annotated Video with Multi-Vehicle Risk & Speed HUD
-        JOBS[job_id]["progress"] = 85
-        JOBS[job_id]["step"] = "Rendering annotated video with multi-vehicle speed & risk HUD..."
+        _update_job(
+            job_id,
+            progress=76,
+            stage="render",
+            step="Encoding annotated HD H.264 video with risk HUD...",
+            elapsed_s=round(time.time() - t_start, 1),
+        )
+
+        def on_render_progress(cur_f: int, tot_f: int):
+            frac = min(1.0, cur_f / max(tot_f, 1))
+            _update_job(
+                job_id,
+                progress=76 + int(frac * 20),
+                step=f"Rendering annotated HUD video (frame {cur_f} / {tot_f})...",
+                elapsed_s=round(time.time() - t_start, 1),
+            )
 
         annotated_mp4 = out_dir / "annotated.mp4"
         try:
-            render_video(video_path, tracks, events, str(annotated_mp4), traj=traj, pairs=pairs)
+            render_video(
+                video_path, tracks, events, str(annotated_mp4),
+                traj=traj, pairs=pairs, max_width=1280, progress_cb=on_render_progress, H=H,
+            )
         except Exception as exc:
             traceback.print_exc()
             warnings.append(f"Annotated video rendering failed ({exc}); showing the original footage.")
             shutil.copyfile(video_path, annotated_mp4)
 
-        # 5. Build Final Report (before flagging completion, so /api/report never 404s on a finished job)
+        # 5. Build & Persist Final Report (before flagging completion, so /api/report never 404s or loses state)
         cf_path = out_dir / "counterfactuals.csv"
         cf = pd.read_csv(cf_path) if cf_path.exists() else pd.DataFrame()
-        report = _build_report_dict(job_id, video_path, events, pairs, traj, fps, counterfactuals=cf,
-                                    warnings=warnings, motion_info=motion_info, detector=detector)
-        REPORTS[job_id] = report
-        JOBS[job_id]["progress"] = 100
-        JOBS[job_id]["step"] = "Analysis completed!"
-        JOBS[job_id]["warnings"] = warnings
-        JOBS[job_id]["status"] = "completed"
+        report = _build_report_dict(
+            job_id, video_path, events, pairs, traj, fps,
+            counterfactuals=cf, warnings=warnings, motion_info=motion_info,
+            detector=detector, zone=zone, tripwires=tripwires, speed_limit_kmh=speed_limit_kmh,
+        )
+        report["analysis_seconds"] = round(time.time() - t_start, 2)
+        (out_dir / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+        _store_report(job_id, report)
+        _update_job(
+            job_id,
+            progress=100,
+            stage="done",
+            step="Analysis completed!",
+            elapsed_s=report["analysis_seconds"],
+            warnings=warnings,
+            status="completed",
+        )
 
     except Exception as exc:
         traceback.print_exc()
-        JOBS[job_id] = {
+        _store_job(job_id, {
             "status": "failed",
             "progress": 100,
+            "stage": "failed",
             "step": f"Error during analysis: {str(exc)}",
+            "elapsed_s": round(time.time() - t_start, 1),
             "error": str(exc),
-        }
+        })
+    finally:
+        _prune_raw_uploads()
 
 
 def _fallback_motion_tracks(video_path: str, scene_id: str, fps: float, w: int, h: int) -> pd.DataFrame:
-    """Fallback contour tracking for synthetic clips or non-COCO test shapes."""
+    """Fallback contour tracker with nearest-centroid association for non-COCO test shapes."""
     cap = cv2.VideoCapture(video_path)
     rows = []
     frame_idx = 0
+    fb_scale = min(1.0, 640.0 / max(w, 1))
+    sw = max(64, int(round(w * fb_scale)))
+    sh = max(64, int(round(h * fb_scale)))
+    sx_fb, sy_fb = sw / float(w), sh / float(h)
+
     bg = cv2.createBackgroundSubtractorMOG2(history=30, varThreshold=16, detectShadows=False)
     warmup = 5                       # the first frames are all 'foreground' while the model initialises
-    max_area = 0.25 * w * h          # a blob this big is a lighting change / camera shake, not a vehicle
+    min_area = 600.0 * sx_fb * sy_fb
+    max_area = 0.25 * sw * sh        # a blob this big is a lighting change / camera shake, not a vehicle
+
+    active_tracks: dict[int, tuple[float, float, int]] = {}  # tid -> (cx, cy, last_frame)
+    next_tid = 1
+    max_step_px = max(80.0, 0.12 * max(w, h))
 
     while True:
         ok, frame = cap.read()
         if not ok:
             break
-        mask = bg.apply(frame)
+        work = cv2.resize(frame, (sw, sh), interpolation=cv2.INTER_AREA) if fb_scale < 1.0 else frame
+        mask = bg.apply(work)
         if frame_idx < warmup:
             frame_idx += 1
             continue
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        tid = 1
-        for cnt in sorted(contours, key=lambda c: cv2.boundingRect(c)[0]):   # stable-ish ids left to right
-            if 600 < cv2.contourArea(cnt) and cv2.boundingRect(cnt)[2] * cv2.boundingRect(cnt)[3] < max_area:
-                x, y, bw, bh = cv2.boundingRect(cnt)
-                rows.append({
-                    "scene_id": scene_id, "frame": frame_idx, "track_id": tid,
-                    "cls": "car", "conf": 0.95,
-                    "x1": x, "y1": y, "x2": x + bw, "y2": y + bh,
-                })
-                tid += 1
+        blobs = []
+        for cnt in contours:
+            rx, ry, rbw, rbh = cv2.boundingRect(cnt)
+            if cv2.contourArea(cnt) > min_area and rbw * rbh < max_area:
+                x = rx / sx_fb
+                y = ry / sy_fb
+                bw = rbw / sx_fb
+                bh = rbh / sy_fb
+                blobs.append((x, y, bw, bh, x + bw / 2.0, y + bh / 2.0))
+
+        # Expire stale tracks unseen for > 15 frames
+        active_tracks = {tid: state for tid, state in active_tracks.items() if frame_idx - state[2] <= 15}
+        used_tids: set[int] = set()
+        candidates = []
+        for b_idx, (_, _, _, _, cx, cy) in enumerate(blobs):
+            for tid, (tx, ty, _) in active_tracks.items():
+                d = float(np.hypot(cx - tx, cy - ty))
+                if d <= max_step_px:
+                    candidates.append((d, b_idx, tid))
+        candidates.sort()
+        assigned: dict[int, int] = {}
+        for _, b_idx, tid in candidates:
+            if b_idx not in assigned and tid not in used_tids:
+                assigned[b_idx] = tid
+                used_tids.add(tid)
+
+        for b_idx, (x, y, bw, bh, cx, cy) in enumerate(blobs):
+            tid = assigned.get(b_idx)
+            if tid is None:
+                tid = next_tid
+                next_tid += 1
+            active_tracks[tid] = (cx, cy, frame_idx)
+            rows.append({
+                "scene_id": scene_id, "frame": frame_idx, "track_id": tid,
+                "cls": "car", "conf": 0.95,
+                "x1": x, "y1": y, "x2": x + bw, "y2": y + bh,
+            })
         frame_idx += 1
     cap.release()
 
-    if not rows:
-        # Minimal synthetic fallback to guarantee end-to-end execution
-        for f in range(int(fps * 4)):
-            rows.append({
-                "scene_id": scene_id, "frame": f, "track_id": 1, "cls": "car", "conf": 0.98,
-                "x1": 500, "y1": int(200 + f * 5), "x2": 560, "y2": int(270 + f * 5),
-            })
-            rows.append({
-                "scene_id": scene_id, "frame": f, "track_id": 2, "cls": "car", "conf": 0.98,
-                "x1": 500, "y1": int(100 + f * 9), "x2": 560, "y2": int(170 + f * 9),
-            })
-    return pd.DataFrame(rows)
+    cols = ["scene_id", "frame", "track_id", "cls", "conf", "x1", "y1", "x2", "y2"]
+    return pd.DataFrame(rows, columns=cols)
 
 
 def _label(tid: int) -> str:
-    return "Host (Learner)" if tid == EGO_TRACK_ID else f"#{tid}"
+    return "Host Vehicle" if tid == EGO_TRACK_ID else f"#{tid}"
+
+
+def _get_report(job_id: str) -> dict[str, Any] | None:
+    with _STATE_LOCK:
+        if job_id in REPORTS:
+            return REPORTS[job_id]
+    safe_id = "".join(c for c in str(job_id) if c.isalnum() or c in "_-")
+    if not safe_id:
+        return None
+    cand = _safe_child(ROOT / "outputs", f"{safe_id}/report.json")
+    if cand is not None and cand.is_file():
+        try:
+            rep = json.loads(cand.read_text(encoding="utf-8"))
+            _store_report(job_id, rep)
+            return rep
+        except (OSError, ValueError):
+            return None
+    return None
+
+
+def _get_scorer() -> MLScorer | None:
+    global _CACHED_SCORER
+    model_p = ROOT / "models/risk/gbm.joblib"
+    if not model_p.is_file():
+        return None
+    mtime = model_p.stat().st_mtime
+    with _SCORER_LOCK:
+        if _CACHED_SCORER is None or _CACHED_SCORER[0] != mtime:
+            sc = MLScorer.load(model_p)
+            ex = RiskExplainer(sc.model)
+            _CACHED_SCORER = (mtime, sc, ex)
+        return _CACHED_SCORER[1]
+
+
+def _get_explainer() -> RiskExplainer | None:
+    _get_scorer()
+    with _SCORER_LOCK:
+        return _CACHED_SCORER[2] if _CACHED_SCORER is not None else None
+
+
+def _get_yolo(weights_path: str):
+    key = str(Path(weights_path).resolve())
+    with _YOLO_LOCK:
+        model = _CACHED_YOLO.get(key)
+        if model is None:
+            from ultralytics import YOLO
+            model = YOLO(weights_path)
+            _CACHED_YOLO[key] = model
+        return model
+
+
+def _list_recent_jobs(limit: int = 12) -> list[dict[str, Any]]:
+    """Collect active in-memory jobs plus disk-persisted video audit reports from outputs/*/report.json."""
+    items: dict[str, dict[str, Any]] = {}
+    out_root = ROOT / "outputs"
+    if out_root.is_dir():
+        for rep_file in sorted(out_root.glob("*/report.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+            try:
+                rep = json.loads(rep_file.read_text(encoding="utf-8"))
+                jid = str(rep.get("job_id") or rep_file.parent.name)
+                items[jid] = {
+                    "job_id": jid,
+                    "status": "completed",
+                    "video_filename": rep.get("video_filename", jid),
+                    "accident_probability": rep.get("accident_probability", 0.0),
+                    "overall_rating": rep.get("overall_rating", "SAFE"),
+                    "total_conflicts": rep.get("total_conflicts", 0),
+                    "video_duration_s": rep.get("video_duration_s", 0.0),
+                    "analysis_seconds": rep.get("analysis_seconds"),
+                    "mtime": rep_file.stat().st_mtime,
+                }
+            except (OSError, ValueError):
+                continue
+            if len(items) >= limit:
+                break
+    with _STATE_LOCK:
+        jobs_snap = list(JOBS.items())
+    for jid, st in jobs_snap:
+        if jid not in items:
+            items[jid] = {
+                "job_id": jid,
+                "status": st.get("status", "processing"),
+                "progress": st.get("progress", 0),
+                "step": st.get("step", ""),
+                "mtime": time.time(),
+            }
+    return sorted(items.values(), key=lambda x: x.get("mtime", 0), reverse=True)[:limit]
+
+
+def _predict_sandbox(payload: dict[str, Any]) -> dict[str, Any]:
+    """Run real pairwise feature extraction, MLScorer / rule_score, and TreeSHAP for the Model Sandbox."""
+    dist = float(np.clip(payload.get("dist", 10.0), 1.0, 120.0))
+    s1 = float(np.clip(payload.get("v1", 50.0), 0.0, 200.0)) / 3.6
+    s2 = float(np.clip(payload.get("v2", 50.0), 0.0, 200.0)) / 3.6
+    angle_deg = float(np.clip(payload.get("angleDeg", 0.0), 0.0, 180.0))
+    decel = float(np.clip(payload.get("decel", 0.0), 0.0, 12.0))
+    in_zone = bool(payload.get("inZone", False))
+    density_key = str(payload.get("density", "med"))
+    density_val = {"low": 8.0, "med": 35.0, "high": 75.0}.get(density_key, 35.0)
+    cls1 = str(payload.get("cls1") or "car")
+    cls2 = str(payload.get("cls2") or "car")
+
+    rad = np.deg2rad(angle_deg)
+    lat_override = payload.get("latOffset")
+    if lat_override is not None:
+        lat = float(lat_override)
+        x2 = float(np.sqrt(max(dist**2 - lat**2, 0.25)))
+        y2 = lat
+        vx2 = s2 * np.cos(rad)
+        vy2 = -s2 * np.sin(rad) if lat >= 0 else s2 * np.sin(rad)
+    elif angle_deg < 45.0:
+        lat = 2.2 if angle_deg > 20.0 else 0.0
+        x2 = float(np.sqrt(max(dist**2 - lat**2, 0.25)))
+        y2 = lat
+        vx2 = s2 * np.cos(rad)
+        vy2 = -s2 * np.sin(rad)
+    elif angle_deg <= 135.0:
+        # Place Vehicle 2 on a converging intersection approach from -Y toward +Y
+        x2 = dist * float(np.cos(rad * 0.5))
+        y2 = -dist * float(np.sin(rad * 0.5))
+        vx2 = s2 * float(np.cos(rad))
+        vy2 = s2 * float(np.sin(rad))
+    else:
+        x2 = dist
+        y2 = 0.0
+        vx2 = s2 * float(np.cos(rad))
+        vy2 = s2 * float(np.sin(rad))
+
+    heading2 = float(np.arctan2(vy2, vx2)) if s2 > 0.1 else float(rad)
+    traj = pd.DataFrame([
+        {
+            "scene_id": "sandbox", "frame": 0, "t": 0.0, "track_id": 1, "cls": cls1,
+            "x": 0.0, "y": 0.0, "vx": s1, "vy": 0.0, "speed": s1, "accel": -decel, "heading": 0.0,
+        },
+        {
+            "scene_id": "sandbox", "frame": 0, "t": 0.0, "track_id": 2, "cls": cls2,
+            "x": x2, "y": y2, "vx": vx2, "vy": vy2, "speed": s2, "accel": 0.0, "heading": heading2,
+        },
+    ])
+    pairs = build_pairs(traj, max_dist=150.0)
+    zone_poly = [(-100.0, -100.0), (100.0, -100.0), (100.0, 100.0), (-100.0, 100.0)] if in_zone else None
+    feats = enrich_safety_indicators(add_features(pairs, zone_polygon=zone_poly))
+    feats["density"] = density_val
+
+    scorer = _get_scorer()
+    explainer = _get_explainer()
+    if scorer is not None:
+        raw_ml = scorer.score(feats)
+        raw_model_score = float(raw_ml[0])
+        risk_val = float(kinematic_adjust(feats, raw_ml)[0])
+        contrib_df, _ = full_contributions(scorer.model, feats, explainer=explainer)
+        contrib = contrib_df.iloc[0]
+        raw_factors = {FEATURE_LABELS.get(k, k): round(float(v), 3) for k, v in contrib.items()}
+        model_source = "ml_gbm"
+    else:
+        raw_rule = rule_score(feats)
+        raw_model_score = float(raw_rule.iloc[0])
+        risk_val = float(kinematic_adjust(feats, raw_rule)[0])
+        rc = rule_components(feats).iloc[0]
+        rc_map = {"ttc": "ttc_capped", "closing": "closing_speed", "distance": "distance",
+                  "braking": "max_decel", "lateral": "lateral_closing"}
+        raw_factors = {FEATURE_LABELS.get(rc_map[k], k): round(float(v * 100), 1) for k, v in rc.items()}
+        model_source = "rule_fallback"
+
+    feats["risk"] = risk_val
+    th = tier_thresholds()
+    level = risk_tier(risk_val)
+    ctype = str(classify(feats, risk_col="risk", risk_threshold=th["low"]).iloc[0])
+    type_pretty = {
+        "safe": "Safe / Free flow",
+        "rear_end": "Rear-end",
+        "unsafe_lane_merge": "Unsafe lane merge",
+        "crossing": "Crossing / Intersection",
+        "head_on": "Head-on",
+        "vru_crossing": "VRU Crossing",
+        "vru_right_hook": "VRU Right Hook",
+        "vru_merge": "VRU Merge",
+        "vru_rear_end": "VRU Rear-end",
+        "vru_head_on": "VRU Head-on",
+    }.get(ctype, ctype.replace("_", " ").title())
+
+    row = feats.iloc[0]
+    ttc_val = float(row["ttc"])
+    t2d_val = float(row["ttc_2d"])
+    t_obb_val = float(row["ttc_obb"]) if "ttc_obb" in row else np.inf
+    mttc_val = float(row["mttc"]) if "mttc" in row else np.inf
+    psd_val = float(row["psd"]) if "psd" in row else 99.0
+    dv_val = float(row["delta_v_kmh"]) if "delta_v_kmh" in row else 0.0
+
+    cp_m = float(get("risk", "video_gate", "close_pass_m", default=4.0))
+    cp_s = float(get("risk", "video_gate", "close_pass_s", default=1.5))
+    cp_v = float(get("risk", "video_gate", "close_pass_closing_mps", default=8.0))
+    close_pass_hit = bool(
+        float(row["miss_distance"]) < cp_m
+        and float(row.get("t_closest", np.inf)) < cp_s
+        and float(row["closing_speed"]) > cp_v
+        and risk_val >= th["medium"]
+    )
+    kinematic_override = bool(abs(risk_val - raw_model_score) >= 1.5)
+
+    return {
+        "riskScore": round(risk_val, 1),
+        "rawModelScore": round(raw_model_score, 1),
+        "kinematicOverride": kinematic_override,
+        "level": level,
+        "conflictType": type_pretty,
+        "ttc": round(ttc_val, 2) if np.isfinite(ttc_val) else None,
+        "ttc2d": round(t2d_val, 2) if np.isfinite(t2d_val) else None,
+        "ttcObb": round(t_obb_val, 2) if np.isfinite(t_obb_val) else None,
+        "mttc": round(mttc_val, 2) if np.isfinite(mttc_val) else None,
+        "drac": round(float(row["drac"]), 2),
+        "psd": round(psd_val, 2) if np.isfinite(psd_val) else 99.0,
+        "deltaV": round(dv_val, 1) if np.isfinite(dv_val) else 0.0,
+        "missDistance": round(float(row["miss_distance"]), 2),
+        "closingSpeed": round(float(row["closing_speed"]) * 3.6, 1),
+        "closingSpeedMs": round(float(row["closing_speed"]), 2),
+        "factors": raw_factors,
+        "modelSource": model_source,
+    }
 
 
 def _primary_factors(events: pd.DataFrame, top_k: int = 3) -> list[dict[str, str]]:
@@ -271,25 +752,236 @@ def _interventions(cf: pd.DataFrame | None, events: pd.DataFrame) -> list[dict[s
     names = {"slow_down": "Slow down by 20% from 2 s before", "delay": "Arrive 1 s later (yield)"}
     out = []
     for r in rows.itertuples():
-        out.append({"event_id": top, "vehicle": _label(int(r.vehicle)), "intervention": names.get(r.intervention, r.intervention),
-                    "risk_before": round(float(r.risk_before), 1), "risk_after": round(float(r.risk_after), 1),
-                    "reduction_pct": round(float(r.reduction_pct), 1)})
+        sec_created = bool(getattr(r, "secondary_risk_created", False))
+        raw_max_sec = getattr(r, "max_secondary_risk", 0.0)
+        try:
+            max_sec = round(float(raw_max_sec), 1) if (raw_max_sec is not None and pd.notna(raw_max_sec) and np.isfinite(float(raw_max_sec))) else 0.0
+        except (TypeError, ValueError):
+            max_sec = 0.0
+        out.append({
+            "event_id": top,
+            "vehicle": _label(int(r.vehicle)),
+            "intervention": names.get(r.intervention, r.intervention),
+            "risk_before": round(float(r.risk_before), 1),
+            "risk_after": round(float(r.risk_after), 1),
+            "reduction_pct": round(float(r.reduction_pct), 1),
+            "secondary_risk_created": sec_created,
+            "max_secondary_risk": max_sec,
+        })
     return out
 
 
-def _build_report_dict(job_id: str, video_path: str, events: pd.DataFrame, pairs: pd.DataFrame, traj: pd.DataFrame,
-                       fps: float, counterfactuals: pd.DataFrame | None = None, warnings: list[str] | None = None,
-                       motion_info: dict[str, Any] | None = None, detector: str = "yolov8n+bytetrack") -> dict[str, Any]:
+def _finite_opt(val: Any, dp: int = 2, cap: float | None = None) -> float | None:
+    if val is None:
+        return None
+    try:
+        v = float(val)
+    except (TypeError, ValueError):
+        return None
+    if not np.isfinite(v) or (cap is not None and v >= cap):
+        return None
+    return round(v, dp)
+
+
+def _class_breakdown(traj: pd.DataFrame) -> dict[str, int]:
+    if traj is None or not len(traj) or "track_id" not in traj.columns:
+        return {}
+    non_ego = traj[traj["track_id"] != EGO_TRACK_ID]
+    if non_ego.empty or "cls" not in non_ego.columns:
+        return {}
+    per_tid = non_ego.groupby("track_id")["cls"].agg(lambda s: str(s.mode().iloc[0]) if len(s.mode()) else "car")
+    counts = per_tid.value_counts().to_dict()
+    return {str(k): int(v) for k, v in counts.items()}
+
+
+def _track_cls_map(traj: pd.DataFrame) -> dict[int, str]:
+    if traj is None or not len(traj) or "track_id" not in traj.columns or "cls" not in traj.columns:
+        return {}
+    per_tid = traj.groupby("track_id")["cls"].agg(lambda s: str(s.mode().iloc[0]) if len(s.mode()) else "car")
+    return {int(k): str(v) for k, v in per_tid.items()}
+
+
+def _build_timeline(pairs: pd.DataFrame, traj: pd.DataFrame, max_points: int = 120) -> list[dict[str, Any]]:
+    """Build synchronized time-series strip chart samples (0.5s bins, capped for fast JSON)."""
+    if pairs is None or not len(pairs) or "t" not in pairs.columns or "risk" not in pairs.columns:
+        return []
+    df = pairs.copy()
+    t_min, t_max = float(df["t"].min()), float(df["t"].max())
+    bin_w = max(0.2, (t_max - t_min) / max_points) if t_max > t_min else 0.5
+    bin_w = max(0.5, round(bin_w * 2.0) / 2.0)
+    df["t_bin"] = np.round(np.floor(df["t"] / bin_w) * bin_w, 2)
+    out = []
+    has_ttc = "ttc" in df.columns
+    has_drac = "drac" in df.columns
+    for tb, g in df.groupby("t_bin"):
+        r_max = float(g["risk"].max())
+        ttc_vals = g.loc[np.isfinite(g["ttc"]), "ttc"] if has_ttc else pd.Series(dtype=float)
+        ttc_min = float(ttc_vals.min()) if len(ttc_vals) else None
+        drac_max = float(g["drac"].max()) if has_drac else 0.0
+        out.append({
+            "t": round(float(tb), 2),
+            "risk": round(r_max, 1),
+            "min_ttc": round(min(ttc_min, 10.0), 2) if ttc_min is not None else 10.0,
+            "max_drac": round(drac_max, 2),
+        })
+    return sorted(out, key=lambda x: x["t"])
+
+
+def _build_bev_map(traj: pd.DataFrame, events: pd.DataFrame, pairs: pd.DataFrame, zone: Any = None) -> dict[str, Any]:
+    """Extract lightweight Bird's-Eye-View world trajectories & peak conflict pins for interactive map."""
+    if traj is None or not len(traj) or not {"x", "y", "track_id"} <= set(traj.columns):
+        return {"tracks": [], "pins": [], "zone": zone}
+
+    risk_by_tid: dict[int, float] = {}
+    if pairs is not None and len(pairs) and {"track_id_a", "track_id_b", "risk"} <= set(pairs.columns):
+        for col in ("track_id_a", "track_id_b"):
+            for tid, val in pairs.groupby(col)["risk"].max().items():
+                tid_i = int(tid)
+                risk_by_tid[tid_i] = max(risk_by_tid.get(tid_i, 0.0), float(val))
+
+    cls_map = _track_cls_map(traj)
+    tracks_out = []
+    for tid, grp in traj.sort_values("t").groupby("track_id"):
+        tid_i = int(tid)
+        pts = grp[["x", "y"]].to_numpy(dtype=float)
+        step = max(1, len(pts) // 45)
+        sampled = [[round(float(x), 2), round(float(y), 2)] for x, y in pts[::step]]
+        if len(pts) > 1 and sampled[-1] != [round(float(pts[-1, 0]), 2), round(float(pts[-1, 1]), 2)]:
+            sampled.append([round(float(pts[-1, 0]), 2), round(float(pts[-1, 1]), 2)])
+        tracks_out.append({
+            "id": tid_i,
+            "label": _label(tid_i),
+            "cls": "ego_vehicle" if tid_i == EGO_TRACK_ID else cls_map.get(tid_i, "car"),
+            "is_ego": tid_i == EGO_TRACK_ID,
+            "peak_risk": round(risk_by_tid.get(tid_i, 0.0), 1),
+            "points": sampled,
+        })
+
+    pins = []
+    if events is not None and len(events) and {"x_a", "y_a", "x_b", "y_b"} <= set(events.columns):
+        for r in events.iterrows():
+            _, ev = r
+            xa, ya, xb, yb = ev.get("x_a"), ev.get("y_a"), ev.get("x_b"), ev.get("y_b")
+            if all(v is not None and pd.notna(v) and np.isfinite(v) for v in (xa, ya, xb, yb)):
+                pins.append({
+                    "t": round(float(ev["t_peak"]), 2),
+                    "x": round(float(0.5 * (xa + xb)), 2),
+                    "y": round(float(0.5 * (ya + yb)), 2),
+                    "risk": round(float(ev["risk_peak"]), 1),
+                    "level": str(ev.get("risk_level", "medium")).lower(),
+                    "type": str(ev.get("conflict_type", "near_miss")).replace("_", " ").title(),
+                    "label": f"{_label(int(ev['track_id_a']))} vs {_label(int(ev['track_id_b']))}",
+                })
+    return {"tracks": tracks_out[:40], "pins": pins, "zone": zone}
+
+
+def _synthesize_short_spike_event(
+    job_id: str,
+    pairs: pd.DataFrame,
+    th: dict[str, float],
+    cls_map: dict[int, str],
+) -> pd.DataFrame:
+    """Synthesize a 1-row event from the peak risky pair when duration < min_steps, with full SHAP/override parity."""
+    synth = pairs.sort_values("risk", ascending=False).iloc[[0]].copy().reset_index(drop=True)
+    if "psd" not in synth.columns or "delta_v_kmh" not in synth.columns:
+        synth = enrich_safety_indicators(synth)
+
+    row0 = synth.iloc[0]
+    tid_a = int(row0["track_id_a"])
+    tid_b = int(row0["track_id_b"])
+    if "cls_a" not in synth.columns:
+        synth["cls_a"] = cls_map.get(tid_a, "ego_vehicle" if tid_a == EGO_TRACK_ID else "car")
+    if "cls_b" not in synth.columns:
+        synth["cls_b"] = cls_map.get(tid_b, "ego_vehicle" if tid_b == EGO_TRACK_ID else "car")
+
+    t_peak = float(row0["t"]) if "t" in synth.columns and pd.notna(row0["t"]) else 0.0
+    risk_peak = float(row0["risk"])
+    synth["event_id"] = f"{job_id}_peak"
+    synth["scene_id"] = str(row0["scene_id"]) if "scene_id" in synth.columns and pd.notna(row0["scene_id"]) else job_id
+    synth["pair_id"] = str(row0["pair_id"]) if "pair_id" in synth.columns and pd.notna(row0["pair_id"]) else f"{tid_a}_{tid_b}"
+    synth["t_peak"] = t_peak
+    synth["t_start"] = t_peak
+    synth["t_end"] = t_peak
+    synth["risk_peak"] = risk_peak
+    synth["risk_level"] = risk_tier(risk_peak)
+    synth["min_ttc"] = float(row0["ttc"]) if "ttc" in synth.columns and pd.notna(row0["ttc"]) else float("inf")
+
+    cls_in = synth.copy()
+    for col in ("heading_diff", "abs_lat", "lateral_closing"):
+        if col not in cls_in.columns:
+            cls_in[col] = 0.0
+    synth["conflict_type"] = classify(cls_in, risk_col="risk_peak", risk_threshold=th["medium"]).astype(str)
+    synth["subtype"] = classify_subtype(cls_in, risk_col="risk_peak", risk_threshold=th["medium"]).astype(str)
+
+    explainer = _get_explainer()
+    if explainer is not None:
+        expl = explainer.explain(synth)
+        if not expl.empty:
+            drop_cols = [c for c in ("primary_factor", "factors", "summary", "kinematic_override") if c in synth.columns]
+            if drop_cols:
+                synth = synth.drop(columns=drop_cols)
+            synth = synth.merge(expl, on="event_id")
+            return synth
+
+    X_fb = ensure_feature_columns(synth, FEATURES)
+    rc = rule_components(X_fb).iloc[0]
+    rc_map = {
+        "ttc": "ttc_capped",
+        "closing": "closing_speed",
+        "distance": "distance",
+        "braking": "max_decel",
+        "lateral": "lateral_closing",
+    }
+    fac = {rc_map[k]: round(float(v), 3) for k, v in rc.items() if float(v) > 0}
+    rm_val = float(row0["risk_model"]) if "risk_model" in synth.columns and pd.notna(row0["risk_model"]) else None
+    boost = (risk_peak - rm_val) if rm_val is not None else 0.0
+    override = bool(rm_val is not None and boost >= 5.0)
+    reason_str = (
+        _kinematic_override_reason(synth.iloc[0], boost, rm_val)
+        if override
+        else "Brief risky moment: rapid closing proximity and tight clearance."
+    )
+    synth["primary_factor"] = "kinematic_override" if override else (max(fac, key=fac.get) if fac else "")
+    synth["factors"] = [fac]
+    synth["kinematic_override"] = override
+    synth["summary"] = (
+        f"{str(synth.iloc[0]['risk_level']).capitalize()} risk {risk_peak:.0f}% "
+        f"({str(synth.iloc[0]['conflict_type']).replace('_', ' ')}): {reason_str}"
+    )
+    return synth
+
+
+def _build_report_dict(
+    job_id: str,
+    video_path: str,
+    events: pd.DataFrame,
+    pairs: pd.DataFrame,
+    traj: pd.DataFrame,
+    fps: float,
+    counterfactuals: pd.DataFrame | None = None,
+    warnings: list[str] | None = None,
+    motion_info: dict[str, Any] | None = None,
+    detector: str = "yolo26s+botsort",
+    zone: Any = None,
+    tripwires: list[dict] | None = None,
+    speed_limit_kmh: float = 50.0,
+) -> dict[str, Any]:
     """Format analysis outputs into the report the web UI and the exports read."""
     th = tier_thresholds()
     motion_info = motion_info or {}
-    n_events = len(events)
+    cls_map = _track_cls_map(traj)
+    n_events = len(events) if events is not None else 0
     if n_events:
         peak_risk = float(events.risk_peak.max())
     elif len(pairs) and "risk" in pairs.columns and len(pairs["risk"]):
         peak_risk = float(pairs["risk"].max())
     else:
         peak_risk = 0.0
+
+    # Short-spike parity: synthesize a 1-row event so classify/SHAP/override/EVT/analytics populate consistently
+    if n_events == 0 and len(pairs) and "risk" in pairs.columns and peak_risk >= th["medium"]:
+        events = _synthesize_short_spike_event(job_id, pairs, th, cls_map)
+        n_events = len(events)
 
     level = "SAFE"
     if peak_risk >= th["high"]:
@@ -305,48 +997,77 @@ def _build_report_dict(job_id: str, video_path: str, events: pd.DataFrame, pairs
             tid_a = int(r.track_id_a)
             tid_b = int(r.track_id_b)
             tid_a_name, tid_b_name = _label(tid_a), _label(tid_b)
+            ca = cls_map.get(tid_a, "ego_vehicle" if tid_a == EGO_TRACK_ID else "car")
+            cb = cls_map.get(tid_b, "ego_vehicle" if tid_b == EGO_TRACK_ID else "car")
+            raw_ctype = str(getattr(r, "conflict_type", "near_miss"))
+            raw_subtype = str(getattr(r, "subtype", raw_ctype))
+            rm_attr = getattr(r, "risk_model", None)
+            try:
+                boost_override = bool(
+                    rm_attr is not None
+                    and pd.notna(rm_attr)
+                    and (float(r.risk_peak) - float(rm_attr)) >= 5.0
+                )
+            except (TypeError, ValueError):
+                boost_override = False
+            kin_override = bool(getattr(r, "kinematic_override", False) or boost_override)
+            inst_ttc_raw = getattr(r, "ttc", getattr(r, "ttc_2d", getattr(r, "min_ttc", None)))
+            inst_ttc_val = _finite_opt(inst_ttc_raw, 2, cap=10.0)
+            min_ttc_val = _finite_opt(r.min_ttc, 2, cap=10.0)
+            dist_sig = _finite_opt(getattr(r, "distance_sigma_m", None), 2)
+            pair_conf = _finite_opt(getattr(r, "pair_confidence", None), 2)
+            pair_val = str(getattr(r, "pair_validity", "valid"))
             event_list.append({
                 "event_id": str(r.event_id),
                 "track_a": tid_a,
                 "track_b": tid_b,
                 "track_a_label": tid_a_name,
                 "track_b_label": tid_b_name,
+                "track_a_cls": ca,
+                "track_b_cls": cb,
+                "vru_involved": bool(getattr(r, "vru_involved", False) or ca in ("person", "bicycle", "motorcycle") or cb in ("person", "bicycle", "motorcycle")),
                 "time_s": round(float(r.t_peak), 2),
+                "t_start": round(float(getattr(r, "t_start", r.t_peak)), 2),
+                "t_end": round(float(getattr(r, "t_end", r.t_peak)), 2),
                 "risk_score": round(float(r.risk_peak), 1),
                 "risk_level": str(r.risk_level).upper(),
-                "min_ttc": round(float(r.min_ttc), 2) if np.isfinite(r.min_ttc) else None,
+                "min_ttc": min_ttc_val,
+                "instantaneous_ttc": inst_ttc_val if inst_ttc_val is not None else min_ttc_val,
+                "ttc_obb": _finite_opt(getattr(r, "ttc_obb", None), 2, cap=10.0),
+                "mttc": _finite_opt(getattr(r, "mttc", None), 2, cap=10.0),
+                "drac": _finite_opt(getattr(r, "drac", None), 2),
+                "psd": _finite_opt(getattr(r, "psd", None), 2, cap=90.0),
+                "delta_v_kmh": _finite_opt(getattr(r, "delta_v_kmh", None), 1),
                 "distance_m": round(float(r.distance), 1),
                 "closing_speed_kmh": round(abs(float(r.closing_speed)) * 3.6, 1),
-                "conflict_type": str(getattr(r, "conflict_type", "Near Miss")).replace("_", " ").title(),
+                "confidence": pair_conf if pair_conf is not None else 0.78,
+                "uncertainty_m": dist_sig if dist_sig is not None else 1.2,
+                "validity": pair_val,
+                "conflict_type": raw_ctype.replace("_", " ").title(),
+                "subtype": raw_subtype,
+                "kinematic_override": kin_override,
                 "reason": str(getattr(r, "summary", "Dangerous closing proximity and insufficient time-to-collision.")),
             })
-    elif len(pairs) and "risk" in pairs.columns and peak_risk >= th["medium"]:
-        # A risky moment too short to form an event (< min_steps): still show it, as one incident
-        top_p = pairs.sort_values("risk", ascending=False).iloc[0]
-        tid_a = int(top_p.track_id_a)
-        tid_b = int(top_p.track_id_b)
-        tid_a_name, tid_b_name = _label(tid_a), _label(tid_b)
-        event_list.append({
-            "event_id": f"{job_id}_peak",
-            "track_a": tid_a,
-            "track_b": tid_b,
-            "track_a_label": tid_a_name,
-            "track_b_label": tid_b_name,
-            "time_s": round(float(top_p.t), 2),
-            "risk_score": round(float(top_p.risk), 1),
-            "risk_level": level,
-            "min_ttc": round(float(top_p.ttc), 2) if np.isfinite(top_p.ttc) and top_p.ttc < 10 else None,
-            "distance_m": round(float(top_p.distance), 1),
-            "closing_speed_kmh": round(abs(float(top_p.closing_speed)) * 3.6, 1),
-            "conflict_type": "Near Miss",
-            "reason": "Brief risky moment (shorter than an event): rapid closing and a tight gap.",
-        })
-        n_events = 1
 
     vehicles = traj[traj.track_id != EGO_TRACK_ID].track_id.nunique() if len(traj) else 0
-    return {
+    dev_spec = get_device_spec()
+    device_name = "cuda" if dev_spec.get("device") != "cpu" else "cpu"
+    traffic_analytics = compute_traffic_analytics(
+        traj,
+        events=events,
+        tripwires=tripwires,
+        zone_world=zone,
+        speed_limit_kmh=speed_limit_kmh,
+    )
+    traj_attrs = dict(getattr(traj, "attrs", {}) or {}) if traj is not None else {}
+    base_report = {
         "job_id": job_id,
         "video_filename": Path(video_path).name,
+        "data_provenance": {
+            "source_type": "real_video",
+            "is_synthetic": False,
+            "job_id": job_id,
+        },
         "accident_probability": round(peak_risk, 1),
         "overall_rating": level,
         "total_conflicts": n_events,
@@ -356,14 +1077,29 @@ def _build_report_dict(job_id: str, video_path: str, events: pd.DataFrame, pairs
         "camera": motion_info.get("camera", "static"),
         "ego_motion": motion_info.get("ego_motion", "none"),
         "ego_speed_kmh": motion_info.get("ego_speed_kmh"),
+        "ego_motion_confidence": motion_info.get("ego_motion_confidence", traj_attrs.get("ego_motion_confidence")),
+        "depth_confidence": motion_info.get("depth_confidence", traj_attrs.get("depth_confidence")),
+        "camera_stability": motion_info.get("camera_stability", traj_attrs.get("camera_stability")),
+        "calibration_status": motion_info.get("calibration_status", traj_attrs.get("calibration_status")),
+        "ground_plane_validity": motion_info.get("ground_plane_validity", traj_attrs.get("ground_plane_validity")),
         "parked_vehicles": len(motion_info.get("parked_tracks", [])),
+        "auto_calibrated": bool(motion_info.get("auto_calibrated", False)),
+        "vfr": bool(motion_info.get("vfr", False)),
+        "device": device_name,
         "detector": detector,
+        "class_breakdown": _class_breakdown(traj),
+        "evt_metrics": evt_safety_summary(pairs, events),
+        "traffic_analytics": traffic_analytics,
+        "timeline": _build_timeline(pairs, traj),
+        "bev_map": _build_bev_map(traj, events, pairs, zone=zone),
         "events": event_list,
         "primary_factors": _primary_factors(events),
         "interventions": _interventions(counterfactuals, events),
         "warnings": list(warnings or []),
         "annotated_video_url": f"/outputs/{job_id}/annotated.mp4",
     }
+    base_report["calibration_diagnostics"] = compute_calibration_diagnostics(base_report)
+    return base_report
 
 
 def _video_duration(video_path: str, fps: float) -> float:
@@ -387,6 +1123,19 @@ def generate_markdown_report(report: dict[str, Any]) -> str:
     interventions = report.get("interventions", [])
     warnings = report.get("warnings", [])
 
+    evt = report.get("evt_metrics") or {}
+    ta = report.get("traffic_analytics") or {}
+    vol = ta.get("volume_and_mix") or {}
+    spd = ta.get("speeds_kmh") or {}
+    hw = ta.get("headways") or {}
+    exp = ta.get("exposure_rates") or {}
+    comp = ta.get("compliance_violations") or {}
+    comp_counts = comp.get("counts") or {}
+    cls_mix = report.get("class_breakdown") or {}
+    cls_summary = ", ".join(f"{v} {k}" for k, v in cls_mix.items()) if cls_mix else "N/A"
+    med_hw = hw.get("median_headway_s")
+    med_hw_str = f"{med_hw} s" if med_hw is not None else "—"
+
     lines = [
         "# 🚦 Traffic Conflict Analysis — Executive Safety Audit Report",
         "",
@@ -402,8 +1151,13 @@ def generate_markdown_report(report: dict[str, Any]) -> str:
         f"- **Peak Collision Risk Score:** {risk}%",
         f"- **Safety Classification Level:** {rating}",
         f"- **Total Near-Miss Conflicts Flagged:** {total_conflicts}",
-        f"- **Total Interacting Vehicles Analyzed:** {vehicles}",
+        f"- **Total Interacting Vehicles Analyzed:** {vehicles} ({cls_summary})",
         f"- **Footage Duration Evaluated:** {duration} s",
+        f"- **Peak DRAC:** {evt.get('max_drac_ms2', 0.0)} m/s² | **Min MTTC:** {evt.get('min_mttc_s') if evt.get('min_mttc_s') is not None else '—'} s | **Min PSD:** {evt.get('min_psd') if evt.get('min_psd') is not None else '—'}",
+        f"- **Peak Collision Impulse (Delta-V):** {evt.get('peak_delta_v_kmh', 0.0)} km/h | **VRU Incidents:** {evt.get('vru_events', 0)} | **EVT Severe Tail Rate:** {evt.get('severe_tail_rate_per_hr', 0.0)} / hr",
+        f"- **Traffic Flow & Speeds:** {vol.get('hourly_flow_rate', 0.0)} veh/hr (`hourly_flow_rate`) | **V85 Speed (`p85_v85`):** {spd.get('p85_v85', 0.0)} km/h | **V50:** {spd.get('median_v50', 0.0)} km/h | **Speeding:** {spd.get('speeding_count', 0)} (limit {spd.get('speed_limit_kmh', 50.0)} km/h)",
+        f"- **Headway & Exposure:** **Tailgating (`tailgating_events`):** {hw.get('tailgating_events', 0)} (median headway {med_hw_str}) | **Conflicts per 1k Vehicles (`conflicts_per_1k_vehicles`):** {exp.get('conflicts_per_1k_vehicles', 0.0)}",
+        f"- **Compliance Violations:** Total {comp.get('total_violations', 0)} — wrong-way: {comp_counts.get('wrong_way', 0)}, hard braking: {comp_counts.get('hard_braking', 0)}, crosswalk non-yield: {comp_counts.get('crosswalk_non_yield', 0)}, rolling stops: {comp_counts.get('rolling_stops', 0)}",
         "",
         "---",
         "",
@@ -451,8 +1205,9 @@ def generate_markdown_report(report: dict[str, Any]) -> str:
         lines.append("Re-scoring the riskiest event with each intervention applied (model estimates, not guarantees):")
         lines.append("")
         for i, c in enumerate(interventions, 1):
+            sec_note = f" [secondary conflict risk: {c.get('max_secondary_risk')}%]" if c.get("secondary_risk_created") else ""
             lines.append(f"{i}. **{c.get('intervention')}** ({c.get('vehicle')}): risk {c.get('risk_before')}% -> "
-                         f"{c.get('risk_after')}% ({c.get('reduction_pct')}% reduction)")
+                         f"{c.get('risk_after')}% ({c.get('reduction_pct')}% reduction){sec_note}")
     else:
         lines.append("No conflict event was flagged, so no intervention was simulated.")
     if warnings:
@@ -470,6 +1225,12 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         # Serve frontend directory by default
         frontend_dir = str(ROOT / "frontend")
         super().__init__(*args, directory=frontend_dir, **kwargs)
+
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+        self.send_header("Pragma", "no-cache")
+        self.send_header("Expires", "0")
+        super().end_headers()
 
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
@@ -489,18 +1250,67 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
 
         # Health check probes (Docker, orchestrators, load balancers)
         if path in ("/health", "/api/v1/health"):
-            return self._send_json({"status": "ok", "service": "traffic_conflict_ai"})
+            return self._send_json({
+                "status": "ok",
+                "service": "traffic_conflict_ai",
+            })
+
+        # API: Recent Jobs History
+        if path in ("/api/jobs", "/api/videos"):
+            upload_dir = ROOT / UPLOAD_DIR
+            live_videos = []
+            if upload_dir.is_dir():
+                vids = sorted(
+                    (p for p in upload_dir.iterdir() if p.is_file() and p.suffix.lower() in (".mp4", ".avi", ".mov", ".mkv", ".m4v") and not p.name.startswith(".tmp_")),
+                    key=lambda p: p.stat().st_mtime,
+                    reverse=True,
+                )
+                live_videos = [f"raw/videos/{p.name}" for p in vids[:12]]
+            recent_jobs = _list_recent_jobs()
+            return self._send_json({
+                "jobs": recent_jobs,
+                "videos": [j for j in recent_jobs if j.get("status") == "completed"],
+                "live_videos": live_videos,
+            })
+
+        # API: Studio Dashboard Payload for a Real Analyzed Video Job
+        if path == "/api/studio-report" or (path.startswith("/api/videos/") and path.endswith("/studio")):
+            if path.startswith("/api/videos/") and path.endswith("/studio"):
+                job_id = urllib.parse.unquote(path[len("/api/videos/") : -len("/studio")]).strip("/")
+            else:
+                job_id = query.get("job_id", [""])[0]
+            report = _get_report(job_id)
+            if not report:
+                return self._send_json({"error": "Report not ready or job not found"}, status=404)
+            studio_payload = convert_video_report_to_studio_dashboard(report)
+            return self._send_json(studio_payload)
+
+        # API: Live Streaming & Telemetry
+        if path == "/api/live-telemetry":
+            with _LIVE_LOCK:
+                snap = dict(_LIVE_STATE)
+                snap["recent_conflicts"] = list(_LIVE_STATE.get("recent_conflicts", []))
+                snap["tracks"] = list(_LIVE_STATE.get("tracks", []))
+            return self._send_json(snap)
+
+        if path == "/api/live-stream":
+            return self._handle_live_stream(query)
 
         # API: Status
         if path == "/api/status":
             job_id = query.get("job_id", [""])[0]
-            status = JOBS.get(job_id, {"status": "not_found", "progress": 0, "step": "Job not found"})
+            with _STATE_LOCK:
+                status = dict(JOBS[job_id]) if job_id in JOBS else None
+            if status is None and _get_report(job_id) is not None:
+                status = {"status": "completed", "progress": 100, "step": "Analysis completed!", "job_id": job_id}
+            if status is None:
+                status = {"status": "not_found", "progress": 0, "step": "Job not found"}
             return self._send_json(status)
 
         # API: Report
         if path == "/api/report":
             job_id = query.get("job_id", [""])[0]
-            report = REPORTS.get(job_id)
+            report = _get_report(job_id)
             if report:
                 return self._send_json(report)
             return self._send_json({"error": "Report not ready or job not found"}, status=404)
@@ -509,7 +1319,7 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         if path == "/api/export-report":
             job_id = query.get("job_id", [""])[0]
             fmt = query.get("format", ["markdown"])[0].lower()
-            report = REPORTS.get(job_id)
+            report = _get_report(job_id)
             if not report:
                 return self._send_json({"error": "Report not found or not ready"}, status=404)
 
@@ -552,9 +1362,21 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         if path == "/api/analyze":
             return self._handle_analyze()
 
-        # API: 1-Click Demo
-        if path == "/api/demo-analyze":
-            return self._handle_demo_analyze()
+        # API: Interactive Model Sandbox Prediction
+        if path == "/api/predict":
+            return self._handle_predict()
+
+        # API: Homography Calibration Preview
+        if path == "/api/calibrate-preview":
+            return self._handle_calibrate_preview()
+
+        # API: Fast Re-Analysis of Traffic Engineering Analytics
+        if path == "/api/reanalyze-analytics":
+            return self._handle_reanalyze_analytics()
+
+        # API: Stop Live Stream
+        if path == "/api/live-stop":
+            return self._handle_live_stop()
 
         self.send_error(404, "Unknown endpoint")
 
@@ -643,87 +1465,685 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _read_json_body(self) -> tuple[dict[str, Any] | None, str | None]:
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            return None, "Invalid Content-Length"
+        raw = self.rfile.read(max(0, length)).decode("utf-8", errors="replace") if length > 0 else "{}"
+        try:
+            payload = json.loads(raw or "{}")
+        except ValueError:
+            return None, "Body must be JSON"
+        if not isinstance(payload, dict):
+            return None, "JSON body must be an object"
+        return payload, None
+
     def _handle_upload(self):
-        """Receive multipart video upload and save to data/raw/videos/."""
+        """Stream multipart video upload directly to disk with minimal RAM and zero BytesParser overhead."""
         content_type = self.headers.get("Content-Type", "")
-        if "multipart/form-data" not in content_type:
+        if "multipart/form-data" not in content_type.lower():
             return self._send_json({"error": "Expected multipart/form-data"}, status=400)
 
-        length = int(self.headers.get("Content-Length", 0))
+        m_bnd = re.search(r'boundary=(?:"([^"]+)"|([^;\s]+))', content_type, re.IGNORECASE)
+        if not m_bnd:
+            return self._send_json({"error": "Missing multipart boundary"}, status=400)
+        boundary = (m_bnd.group(1) or m_bnd.group(2)).encode("latin1")
+
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            length = 0
         if length <= 0:
             return self._send_json({"error": "Content-Length required"}, status=400)
-
-        body = self.rfile.read(length)
-        raw_msg = f"Content-Type: {content_type}\r\n\r\n".encode("latin1") + body
-        msg = BytesParser(policy=default).parsebytes(raw_msg)
-
-        file_payload = None
-        orig_filename = "upload.mp4"
-
-        for part in msg.iter_parts():
-            name = part.get_param("name", header="content-disposition")
-            fname = part.get_filename()
-            if name == "video" or fname:
-                orig_filename = fname or "upload.mp4"
-                file_payload = part.get_payload(decode=True)
-                break
-
-        if file_payload is None:
-            return self._send_json({"error": "No video file found in upload form"}, status=400)
+        if length > MAX_UPLOAD_BYTES:
+            return self._send_json({"error": "File exceeds 500 MB upload limit"}, status=413)
 
         job_id = _new_job_id("video")
-        clean_name = "".join(c if c.isalnum() or c in "._-" else "_" for c in Path(orig_filename).name) or "upload.mp4"
-        safe_name = f"{job_id}_{clean_name}"
         dest_dir = ROOT / UPLOAD_DIR
         dest_dir.mkdir(parents=True, exist_ok=True)
-        dest_path = dest_dir / safe_name
+        temp_path = dest_dir / f".tmp_{job_id}.part"
+        chunk_size = 1024 * 1024
 
-        with open(dest_path, "wb") as f:
-            f.write(file_payload)
+        remaining = length
+        bytes_read = 0
+        buf = b""
+
+        def pull() -> bool:
+            nonlocal remaining, buf, bytes_read
+            if remaining <= 0:
+                return False
+            data = self.rfile.read(min(remaining, chunk_size))
+            if not data:
+                remaining = 0
+                return False
+            bytes_read += len(data)
+            if bytes_read > MAX_UPLOAD_BYTES:
+                raise _UploadTooLargeError()
+            remaining -= len(data)
+            buf += data
+            return True
+
+        start_delim = b"--" + boundary
+        sep_crlf = b"\r\n--" + boundary
+        sep_lf = b"\n--" + boundary
+        saved_filename: str | None = None
+        dest_path: Path | None = None
+        too_large = False
+
+        try:
+            # Advance to the first part delimiter
+            while True:
+                idx = buf.find(start_delim)
+                if idx != -1:
+                    buf = buf[idx + len(start_delim):]
+                    break
+                if len(buf) > len(start_delim):
+                    buf = buf[-len(start_delim):]
+                if not pull():
+                    break
+
+            while saved_filename is None:
+                while len(buf) < 4 and pull():
+                    pass
+                if buf.startswith(b"--"):
+                    break
+                if buf.startswith(b"\r\n"):
+                    buf = buf[2:]
+                elif buf.startswith(b"\n"):
+                    buf = buf[1:]
+
+                # Read headers of this part
+                while True:
+                    hdr_end = buf.find(b"\r\n\r\n")
+                    hdr_sep_len = 4
+                    if hdr_end == -1:
+                        hdr_end = buf.find(b"\n\n")
+                        hdr_sep_len = 2
+                    if hdr_end != -1:
+                        break
+                    if len(buf) > 65536 or not pull():
+                        break
+                if hdr_end == -1:
+                    break
+
+                headers_raw = buf[:hdr_end].decode("utf-8", errors="replace")
+                buf = buf[hdr_end + hdr_sep_len:]
+
+                m_name = re.search(r'name="([^"]*)"', headers_raw)
+                m_fname = re.search(r'filename="([^"]*)"', headers_raw)
+                part_name = m_name.group(1) if m_name else ""
+                orig_fname = m_fname.group(1) if m_fname else None
+                is_video = (part_name == "video") or (orig_fname is not None)
+
+                sep = sep_crlf if hdr_sep_len == 4 else sep_lf
+                guard = len(sep) + 4
+
+                if is_video:
+                    raw_name = orig_fname or "upload.mp4"
+                    clean_name = "".join(c if c.isalnum() or c in "._-" else "_" for c in Path(raw_name).name) or "upload.mp4"
+                    safe_name = f"{job_id}_{clean_name}"
+                    dest_path = dest_dir / safe_name
+
+                    with open(temp_path, "wb") as out_f:
+                        while True:
+                            pos = buf.find(sep)
+                            if pos != -1:
+                                out_f.write(buf[:pos])
+                                buf = buf[pos + len(sep):]
+                                break
+                            if remaining > 0:
+                                if len(buf) > guard:
+                                    out_f.write(buf[:-guard])
+                                    buf = buf[-guard:]
+                                pull()
+                            else:
+                                # Fallback check for alternative newline delimiter before final boundary
+                                alt_pos = buf.find(sep_lf)
+                                if alt_pos != -1:
+                                    out_f.write(buf[:alt_pos])
+                                else:
+                                    out_f.write(buf)
+                                buf = b""
+                                break
+
+                    if temp_path.stat().st_size > MAX_UPLOAD_BYTES:
+                        raise _UploadTooLargeError()
+                    temp_path.replace(dest_path)
+                    saved_filename = safe_name
+                    break
+                else:
+                    # Skip non-file metadata part
+                    while True:
+                        pos = buf.find(sep)
+                        if pos != -1:
+                            buf = buf[pos + len(sep):]
+                            break
+                        if remaining > 0:
+                            if len(buf) > guard:
+                                buf = buf[-guard:]
+                            pull()
+                        else:
+                            buf = b""
+                            break
+
+            # Drain any trailing unread bytes on keep-alive connections
+            while remaining > 0:
+                if not self.rfile.read(min(remaining, chunk_size)):
+                    break
+                remaining -= min(remaining, chunk_size)
+        except _UploadTooLargeError:
+            too_large = True
+        finally:
+            if temp_path.exists():
+                temp_path.unlink(missing_ok=True)
+
+        if too_large:
+            if dest_path is not None and dest_path.exists():
+                dest_path.unlink(missing_ok=True)
+            return self._send_json({"error": "File exceeds 500 MB upload limit"}, status=413)
+
+        if saved_filename is None or dest_path is None:
+            return self._send_json({"error": "No video file found in upload form"}, status=400)
 
         return self._send_json({
             "success": True,
             "job_id": job_id,
-            "filename": safe_name,
+            "filename": saved_filename,
             "video_path": str(dest_path),
+            "bytes": dest_path.stat().st_size,
         })
 
     def _handle_analyze(self):
-        length = int(self.headers.get("Content-Length", 0))
-        try:
-            payload = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
-        except ValueError:
-            return self._send_json({"error": "Body must be JSON"}, status=400)
+        payload, err = self._read_json_body()
+        if err is not None or payload is None:
+            return self._send_json({"error": err or "Body must be JSON"}, status=400)
 
         filename = str(payload.get("filename") or "")
         video = _safe_child(ROOT / UPLOAD_DIR, Path(filename).name) if filename else None
         if video is None or not video.is_file():
             return self._send_json({"error": "Unknown video: upload it first via /api/upload"}, status=400)
         job_id = "".join(c for c in str(payload.get("job_id") or "") if c.isalnum() or c in "_-") or _new_job_id("job")
-        if JOBS.get(job_id, {}).get("status") == "processing":
-            return self._send_json({"started": False, "job_id": job_id, "error": "Job already running"}, status=409)
+        with _STATE_LOCK:
+            if JOBS.get(job_id, {}).get("status") == "processing":
+                return self._send_json({"started": False, "job_id": job_id, "error": "Job already running"}, status=409)
 
-        JOBS[job_id] = {"status": "processing", "progress": 5, "step": "Queued...", "job_id": job_id}
-        threading.Thread(target=run_pipeline_worker, args=(job_id, str(video)), daemon=True).start()
+        mode = str(payload.get("mode") or "balanced").lower()
+        if mode not in ("fast", "balanced", "accurate", "sota"):
+            mode = "balanced"
+
+        raw_tw = payload.get("tripwires")
+        tripwires = raw_tw if isinstance(raw_tw, list) else None
+        try:
+            speed_limit_kmh = float(payload.get("speed_limit_kmh", 50.0))
+            if not math.isfinite(speed_limit_kmh) or speed_limit_kmh <= 0:
+                speed_limit_kmh = 50.0
+        except (TypeError, ValueError):
+            speed_limit_kmh = 50.0
+
+        calib_path = None
+        calib_payload = payload.get("calibration")
+        if isinstance(calib_payload, dict) and len(calib_payload.get("pixel_pts", [])) >= 4 and len(calib_payload.get("world_pts", [])) >= 4:
+            calib_dir = ROOT / "outputs" / job_id
+            calib_dir.mkdir(parents=True, exist_ok=True)
+            calib_file = calib_dir / "calib.json"
+            calib_file.write_text(json.dumps(calib_payload, indent=2), encoding="utf-8")
+            calib_path = str(calib_file)
+
+        _store_job(job_id, {"status": "processing", "progress": 5, "stage": "queue", "step": "Queued...", "elapsed_s": 0.0, "job_id": job_id})
+        _EXECUTOR.submit(run_pipeline_worker, job_id, str(video), calib_path, mode, tripwires, speed_limit_kmh)
         return self._send_json({"started": True, "job_id": job_id})
 
-    def _handle_demo_analyze(self):
-        demo_src = ROOT / "data/samples/demo_traffic.mp4"
-        if not demo_src.is_file():
-            return self._send_json({"error": "Demo clip data/samples/demo_traffic.mp4 is missing"}, status=404)
-        job_id = _new_job_id("demo")
-        dest_path = ROOT / f"data/raw/videos/{job_id}_demo.mp4"
-        dest_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(demo_src, dest_path)
+    def _handle_predict(self):
+        payload, err = self._read_json_body()
+        if err is not None or payload is None:
+            return self._send_json({"error": err or "Body must be JSON"}, status=400)
+        try:
+            res = _predict_sandbox(payload)
+        except Exception as exc:
+            return self._send_json({"error": str(exc)}, status=500)
+        return self._send_json(res)
 
-        threading.Thread(target=run_pipeline_worker, args=(job_id, str(dest_path)), daemon=True).start()
-        return self._send_json({"started": True, "job_id": job_id})
+    def _handle_calibrate_preview(self):
+        payload, err = self._read_json_body()
+        if err is not None or payload is None:
+            return self._send_json({"error": err or "Body must be JSON"}, status=400)
+        body, status = _compute_calibration_preview(payload)
+        return self._send_json(body, status=status)
+
+    def _handle_reanalyze_analytics(self):
+        payload, err = self._read_json_body()
+        if err is not None or payload is None:
+            return self._send_json({"error": err or "Body must be JSON"}, status=400)
+        body, status = _reanalyze_analytics(payload)
+        return self._send_json(body, status=status)
+
+    def _handle_live_stop(self):
+        global _LIVE_GEN
+        _LIVE_STOP_EVENT.set()
+        with _LIVE_LOCK:
+            _LIVE_GEN += 1
+            _LIVE_STATE["running"] = False
+        return self._send_json({"ok": True, "stopped": True})
+
+    def _handle_live_stream(self, query: dict[str, list[str]]):
+        global _LIVE_GEN
+        source_raw = (query.get("source", ["sample"])[0] or "sample").strip()
+        mode_raw = (query.get("mode", ["balanced"])[0] or "balanced").strip().lower()
+        mode = mode_raw if mode_raw in ("fast", "balanced", "accurate", "sota") else "fast"
+        loop_video = str(query.get("loop", ["0"])[0]).strip().lower() in ("1", "true", "yes")
+        try:
+            max_frames = int(query.get("max_frames", ["3000" if loop_video else "1200"])[0])
+            max_frames = max(1, min(max_frames, 30000))
+        except (TypeError, ValueError):
+            max_frames = 1200
+
+        cap_src, err_msg, err_status = _resolve_live_source(source_raw)
+        if err_msg is not None or cap_src is None:
+            return self._send_json({"error": err_msg or "Invalid stream source"}, status=err_status)
+
+        cap = cv2.VideoCapture(cap_src)
+        if not cap.isOpened():
+            cap.release()
+            with _LIVE_LOCK:
+                _LIVE_STATE.update({
+                    "running": False,
+                    "source": source_raw,
+                    "mode": mode,
+                    "error": f"Unable to open source: {source_raw}",
+                })
+            return self._send_json({"error": f"Unable to open live source: {source_raw}"}, status=503)
+
+        fps_val = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
+        spec = resolve_profile_spec(mode)
+        tracker_q = (query.get("tracker", [""])[0] or "").strip().lower()
+        if tracker_q in ("bytetrack", "bytetrack.yaml"):
+            tracker_cfg = "configs/traffic_bytetrack.yaml" if (ROOT / "configs/traffic_bytetrack.yaml").is_file() else "bytetrack.yaml"
+        elif tracker_q in ("botsort", "botsort.yaml"):
+            tracker_cfg = "configs/traffic_botsort.yaml" if (ROOT / "configs/traffic_botsort.yaml").is_file() else "botsort.yaml"
+        else:
+            tracker_cfg = spec["tracker"]
+        dev_name = "cuda" if get_device_spec().get("device") != "cpu" else "cpu"
+        try:
+            detector = LiveConflictDetector(
+                weights=spec["weights"],
+                model_path=str(ROOT / "models/risk/gbm.joblib"),
+                conf=spec["conf"],
+                fps_default=fps_val,
+                tracker=tracker_cfg,
+                imgsz=spec["imgsz"],
+                mode=mode,
+                multiscale=spec["multiscale"],
+            )
+        except Exception as exc:
+            cap.release()
+            with _LIVE_LOCK:
+                _LIVE_STATE.update({
+                    "running": False, "source": source_raw, "mode": mode,
+                    "tracker": spec["tracker_label"], "device": dev_name, "error": str(exc),
+                })
+            return self._send_json({"error": f"Failed to initialize detector: {exc}"}, status=500)
+
+        with _LIVE_LOCK:
+            _LIVE_GEN += 1
+            my_gen = _LIVE_GEN
+            _LIVE_STOP_EVENT.clear()
+            _LIVE_STATE.update({
+                "running": True,
+                "source": source_raw,
+                "mode": mode,
+                "tracker": f"{spec['model_label']}+{spec['tracker_label']}",
+                "device": dev_name,
+                "fps": 0.0,
+                "frame": 0,
+                "vehicles": 0,
+                "alerts": 0,
+                "ego_speed_kmh": None,
+                "camera_mode": "static",
+                "tracks": [],
+                "recent_conflicts": [],
+                "error": None,
+            })
+
+        self.send_response(200)
+        self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+
+        is_file_src = isinstance(cap_src, str) and not cap_src.lower().startswith(("rtsp://", "rtsps://", "http://", "https://"))
+        try:
+            for frame_idx in range(1, max_frames + 1):
+                if _LIVE_STOP_EVENT.is_set():
+                    break
+                with _LIVE_LOCK:
+                    if my_gen != _LIVE_GEN:
+                        break
+                ok, frame = cap.read()
+                if (not ok or frame is None) and loop_video and is_file_src:
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                    ok, frame = cap.read()
+                if not ok or frame is None:
+                    break
+                ts = frame_idx / max(fps_val, 1.0)
+                annotated, conflicts = detector.process_frame(frame, timestamp=ts)
+                ok_enc, jpg = cv2.imencode(".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
+                if not ok_enc:
+                    continue
+                jpg_bytes = jpg.tobytes()
+
+                latest_tracks = getattr(detector, "latest_tracks", None)
+                if isinstance(latest_tracks, list):
+                    n_vehicles = len(latest_tracks)
+                    clean_tracks = latest_tracks[:15]
+                else:
+                    n_vehicles = sum(
+                        1 for hist in detector.tracks_history.values()
+                        if hist and abs(float(hist[-1].get("t", -1.0)) - ts) < 1e-6
+                    )
+                    clean_tracks = []
+                ego_kmh = getattr(detector, "ego_speed_kmh", None)
+                cam_mode = getattr(detector, "camera_mode", "static")
+                clean_conflicts = [
+                    {
+                        "frame": frame_idx,
+                        "id_a": int(c["id_a"]),
+                        "id_b": int(c["id_b"]),
+                        "risk": round(float(c["risk"]), 1),
+                        "level": str(c["level"]),
+                        "ttc": round(float(c["ttc"]), 2) if math.isfinite(float(c.get("ttc", float("inf")))) else None,
+                        "distance": round(float(c.get("distance", 0.0)), 2),
+                        "delta_v_kmh": round(float(c.get("delta_v_kmh", 0.0)), 1),
+                        "vru_involved": bool(c.get("vru_involved", False)),
+                    }
+                    for c in conflicts[:10]
+                ]
+                with _LIVE_LOCK:
+                    if my_gen == _LIVE_GEN:
+                        prev_recent = _LIVE_STATE.get("recent_conflicts", [])
+                        merged_recent = (clean_conflicts + prev_recent)[:15] if clean_conflicts else prev_recent
+                        _LIVE_STATE.update({
+                            "running": True,
+                            "source": source_raw,
+                            "mode": mode,
+                            "tracker": f"{spec['model_label']}+{spec['tracker_label']}",
+                            "device": dev_name,
+                            "fps": round(float(detector.current_fps), 1),
+                            "frame": frame_idx,
+                            "vehicles": int(n_vehicles),
+                            "alerts": int(len(conflicts)),
+                            "ego_speed_kmh": round(float(ego_kmh), 1) if ego_kmh is not None else None,
+                            "camera_mode": str(cam_mode),
+                            "tracks": clean_tracks,
+                            "recent_conflicts": merged_recent,
+                            "error": None,
+                        })
+
+                part = (
+                    b"--frame\r\n"
+                    b"Content-Type: image/jpeg\r\n"
+                    + f"Content-Length: {len(jpg_bytes)}\r\n\r\n".encode("ascii")
+                    + jpg_bytes
+                    + b"\r\n"
+                )
+                self.wfile.write(part)
+                self.wfile.flush()
+        except (ConnectionResetError, BrokenPipeError, OSError):
+            pass
+        finally:
+            cap.release()
+            with _LIVE_LOCK:
+                if my_gen == _LIVE_GEN:
+                    _LIVE_STATE["running"] = False
+
+
+def _compute_calibration_preview(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    """Validate 4+ point correspondence, fit perspective homography, and project overlays & 5 m world grid."""
+    px_raw = payload.get("pixel_pts")
+    wd_raw = payload.get("world_pts")
+    if not isinstance(px_raw, list) or not isinstance(wd_raw, list) or len(px_raw) < 4 or len(wd_raw) < 4:
+        return {"error": "At least 4 pixel_pts and 4 world_pts are required"}, 400
+    if len(px_raw) != len(wd_raw):
+        return {"error": "pixel_pts and world_pts must have the same length"}, 400
+
+    try:
+        px_arr = np.asarray(px_raw, dtype=float)
+        wd_arr = np.asarray(wd_raw, dtype=float)
+    except (TypeError, ValueError):
+        return {"error": "pixel_pts and world_pts must be numeric [x, y] pairs"}, 400
+
+    if px_arr.ndim != 2 or wd_arr.ndim != 2 or px_arr.shape[1] != 2 or wd_arr.shape[1] != 2:
+        return {"error": "Each point must have exactly 2 coordinates [x, y]"}, 400
+    if not (np.isfinite(px_arr).all() and np.isfinite(wd_arr).all()):
+        return {"error": "Calibration points must be finite numbers"}, 400
+
+    H = fit_homography(px_arr, wd_arr)
+    if H is None or H.shape != (3, 3) or not np.isfinite(H).all():
+        return {"error": "Failed to fit homography from provided points"}, 400
+    det = abs(float(np.linalg.det(H)))
+    cond = float(np.linalg.cond(H))
+    if det < 1e-12 or not math.isfinite(cond) or cond > 1e10:
+        return {"error": "Singular or degenerate homography (points may be collinear)"}, 400
+    try:
+        H_inv = np.linalg.inv(H)
+    except np.linalg.LinAlgError:
+        return {"error": "Singular homography matrix"}, 400
+
+    err = float(reprojection_error_m(H, px_arr, wd_arr))
+    if not math.isfinite(err):
+        return {"error": "Non-finite reprojection error from calibration points"}, 400
+
+    try:
+        img_w = max(64, int(payload.get("img_w") or 1280))
+        img_h = max(64, int(payload.get("img_h") or 720))
+    except (TypeError, ValueError):
+        img_w, img_h = 1280, 720
+
+    zone_world: list[list[float]] = []
+    zone_raw = payload.get("zone_pts")
+    if isinstance(zone_raw, list) and len(zone_raw) >= 3:
+        try:
+            z_arr = np.asarray(zone_raw, dtype=float)
+        except (TypeError, ValueError):
+            return {"error": "zone_pts must contain numeric [u, v] pairs"}, 400
+        if z_arr.ndim != 2 or z_arr.shape[1] != 2 or not np.isfinite(z_arr).all():
+            return {"error": "zone_pts must be Nx2 finite coordinates"}, 400
+        z_m = pixels_to_metres(H, z_arr)
+        if not np.isfinite(z_m).all():
+            return {"error": "Zone polygon projected outside valid ground plane"}, 400
+        zone_world = [[round(float(x), 3), round(float(y), 3)] for x, y in z_m]
+
+    tripwires_world: list[dict[str, Any]] = []
+    tw_raw = payload.get("tripwires_px")
+    if isinstance(tw_raw, list):
+        for idx, item in enumerate(tw_raw):
+            if isinstance(item, dict):
+                p1, p2 = item.get("p1"), item.get("p2")
+                name = str(item.get("name") or f"Gate {idx + 1}")
+            elif isinstance(item, (list, tuple)) and len(item) >= 2:
+                p1, p2 = item[0], item[1]
+                name = f"Gate {idx + 1}"
+            else:
+                continue
+            try:
+                pts = np.asarray([p1[:2], p2[:2]], dtype=float)
+            except (TypeError, ValueError, IndexError):
+                continue
+            if pts.shape != (2, 2) or not np.isfinite(pts).all():
+                continue
+            pts_m = pixels_to_metres(H, pts)
+            if np.isfinite(pts_m).all():
+                tripwires_world.append({
+                    "name": name,
+                    "p1": [round(float(pts_m[0, 0]), 3), round(float(pts_m[0, 1]), 3)],
+                    "p2": [round(float(pts_m[1, 0]), 3), round(float(pts_m[1, 1]), 3)],
+                })
+
+    step = 5.0
+    wx_min, wy_min = float(wd_arr[:, 0].min()), float(wd_arr[:, 1].min())
+    wx_max, wy_max = float(wd_arr[:, 0].max()), float(wd_arr[:, 1].max())
+    span = max(wx_max - wx_min, wy_max - wy_min, step)
+    while span / step > 16:
+        step *= 2.0
+    gx_lo = math.floor(wx_min / step) * step
+    gx_hi = math.ceil(wx_max / step) * step
+    gy_lo = math.floor(wy_min / step) * step
+    gy_hi = math.ceil(wy_max / step) * step
+
+    cx_w, cy_w = float(wd_arr[:, 0].mean()), float(wd_arr[:, 1].mean())
+    w_ref = float((H_inv @ np.array([cx_w, cy_w, 1.0]))[2])
+    w_sign = 1.0 if w_ref >= 0 else -1.0
+
+    def _project_world_segment(x0: float, y0: float, x1: float, y1: float) -> list[list[float]] | None:
+        ts = np.linspace(0.0, 1.0, 17)
+        xs = x0 + ts * (x1 - x0)
+        ys = y0 + ts * (y1 - y0)
+        pts_h = np.column_stack([xs, ys, np.ones(len(ts))])
+        hom = (H_inv @ pts_h.T).T
+        valid = (hom[:, 2] * w_sign) > 1e-5
+        if int(valid.sum()) < 2:
+            return None
+        uv = hom[valid, :2] / hom[valid, 2:3]
+        in_bounds = (
+            np.isfinite(uv).all(axis=1)
+            & (uv[:, 0] >= -0.5 * img_w) & (uv[:, 0] <= 1.5 * img_w)
+            & (uv[:, 1] >= -0.5 * img_h) & (uv[:, 1] <= 1.5 * img_h)
+        )
+        uv_ok = uv[in_bounds]
+        if len(uv_ok) < 2:
+            return None
+        return [
+            [round(float(uv_ok[0, 0]), 1), round(float(uv_ok[0, 1]), 1)],
+            [round(float(uv_ok[-1, 0]), 1), round(float(uv_ok[-1, 1]), 1)],
+        ]
+
+    grid_lines: list[dict[str, Any]] = []
+    n_x = int(round((gx_hi - gx_lo) / step)) + 1
+    for ix in range(n_x):
+        gx = gx_lo + ix * step
+        seg = _project_world_segment(gx, gy_lo, gx, gy_hi)
+        if seg is not None:
+            grid_lines.append({"axis": "x", "value_m": round(gx, 2), "p1": seg[0], "p2": seg[1]})
+    n_y = int(round((gy_hi - gy_lo) / step)) + 1
+    for iy in range(n_y):
+        gy = gy_lo + iy * step
+        seg = _project_world_segment(gx_lo, gy, gx_hi, gy)
+        if seg is not None:
+            grid_lines.append({"axis": "y", "value_m": round(gy, 2), "p1": seg[0], "p2": seg[1]})
+
+    return {
+        "ok": True,
+        "homography": [[round(float(c), 8) for c in row] for row in H],
+        "reprojection_error_m": round(err, 4),
+        "zone_world": zone_world,
+        "tripwires": tripwires_world,
+        "grid_lines": grid_lines,
+        "grid_spacing_m": step,
+        "img_w": img_w,
+        "img_h": img_h,
+    }, 200
+
+
+def _reanalyze_analytics(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    """Recompute traffic engineering analytics from persisted CSVs without rerunning YOLO."""
+    job_id = str(payload.get("job_id") or "")
+    safe_id = "".join(c for c in job_id if c.isalnum() or c in "_-")
+    if not job_id or safe_id != job_id:
+        return {"error": "Invalid job_id"}, 400
+
+    out_dir = _safe_child(ROOT / "outputs", safe_id)
+    traj_path = (out_dir / "trajectories.csv") if out_dir is not None else None
+    if out_dir is None or traj_path is None or not traj_path.is_file():
+        return {"error": "Trajectories not found for job_id"}, 404
+
+    traj = pd.read_csv(traj_path)
+    events_path = out_dir / "events.csv"
+    events = pd.read_csv(events_path) if events_path.is_file() else pd.DataFrame()
+
+    existing = _get_report(job_id) or {"job_id": job_id}
+    if events.empty and existing.get("events"):
+        events = pd.DataFrame([
+            {
+                "event_id": str(ev.get("event_id") or f"{job_id}_{i}"),
+                "track_id_a": int(ev.get("track_a", 0)),
+                "track_id_b": int(ev.get("track_b", 0)),
+                "risk_peak": float(ev.get("risk_score", 0.0)),
+                "risk_level": str(ev.get("risk_level", "medium")).lower(),
+                "vru_involved": bool(ev.get("vru_involved", False)),
+                "cls_a": ev.get("track_a_cls", "car"),
+                "cls_b": ev.get("track_b_cls", "car"),
+            }
+            for i, ev in enumerate(existing["events"])
+        ])
+    raw_tw = payload.get("tripwires")
+    tripwires = raw_tw if isinstance(raw_tw, list) else None
+    zone_world = payload.get("zone_world") if "zone_world" in payload else (existing.get("bev_map") or {}).get("zone")
+    try:
+        speed_limit_kmh = float(payload.get("speed_limit_kmh", 50.0))
+        if not math.isfinite(speed_limit_kmh) or speed_limit_kmh <= 0:
+            speed_limit_kmh = 50.0
+    except (TypeError, ValueError):
+        speed_limit_kmh = 50.0
+
+    ta = compute_traffic_analytics(
+        traj,
+        events=events,
+        tripwires=tripwires,
+        zone_world=zone_world,
+        speed_limit_kmh=speed_limit_kmh,
+    )
+    updated = dict(existing)
+    updated["traffic_analytics"] = ta
+    if "zone_world" in payload:
+        bev = dict(updated.get("bev_map") or {})
+        bev["zone"] = zone_world
+        updated["bev_map"] = bev
+
+    (out_dir / "report.json").write_text(json.dumps(updated, indent=2), encoding="utf-8")
+    _store_report(job_id, updated)
+    return {"ok": True, "job_id": job_id, "traffic_analytics": ta}, 200
+
+
+def _resolve_live_source(source_raw: str) -> tuple[str | int | None, str | None, int]:
+    """Resolve camera index, RTSP/HTTP stream URL, or a safe relative video path inside data/."""
+    src = (source_raw or "").strip()
+    if not src:
+        return None, "Live source is required (pass a webcam index, RTSP URL, or path inside data/)", 400
+    if src.isdigit():
+        idx = int(src)
+        if idx < 0 or idx > 8:
+            return None, "Camera index out of range", 400
+        return idx, None, 200
+    if src.lower().startswith(("rtsp://", "rtsps://", "http://", "https://")):
+        return src, None, 200
+
+    norm = src.replace("\\", "/")
+    if norm.startswith("/") or ":" in norm:
+        return None, "Forbidden: live stream path must be relative inside data/", 403
+    rel = norm[5:] if norm.startswith("data/") else norm
+    cand = _safe_child(ROOT / "data", rel)
+    if cand is None:
+        return None, "Forbidden: live stream path escapes data/", 403
+    if not cand.is_file():
+        return None, "Live stream source file not found", 404
+    return str(cand), None, 200
+
+
+def _prewarm_models():
+    try:
+        _get_scorer()
+        resolved = resolve_weights(WEIGHTS, prefer_exported=True, prefer_finetuned=True)
+        w_path = Path(resolved) if resolved else (ROOT / WEIGHTS)
+        if w_path.is_file() or str(resolved).endswith(("_openvino_model", ".onnx")):
+            _get_yolo(str(w_path))
+    except Exception:
+        pass
 
 
 def run_server(port: int = 8000):
     server = socketserver.ThreadingTCPServer(("", port), TrafficApiHandler)
     server.daemon_threads = True
     server.allow_reuse_address = True
+    threading.Thread(target=_prewarm_models, daemon=True).start()
     print(f"Traffic Conflict AI Server listening on http://localhost:{port}")
     server.serve_forever()
 
