@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 
-<!-- generated on 2026-11-21 14:23:21.744058 by Eclipse SUMO randomTrips.py v1.28.0
+<!-- generated on 2026-11-21 17:48:40.086487 by Eclipse SUMO randomTrips.py v1.28.0
 <configuration>
     <net-file value="simulation\sumo\networks\grid.net.xml"/>
     <additional-files value="simulation\sumo\routes\potentially_dangerous.vtypes.xml"/>
@@ -13,7 +13,7 @@
 </configuration>
 -->
 
-<!-- generated on 2026-11-21T14:23:21.656290+05:00 by Eclipse SUMO duarouter 1.28.0
+<!-- generated on 2026-11-21T17:48:39.974858+05:00 by Eclipse SUMO duarouter 1.28.0
 <duarouterConfiguration xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/duarouterConfiguration.xsd">
 
     <input>
@@ -41,7 +41,7 @@
 -->
 
 <routes xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/routes_file.xsd">
-    <vType id="aggressive" minGap="0.80" speedFactor="1.30" lcCooperative="0.2" lcAssertive="3" jmIgnoreFoeSpeed="12" jmIgnoreFoeProb="0.5" jmTimegapMinor="0.5" accel="3.5" decel="6.0" sigma="0.8" tau="0.4"/>
+    <vType id="aggressive" minGap="0.80" speedFactor="1.30" lcCooperative="0.2" lcSpeedGain="5.0" lcKeepRight="0.0" lcPushy="0.8" lcAssertive="3" lcOvertakeRight="1.0" jmIgnoreFoeSpeed="12" jmIgnoreFoeProb="0.5" jmTimegapMinor="0.5" accel="3.5" decel="6.0" sigma="0.8" tau="0.4"/>
     <vehicle id="0" type="aggressive" depart="0.00">
         <route edges="A1A2 A2B2 B2C2 C2C1 C1C0"/>
     </vehicle>

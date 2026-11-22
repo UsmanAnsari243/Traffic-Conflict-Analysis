@@ -7,6 +7,7 @@ Writes evaluation/results/:
   calibration.csv / calibration_sumo_labels.csv   real conflict rate inside each risk band
   classification_check.csv          do 'unsafe lane merge' events really involve lane changes?
 """
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -19,11 +20,17 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 from evaluation.baselines.ttc_pet_baseline import ttc_baseline
 from evaluation.metrics import best_threshold, event_eval, scores
-from traffic_conflict.risk.dataset import load_features
+from traffic_conflict.risk.dataset import FEATURE_DIR, load_features
 from traffic_conflict.risk.events import extract_events
 from traffic_conflict.risk.ground_truth import load_ground_truth
+from traffic_conflict.risk.manifest import build_dataset_manifest, compute_comprehensive_metrics, validate_scene_splits
 from traffic_conflict.risk.scorer import MLScorer, rule_score
-from traffic_conflict.utils.config import get, scenes_for
+from traffic_conflict.simulation.sumo_runner import parse_ground_truth
+from traffic_conflict.utils.config import cfg, get, scenes_for
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--include-extra", action="store_true", help="also evaluate on extra_val/extra_test multi-topology scenes")
+args, _ = ap.parse_known_args()
 
 OUT = ROOT / "evaluation" / "results"
 OUT.mkdir(parents=True, exist_ok=True)
@@ -31,9 +38,29 @@ TTC = get("risk", "baseline", "ttc_threshold_s", default=1.5)
 LOOKBACK = get("risk", "ground_truth", "lookback_s", default=5.0)
 MODELS = {"ML risk score (trained on TTC label)": "models/risk/gbm_ttc", "ML risk score (trained on SUMO label)": "models/risk/gbm"}
 
-va, te = load_features(scenes_for("val")), load_features(scenes_for("test"))
-gt = pd.concat([load_ground_truth(s) for s in scenes_for("test")], ignore_index=True)
-minutes = len(scenes_for("test")) * get("simulation", "end_s", default=300) / 60
+val_scenes = list(scenes_for("val"))
+test_scenes = list(scenes_for("test"))
+if args.include_extra:
+    s_cfg = cfg("splits")
+    ex_sc = s_cfg.get("extra_train_scenarios") or []
+    val_scenes += [f"{sc}_s{sd}" for sc in ex_sc for sd in (s_cfg.get("extra_val_seeds") or [])
+                   if (FEATURE_DIR / f"{sc}_s{sd}.parquet").exists()]
+    test_scenes += [f"{sc}_s{sd}" for sc in ex_sc for sd in (s_cfg.get("extra_test_seeds") or [])
+                    if (FEATURE_DIR / f"{sc}_s{sd}.parquet").exists()]
+
+
+def _load_gt_any(sc: str) -> pd.DataFrame:
+    gt = load_ground_truth(sc)
+    if gt is not None:
+        return gt
+    ssm = ROOT / f"data/raw/simulation/{sc}.ssm.xml"
+    coll = ROOT / f"data/raw/simulation/{sc}.collisions.xml"
+    return parse_ground_truth(str(ssm), str(coll), sc) if ssm.exists() else pd.DataFrame()
+
+
+va, te = load_features(val_scenes), load_features(test_scenes)
+gt = pd.concat([_load_gt_any(s) for s in test_scenes], ignore_index=True)
+minutes = len(test_scenes) * get("simulation", "end_s", default=300) / 60
 
 # continuous scores for every scored method; higher = more dangerous
 score_cols = {"Rule-based score": rule_score}
@@ -72,7 +99,7 @@ ev_rows = {k: event_eval(te, a, gt, minutes, LOOKBACK) for k, a in alerts.items(
 tab_c = pd.DataFrame(ev_rows).T
 tab_c = tab_c.astype({"sumo_conflicts": int, "caught": int, "alert_episodes": int}).round(3)
 tab_c.to_csv(OUT / "event_level_vs_sumo.csv")
-print(f"\n== Per SUMO conflict ({len(gt)} in {len(scenes_for('test'))} test scenes, {minutes:.0f} min)\n", tab_c.to_string())
+print(f"\n== Per SUMO conflict ({len(gt)} in {len(test_scenes)} test scenes, {minutes:.0f} min)\n", tab_c.to_string())
 print("   SUMO conflicts by measure:", gt.measure.value_counts().to_dict())
 
 # calibration: does 'risk 80%' mean ~80% of such moments become conflicts?
@@ -98,3 +125,27 @@ ev = extract_events(te.assign(risk=te[cls_model]), threshold=cls_thr,
 chk = ev.groupby("conflict_type").agg(events=("event_id", "size"), with_lane_change=("lane_change", "mean")).round(3)
 chk.to_csv(OUT / "classification_check.csv")
 print(f"\nShare of events where a vehicle changed lane in the last 2 s, by predicted type:\n", chk.to_string())
+
+# Comprehensive metrics report (PR-AUC, ROC-AUC, ECE, Brier Score, Confusion Matrix, per-scenario breakdown) & provenance manifest
+manifest = build_dataset_manifest(val_scenes=val_scenes, test_scenes=test_scenes)
+comp_report = {
+    "data_provenance": manifest["data_provenance"],
+    "is_synthetic_only_training": manifest["is_synthetic_only_training"],
+    "provenance_disclosure": manifest["provenance_disclosure"],
+    "test_scenes": test_scenes,
+    "test_rows": int(len(te)),
+    "models": {},
+}
+for name in score_cols:
+    thr_ttc = best_threshold(va["label"], va[name])
+    thr_ssm = best_threshold(va["label_ssm"], va[name])
+    comp_report["models"][name] = {
+        "ttc_label_eval": compute_comprehensive_metrics(
+            te["label"].to_numpy(), te[name].to_numpy(), threshold=thr_ttc, scenes=te["scene_id"]
+        ),
+        "sumo_ssm_label_eval": compute_comprehensive_metrics(
+            te["label_ssm"].to_numpy(), te[name].to_numpy(), threshold=thr_ssm, scenes=te["scene_id"]
+        ),
+    }
+(OUT / "comprehensive_metrics.json").write_text(json.dumps(comp_report, indent=2), encoding="utf-8")
+print(f"\nSaved comprehensive evaluation report & provenance summary to {(OUT / 'comprehensive_metrics.json').relative_to(ROOT)}")

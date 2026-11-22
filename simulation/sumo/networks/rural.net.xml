@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<!-- generated on 2026-11-21T19:41:57.179431+05:00 by Eclipse SUMO netconvert 1.28.0
+<netconvertConfiguration xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/netconvertConfiguration.xsd">
+
+    <input>
+        <node-files value="D:\NUST\Third Semester\AI\Project\Traffic-Conflict-Analysis\simulation\sumo\networks\_tmp_rural\n.nod.xml"/>
+        <edge-files value="D:\NUST\Third Semester\AI\Project\Traffic-Conflict-Analysis\simulation\sumo\networks\_tmp_rural\e.edg.xml"/>
+    </input>
+
+    <output>
+        <output-file value="D:\NUST\Third Semester\AI\Project\Traffic-Conflict-Analysis\simulation\sumo\networks\rural.net.xml"/>
+    </output>
+
+    <processing>
+        <opposites.guess value="true"/>
+        <opposites.guess.fix-lengths value="true"/>
+    </processing>
+
+    <junctions>
+        <no-turnarounds value="true"/>
+    </junctions>
+
+</netconvertConfiguration>
+-->
+
+<net version="1.20" junctionCornerDetail="5" limitTurnSpeed="5.50" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/net_file.xsd">
+
+    <location netOffset="600.00,0.00" convBoundary="0.00,0.00,1200.00,0.00" origBoundary="-600.00,0.00,600.00,0.00" projParameter="!"/>
+
+    <edge id=":M_0" function="internal">
+        <lane id=":M_0_0" index="0" speed="25.00" length="0.10" shape="600.00,1.60 600.00,1.60">
+            <neigh lane=":M_1_0"/>
+        </lane>
+    </edge>
+    <edge id=":M_1" function="internal">
+        <lane id=":M_1_0" index="0" speed="25.00" length="0.10" shape="600.00,-1.60 600.00,-1.60">
+            <neigh lane=":M_0_0"/>
+        </lane>
+    </edge>
+
+    <edge id="E_M" from="E" to="M" priority="8">
+        <lane id="E_M_0" index="0" speed="25.00" length="600.00" shape="1200.00,1.60 600.00,1.60">
+            <neigh lane="M_E_0"/>
+        </lane>
+    </edge>
+    <edge id="M_E" from="M" to="E" priority="8">
+        <lane id="M_E_0" index="0" speed="25.00" length="600.00" shape="600.00,-1.60 1200.00,-1.60">
+            <neigh lane="E_M_0"/>
+        </lane>
+    </edge>
+    <edge id="M_W" from="M" to="W" priority="8">
+        <lane id="M_W_0" index="0" speed="25.00" length="600.00" shape="600.00,1.60 0.00,1.60">
+            <neigh lane="W_M_0"/>
+        </lane>
+    </edge>
+    <edge id="W_M" from="W" to="M" priority="8">
+        <lane id="W_M_0" index="0" speed="25.00" length="600.00" shape="0.00,-1.60 600.00,-1.60">
+            <neigh lane="M_W_0"/>
+        </lane>
+    </edge>
+
+    <junction id="E" type="dead_end" x="1200.00" y="0.00" incLanes="M_E_0" intLanes="" shape="1200.00,0.00 1200.00,-3.20 1200.00,0.00"/>
+    <junction id="M" type="priority" x="600.00" y="0.00" incLanes="E_M_0 W_M_0" intLanes=":M_0_0 :M_1_0" shape="600.00,3.20 600.00,-3.20 600.00,3.20">
+        <request index="0" response="00" foes="00" cont="0"/>
+        <request index="1" response="00" foes="00" cont="0"/>
+    </junction>
+    <junction id="W" type="dead_end" x="0.00" y="0.00" incLanes="M_W_0" intLanes="" shape="0.00,0.00 0.00,3.20 0.00,0.00"/>
+
+    <connection from="E_M" to="M_W" fromLane="0" toLane="0" via=":M_0_0" dir="s" state="M"/>
+    <connection from="W_M" to="M_E" fromLane="0" toLane="0" via=":M_1_0" dir="s" state="M"/>
+
+    <connection from=":M_0" to="M_W" fromLane="0" toLane="0" dir="s" state="M"/>
+    <connection from=":M_1" to="M_E" fromLane="0" toLane="0" dir="s" state="M"/>
+
+</net>

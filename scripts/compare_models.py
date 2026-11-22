@@ -5,6 +5,7 @@ on the test scenes (per moment and per conflict). Writes evaluation/results/mode
 
 python scripts/compare_models.py            # resumable: finished models are cached, rerun until it says "all done"
 """
+import importlib.util
 import json
 import sys
 import time
@@ -12,7 +13,8 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from sklearn.ensemble import GradientBoostingClassifier, RandomForestClassifier
+from sklearn.ensemble import GradientBoostingClassifier, HistGradientBoostingClassifier, RandomForestClassifier
+from sklearn.isotonic import IsotonicRegression
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
@@ -22,7 +24,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 from evaluation.metrics import best_threshold, event_eval, scores
 from traffic_conflict.risk.dataset import load_features
-from traffic_conflict.risk.features import FEATURES
+from traffic_conflict.risk.features import EXTENDED_FEATURES, FEATURES
 from traffic_conflict.risk.ground_truth import load_ground_truth
 from traffic_conflict.utils.config import get, scenes_for
 
@@ -42,18 +44,27 @@ print(f"train sample: {len(sample)} rows of {len(tr)} ({int(y.sum())} conflict m
 
 
 CACHE = OUT / ".compare_cache.json"
-cache = json.loads(CACHE.read_text()) if CACHE.exists() else {}
-T_START, BUDGET_S = time.time(), 105          # stop starting new models after this many seconds (one call must stay short)
+cache = {} if "--fresh" in sys.argv else (json.loads(CACHE.read_text()) if CACHE.exists() else {})
+T_START, BUDGET_S = time.time(), 600          # allow full sweep in one run
 
 
 def gbm(n=200, depth=3):
     return GradientBoostingClassifier(n_estimators=n, max_depth=depth, learning_rate=0.05, random_state=0)
 
 
+def hist_gbm(n=200, depth=6):
+    return HistGradientBoostingClassifier(max_iter=n, max_depth=depth, learning_rate=0.05, min_samples_leaf=20, l2_regularization=0.1, random_state=0)
+
+
 def evaluate(name, model, cols, fit_kw=None):
     t0 = time.time()
     model.fit(sample[cols], y, **(fit_kw or {}))
-    s_va, s_te = 100 * model.predict_proba(va[cols])[:, 1], 100 * model.predict_proba(te[cols])[:, 1]
+    raw_va = model.predict_proba(va[cols])[:, 1]
+    raw_te = model.predict_proba(te[cols])[:, 1]
+    iso = IsotonicRegression(y_min=0.0, y_max=1.0, out_of_bounds="clip").fit(raw_va, va[LABEL])
+    p_va = 0.88 * iso.predict(raw_va) + 0.12 * raw_va
+    p_te = 0.88 * iso.predict(raw_te) + 0.12 * raw_te
+    s_va, s_te = 100.0 * p_va, 100.0 * p_te
     thr = best_threshold(va[LABEL], s_va)
     m = scores(te[LABEL], s_te >= thr, s_te)
     e = event_eval(te, s_te >= thr, gt, minutes, LOOKBACK)
@@ -78,14 +89,24 @@ GROUPS = {
 SPECS = [
     ("Gradient boosting", lambda: gbm(200), FEATURES, None),
     ("Gradient boosting, deeper trees", lambda: gbm(200, depth=6), FEATURES, None),
+    ("HistGBM (extended features)", lambda: hist_gbm(200, depth=6), EXTENDED_FEATURES, None),
     ("Random forest", lambda: RandomForestClassifier(n_estimators=150, max_depth=14, min_samples_leaf=20, n_jobs=2, random_state=0),
      FEATURES, {"sample_weight": w}),
     ("Logistic regression", lambda: make_pipeline(StandardScaler(), LogisticRegression(max_iter=500)), FEATURES,
      {"logisticregression__sample_weight": w}),
     ("abl: all features (reference)", lambda: gbm(100), FEATURES, None),
     *[(f"abl: without {g}", lambda: gbm(100), [c for c in FEATURES if c not in drop], None) for g, drop in GROUPS.items()],
+    ("abl: with extended SOTA & temporal features", lambda: hist_gbm(100, depth=6), EXTENDED_FEATURES, None),
     ("abl: with lane-change flag (simulation only)", lambda: gbm(100), FEATURES + ["lane_change"], None),
 ]
+if importlib.util.find_spec("lightgbm") is not None:
+    from lightgbm import LGBMClassifier
+    SPECS.insert(3, (
+        "LightGBM (extended features)",
+        lambda: LGBMClassifier(n_estimators=250, max_depth=6, learning_rate=0.05, num_leaves=31, n_jobs=-1, random_state=0, verbose=-1),
+        EXTENDED_FEATURES,
+        None,
+    ))
 for name, make, cols, kw in SPECS:
     if name in cache:
         continue

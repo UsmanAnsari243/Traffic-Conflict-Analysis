@@ -1,0 +1,7 @@
+<configuration>
+  <input>
+    <net-file value="../../networks/rural.net.xml"/>
+    <route-files value="../../routes/rural_opposing.rou.xml"/>
+  </input>
+  <time><step-length value="0.1"/></time>
+</configuration>

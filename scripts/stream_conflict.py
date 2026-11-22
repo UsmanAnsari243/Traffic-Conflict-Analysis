@@ -12,6 +12,7 @@ Usage:
 """
 from __future__ import annotations
 
+from fractions import Fraction
 import argparse
 import json
 import sys
@@ -31,9 +32,12 @@ def parse_args():
     ap = argparse.ArgumentParser(description="Live Traffic Conflict Stream Processor")
     ap.add_argument("--source", default="0", help="Video file path, RTSP stream, or camera index (default: 0)")
     ap.add_argument("--calib", default=None, help="Optional camera calibration JSON for perspective transformation")
-    ap.add_argument("--weights", default="models/detector/yolov8n.pt", help="YOLO detection weights")
+    ap.add_argument("--mode", default="balanced", choices=["fast", "balanced", "accurate", "sota"],
+                    help="Detection/tracking speed-accuracy profile (default: balanced)")
+    ap.add_argument("--weights", default=None, help="Optional YOLO26 / YOLO11 / traffic_sota.pt weight override")
     ap.add_argument("--model", default="models/risk/gbm.joblib", help="Path to trained risk model")
-    ap.add_argument("--conf", type=float, default=0.35, help="Detection confidence threshold")
+    ap.add_argument("--conf", type=float, default=None, help="Optional detection confidence threshold override")
+    ap.add_argument("--tracker", default=None, help="Optional Ultralytics tracker config override")
     ap.add_argument("--out", default=None, help="Optional output MP4 file to save annotated stream")
     ap.add_argument("--display", action="store_true", help="Display live OpenCV window (press 'q' to quit)")
     ap.add_argument("--max-frames", type=int, default=None, help="Maximum frames to process before stopping")
@@ -68,14 +72,27 @@ def main():
         model_path=args.model,
         conf=args.conf,
         fps_default=fps,
+        tracker=args.tracker,
+        mode=args.mode,
     )
 
     writer = None
+    av_container = None
+    av_stream = None
     if args.out:
         out_p = Path(args.out)
         out_p.parent.mkdir(parents=True, exist_ok=True)
-        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-        writer = cv2.VideoWriter(str(out_p), fourcc, fps, (w, h))
+        try:
+            import av
+            av_container = av.open(str(out_p), mode="w", options={"movflags": "+faststart"})
+            av_stream = av_container.add_stream("h264", rate=Fraction(float(fps)).limit_denominator(1000))
+            av_stream.width = w
+            av_stream.height = h
+            av_stream.pix_fmt = "yuv420p"
+            av_stream.options = {"crf": "22", "preset": "fast"}
+        except Exception:
+            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+            writer = cv2.VideoWriter(str(out_p), fourcc, fps, (w, h))
         print(f"Recording output to: {args.out}")
 
     print(f"\n[LiveConflictDetector] Streaming started ({w}x{h} @ {fps:.1f} FPS)...")
@@ -98,7 +115,12 @@ def main():
             annotated, conflicts = detector.process_frame(frame, timestamp=timestamp)
             total_conflicts += len(conflicts)
 
-            if writer:
+            if av_stream is not None and av_container is not None:
+                import av
+                av_frame = av.VideoFrame.from_ndarray(annotated, format="bgr24")
+                for pkt in av_stream.encode(av_frame):
+                    av_container.mux(pkt)
+            elif writer:
                 writer.write(annotated)
 
             if args.display:
@@ -120,6 +142,10 @@ def main():
         print("\nInterrupted by user.")
     finally:
         cap.release()
+        if av_stream is not None and av_container is not None:
+            for pkt in av_stream.encode():
+                av_container.mux(pkt)
+            av_container.close()
         if writer:
             writer.release()
         if args.display:

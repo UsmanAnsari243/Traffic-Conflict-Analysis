@@ -1,0 +1,6 @@
+<additional>
+  <vType id="fast_safe" accel="2.8" decel="4.5" sigma="0.25" tau="1.2" minGap="2.5" speedFactor="1.0" speedDev="0.08"/>
+  <vType id="cutin_agg" accel="3.8" decel="6.5" sigma="0.65" tau="0.30" minGap="0.4" speedFactor="1.28" speedDev="0.12" lcAssertive="8.0" lcCooperative="0.05" lcSpeedGain="10.0" lcPushy="1.0" lcKeepRight="0.0" lcOvertakeRight="1.0" lcOpposite="1.0" jmIgnoreFoeProb="0.65" jmIgnoreFoeSpeed="32" jmTimegapMinor="0.25"/>
+  <vType id="slow_truck" vClass="truck" length="9.0" accel="1.5" decel="3.5" sigma="0.2" tau="1.4" minGap="3.0" speedFactor="0.45" speedDev="0.05"/>
+  <vTypeDistribution id="mix" vTypes="fast_safe cutin_agg slow_truck" probabilities="0.25 0.65 0.10"/>
+</additional>

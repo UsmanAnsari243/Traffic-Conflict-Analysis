@@ -1,5 +1,5 @@
 <additional>
   <vType id="careful" accel="2.6" decel="4.5" sigma="0.3" tau="1.2" minGap="2.5" speedFactor="1.0"/>
-  <vType id="aggressive" accel="3.5" decel="6.0" sigma="0.8" tau="0.4" minGap="0.8" speedFactor="1.3" lcAssertive="3" lcCooperative="0.2" jmIgnoreFoeProb="0.5" jmIgnoreFoeSpeed="12" jmTimegapMinor="0.5"/>
+  <vType id="aggressive" accel="3.5" decel="6.0" sigma="0.8" tau="0.4" minGap="0.8" speedFactor="1.3" lcAssertive="3" lcCooperative="0.2" lcSpeedGain="5.0" lcPushy="0.8" lcKeepRight="0.0" lcOvertakeRight="1.0" jmIgnoreFoeProb="0.5" jmIgnoreFoeSpeed="12" jmTimegapMinor="0.5"/>
   <vTypeDistribution id="mix" vTypes="careful aggressive" probabilities="1.00 0.00"/>
 </additional>

@@ -29,19 +29,31 @@ sys.path.insert(0, str(ROOT / "src"))
 from traffic_conflict.utils.config import get  # noqa: E402
 
 TTC_DANGER = get("risk", "baseline", "ttc_threshold_s", default=1.5)
-_levels = get("risk", "risk_levels", default={"medium": 0.25, "high": 0.60})
+_levels = get("risk", "risk_levels", default={"low": 0.10, "medium": 0.30, "high": 0.60})
 LEVEL_CUTS = {"medium": round(100 * _levels["medium"]), "high": round(100 * _levels["high"])}
 CELL = 20  # metres per hotspot cell
 SCENARIOS = ["safe_interaction", "potentially_dangerous", "near_miss", "after_intervention"]
 SCENARIO_NAMES = {s: s.replace("_", " ").capitalize() for s in SCENARIOS}
-TYPE_NAMES = {"crossing": "Crossing", "head_on": "Head-on", "rear_end": "Rear-end",
-              "unsafe_lane_merge": "Unsafe lane merge"}
+TYPE_NAMES = {
+    "crossing": "Crossing",
+    "head_on": "Head-on",
+    "rear_end": "Rear-end",
+    "unsafe_lane_merge": "Unsafe lane merge",
+    "vru_crossing": "VRU Crossing",
+    "vru_right_hook": "VRU Right Hook",
+    "vru_merge": "VRU Merge",
+    "vru_rear_end": "VRU Rear-end",
+    "vru_head_on": "VRU Head-on",
+}
 FACTOR_NAMES = {
     "ttc_capped": "Short time to collision", "closing_speed": "High closing speed",
     "distance": "Small gap", "max_decel": "Hard braking", "lateral_closing": "Sideways cut-in",
     "rel_speed": "Large speed difference", "heading_diff": "Conflicting directions",
     "speed_max": "High speed", "abs_lat": "Lateral offset", "density": "Dense traffic",
     "in_zone": "Inside the junction",
+    "ttc_obb_capped": "Oriented bounding-box TTC", "drac": "Required deceleration (DRAC)",
+    "psd": "Stopping distance margin (PSD)", "vru_involved": "VRU involvement",
+    "dttc_dt": "TTC closure rate", "accel_min": "Peak braking", "closing_trend": "Closure acceleration",
 }
 INTERVENTION_NAMES = {"slow_down": "Slow down 20%", "delay": "Delay 1 s"}
 
@@ -65,7 +77,7 @@ def rnd(x, n=2):
 def scene_label(name: str) -> str:
     base, _, seed = name.rpartition("_s")
     if base and seed.isdigit():
-        return f"{base.replace('_', ' ').capitalize()} · seed {seed}"
+        return f"{base.replace('_', ' ').capitalize()} — seed {seed}"
     return name.replace("_", " ")
 
 
@@ -122,10 +134,19 @@ def build_overview(scene: str, ev: pd.DataFrame, traj: pd.DataFrame) -> dict:
     busiest = int(per_min.sum(axis=1).idxmax()) if len(per_min) else 0
 
     top = ev.sort_values("risk_peak", ascending=False).head(10)
-    top_events = [{
-        "risk": rnd(r.risk_peak, 0), "level": str(r.risk_level), "type": str(r.type_name),
-        "when": fmt_time(r.t_peak), "ttc": rnd(r.min_ttc, 1), "reason": str(r.reason),
-    } for r in top.itertuples()]
+    top_events = []
+    for r in top.itertuples():
+        item = {
+            "risk": rnd(r.risk_peak, 0), "level": str(r.risk_level), "type": str(r.type_name),
+            "when": fmt_time(r.t_peak), "ttc": rnd(r.min_ttc, 1), "reason": str(r.reason),
+        }
+        if hasattr(r, "vru_involved") and pd.notna(r.vru_involved):
+            item["vru_involved"] = bool(r.vru_involved)
+        if hasattr(r, "drac"):
+            item["drac"] = rnd(r.drac, 2)
+        if hasattr(r, "delta_v_kmh"):
+            item["delta_v_kmh"] = rnd(r.delta_v_kmh, 1)
+        top_events.append(item)
 
     return {
         "n": n, "minutes": rnd(minutes, 0), "vehicles": vehicles,
@@ -206,6 +227,8 @@ def build_whatif(scene: str, ev: pd.DataFrame) -> dict | None:
         "vehicle": f"#{int(r.vehicle)}", "change": str(r.name),
         "before": rnd(r.risk_before, 0), "after": rnd(r.risk_after, 0),
         "reduction": rnd(r.reduction_pct, 0),
+        **({"secondary_risk_created": bool(r.secondary_risk_created)} if hasattr(r, "secondary_risk_created") and pd.notna(r.secondary_risk_created) else {}),
+        **({"max_secondary_risk": rnd(r.max_secondary_risk, 1)} if hasattr(r, "max_secondary_risk") else {}),
     } for r in best.itertuples()]
 
     dumbbell = [{
@@ -302,7 +325,7 @@ def build_events(scene_name: str, ev: pd.DataFrame, traj: pd.DataFrame) -> dict:
     event_list = []
     for r in ev.sort_values("risk_peak", ascending=False).itertuples():
         factors = parse_factors(r.factors) if hasattr(r, "factors") else {}
-        event_list.append({
+        item = {
             "event_id": str(r.event_id), "track_id_a": to_id(r.track_id_a), "track_id_b": to_id(r.track_id_b),
             "t_start": rnd(r.t_start, 2), "t_end": rnd(r.t_end, 2), "t_peak": rnd(r.t_peak, 2),
             "risk_peak": rnd(r.risk_peak, 1), "risk_level": str(r.risk_level),
@@ -315,7 +338,17 @@ def build_events(scene_name: str, ev: pd.DataFrame, traj: pd.DataFrame) -> dict:
             "y_b": rnd(r.y_b, 2) if hasattr(r, "y_b") else None,
             "primary_factor": str(r.primary_factor) if hasattr(r, "primary_factor") else "",
             "factors": {k: rnd(v, 4) for k, v in factors.items()} if factors else {},
-        })
+        }
+        if hasattr(r, "vru_involved") and pd.notna(r.vru_involved):
+            item["vru_involved"] = bool(r.vru_involved)
+        if hasattr(r, "kinematic_override") and pd.notna(r.kinematic_override):
+            item["kinematic_override"] = bool(r.kinematic_override)
+        if hasattr(r, "subtype") and pd.notna(r.subtype):
+            item["subtype"] = str(r.subtype)
+        for ssm_col, dp in (("ttc_obb", 2), ("mttc", 2), ("drac", 2), ("psd", 2), ("delta_v_kmh", 1), ("pet", 2)):
+            if hasattr(r, ssm_col):
+                item[ssm_col] = rnd(getattr(r, ssm_col), dp)
+        event_list.append(item)
 
     return {"events": event_list, "traj": traj_list}
 

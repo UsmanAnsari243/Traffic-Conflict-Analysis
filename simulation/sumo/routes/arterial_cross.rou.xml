@@ -1,0 +1,741 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<!-- generated on 2026-11-21 19:42:02.028345 by Eclipse SUMO randomTrips.py v1.28.0
+<configuration>
+    <net-file value="D:\NUST\Third Semester\AI\Project\Traffic-Conflict-Analysis\simulation\sumo\networks\arterial.net.xml"/>
+    <additional-files value="D:\NUST\Third Semester\AI\Project\Traffic-Conflict-Analysis\simulation\sumo\routes\arterial_cross.vtypes.xml"/>
+    <output-trip-file value="D:\NUST\Third Semester\AI\Project\Traffic-Conflict-Analysis\simulation\sumo\routes\arterial_cross.trips.xml"/>
+    <route-file value="D:\NUST\Third Semester\AI\Project\Traffic-Conflict-Analysis\simulation\sumo\routes\arterial_cross.rou.xml"/>
+    <trip-attributes value="type=&quot;mix&quot; departSpeed=&quot;max&quot; departLane=&quot;best&quot; departPos=&quot;free&quot;"/>
+    <fringe-factor value="25.0"/>
+    <allow-fringe value="True"/>
+    <end value="600.0"/>
+    <period value="2.6"/>
+</configuration>
+-->
+
+<!-- generated on 2026-11-21T19:42:01.937409+05:00 by Eclipse SUMO duarouter 1.28.0
+<duarouterConfiguration xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/duarouterConfiguration.xsd">
+
+    <input>
+        <net-file value="D:\NUST\Third Semester\AI\Project\Traffic-Conflict-Analysis\simulation\sumo\networks\arterial.net.xml"/>
+        <additional-files value="D:\NUST\Third Semester\AI\Project\Traffic-Conflict-Analysis\simulation\sumo\routes\arterial_cross.vtypes.xml"/>
+        <route-files value="D:\NUST\Third Semester\AI\Project\Traffic-Conflict-Analysis\simulation\sumo\routes\arterial_cross.trips.xml"/>
+    </input>
+
+    <output>
+        <output-file value="D:\NUST\Third Semester\AI\Project\Traffic-Conflict-Analysis\simulation\sumo\routes\arterial_cross.rou.xml"/>
+        <alternatives-output value="NUL"/>
+    </output>
+
+    <processing>
+        <routing-threads value="6"/>
+    </processing>
+
+    <report>
+        <no-warnings value="true"/>
+        <ignore-errors value="true"/>
+        <no-step-log value="true"/>
+    </report>
+
+</duarouterConfiguration>
+-->
+
+<routes xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/routes_file.xsd">
+    <vType id="cutin_agg" minGap="0.40" speedFactor="normc(1.28,0.12,0.20,2.00)" lcCooperative="0.05" lcSpeedGain="10.0" lcKeepRight="0.0" lcOpposite="1.0" lcPushy="1.0" lcAssertive="8.0" lcOvertakeRight="1.0" jmIgnoreFoeSpeed="32" jmIgnoreFoeProb="0.65" jmTimegapMinor="0.25" accel="3.8" decel="6.5" sigma="0.65" tau="0.30"/>
+    <vehicle id="0" type="cutin_agg" depart="0.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_E"/>
+    </vehicle>
+    <vehicle id="1" type="cutin_agg" depart="2.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_E"/>
+    </vehicle>
+    <vType id="fast_safe" minGap="2.50" speedFactor="normc(1.00,0.08,0.20,2.00)" accel="2.8" decel="4.5" sigma="0.25" tau="1.2"/>
+    <vehicle id="2" type="fast_safe" depart="5.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_E"/>
+    </vehicle>
+    <vehicle id="3" type="cutin_agg" depart="7.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_S"/>
+    </vehicle>
+    <vehicle id="4" type="cutin_agg" depart="10.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_S"/>
+    </vehicle>
+    <vehicle id="5" type="fast_safe" depart="13.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_E"/>
+    </vehicle>
+    <vehicle id="6" type="cutin_agg" depart="15.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_S"/>
+    </vehicle>
+    <vehicle id="7" type="fast_safe" depart="18.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_E"/>
+    </vehicle>
+    <vehicle id="8" type="cutin_agg" depart="20.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_N"/>
+    </vehicle>
+    <vehicle id="9" type="cutin_agg" depart="23.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_S"/>
+    </vehicle>
+    <vehicle id="10" type="fast_safe" depart="26.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_S"/>
+    </vehicle>
+    <vehicle id="11" type="cutin_agg" depart="28.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_S"/>
+    </vehicle>
+    <vehicle id="12" type="cutin_agg" depart="31.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_S"/>
+    </vehicle>
+    <vehicle id="13" type="cutin_agg" depart="33.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_E"/>
+    </vehicle>
+    <vehicle id="14" type="cutin_agg" depart="36.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_N"/>
+    </vehicle>
+    <vehicle id="15" type="cutin_agg" depart="39.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_N"/>
+    </vehicle>
+    <vehicle id="16" type="fast_safe" depart="41.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_N"/>
+    </vehicle>
+    <vehicle id="17" type="cutin_agg" depart="44.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_E"/>
+    </vehicle>
+    <vehicle id="18" type="cutin_agg" depart="46.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_W"/>
+    </vehicle>
+    <vehicle id="19" type="cutin_agg" depart="49.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_W"/>
+    </vehicle>
+    <vehicle id="20" type="fast_safe" depart="52.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_N"/>
+    </vehicle>
+    <vehicle id="21" type="cutin_agg" depart="54.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_S"/>
+    </vehicle>
+    <vehicle id="22" type="cutin_agg" depart="57.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_W"/>
+    </vehicle>
+    <vehicle id="23" type="cutin_agg" depart="59.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_N"/>
+    </vehicle>
+    <vType id="slow_truck" length="9.00" minGap="3.00" speedFactor="normc(0.45,0.05,0.20,2.00)" vClass="truck" accel="1.5" decel="3.5" sigma="0.2" tau="1.4"/>
+    <vehicle id="24" type="slow_truck" depart="62.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_N"/>
+    </vehicle>
+    <vehicle id="25" type="cutin_agg" depart="65.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_N"/>
+    </vehicle>
+    <vehicle id="26" type="cutin_agg" depart="67.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_N"/>
+    </vehicle>
+    <vehicle id="27" type="cutin_agg" depart="70.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_N"/>
+    </vehicle>
+    <vehicle id="28" type="cutin_agg" depart="72.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_W"/>
+    </vehicle>
+    <vehicle id="29" type="fast_safe" depart="75.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_E"/>
+    </vehicle>
+    <vehicle id="30" type="fast_safe" depart="78.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_S"/>
+    </vehicle>
+    <vehicle id="31" type="cutin_agg" depart="80.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_S"/>
+    </vehicle>
+    <vehicle id="32" type="cutin_agg" depart="83.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_N"/>
+    </vehicle>
+    <vehicle id="33" type="fast_safe" depart="85.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_N"/>
+    </vehicle>
+    <vehicle id="34" type="slow_truck" depart="88.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_S"/>
+    </vehicle>
+    <vehicle id="35" type="fast_safe" depart="91.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_S"/>
+    </vehicle>
+    <vehicle id="36" type="cutin_agg" depart="93.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_N"/>
+    </vehicle>
+    <vehicle id="37" type="cutin_agg" depart="96.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_W"/>
+    </vehicle>
+    <vehicle id="38" type="fast_safe" depart="98.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_N"/>
+    </vehicle>
+    <vehicle id="39" type="fast_safe" depart="101.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_E"/>
+    </vehicle>
+    <vehicle id="40" type="cutin_agg" depart="104.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_S"/>
+    </vehicle>
+    <vehicle id="41" type="slow_truck" depart="106.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_E"/>
+    </vehicle>
+    <vehicle id="42" type="cutin_agg" depart="109.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_S"/>
+    </vehicle>
+    <vehicle id="43" type="fast_safe" depart="111.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_S"/>
+    </vehicle>
+    <vehicle id="44" type="fast_safe" depart="114.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_E"/>
+    </vehicle>
+    <vehicle id="45" type="cutin_agg" depart="117.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_S"/>
+    </vehicle>
+    <vehicle id="46" type="fast_safe" depart="119.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_W"/>
+    </vehicle>
+    <vehicle id="47" type="cutin_agg" depart="122.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_E"/>
+    </vehicle>
+    <vehicle id="48" type="fast_safe" depart="124.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_S"/>
+    </vehicle>
+    <vehicle id="49" type="cutin_agg" depart="127.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_W"/>
+    </vehicle>
+    <vehicle id="50" type="cutin_agg" depart="130.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_E"/>
+    </vehicle>
+    <vehicle id="51" type="cutin_agg" depart="132.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_W"/>
+    </vehicle>
+    <vehicle id="52" type="cutin_agg" depart="135.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_N"/>
+    </vehicle>
+    <vehicle id="53" type="slow_truck" depart="137.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_S"/>
+    </vehicle>
+    <vehicle id="54" type="slow_truck" depart="140.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_S"/>
+    </vehicle>
+    <vehicle id="55" type="cutin_agg" depart="143.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_S"/>
+    </vehicle>
+    <vehicle id="56" type="cutin_agg" depart="145.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_S"/>
+    </vehicle>
+    <vehicle id="57" type="cutin_agg" depart="148.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_W"/>
+    </vehicle>
+    <vehicle id="58" type="fast_safe" depart="150.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_E"/>
+    </vehicle>
+    <vehicle id="59" type="slow_truck" depart="153.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_S"/>
+    </vehicle>
+    <vehicle id="60" type="fast_safe" depart="156.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_S"/>
+    </vehicle>
+    <vehicle id="61" type="cutin_agg" depart="158.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_W"/>
+    </vehicle>
+    <vehicle id="62" type="fast_safe" depart="161.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_E"/>
+    </vehicle>
+    <vehicle id="63" type="fast_safe" depart="163.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_N"/>
+    </vehicle>
+    <vehicle id="64" type="cutin_agg" depart="166.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_E"/>
+    </vehicle>
+    <vehicle id="65" type="cutin_agg" depart="169.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_N"/>
+    </vehicle>
+    <vehicle id="66" type="slow_truck" depart="171.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_N"/>
+    </vehicle>
+    <vehicle id="67" type="fast_safe" depart="174.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_W"/>
+    </vehicle>
+    <vehicle id="68" type="fast_safe" depart="176.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_W"/>
+    </vehicle>
+    <vehicle id="69" type="slow_truck" depart="179.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_E"/>
+    </vehicle>
+    <vehicle id="70" type="cutin_agg" depart="182.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_E"/>
+    </vehicle>
+    <vehicle id="71" type="cutin_agg" depart="184.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_E"/>
+    </vehicle>
+    <vehicle id="72" type="fast_safe" depart="187.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_E"/>
+    </vehicle>
+    <vehicle id="73" type="cutin_agg" depart="189.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_W"/>
+    </vehicle>
+    <vehicle id="74" type="fast_safe" depart="192.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C"/>
+    </vehicle>
+    <vehicle id="75" type="fast_safe" depart="195.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_N"/>
+    </vehicle>
+    <vehicle id="76" type="fast_safe" depart="197.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_S"/>
+    </vehicle>
+    <vehicle id="77" type="fast_safe" depart="200.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_W"/>
+    </vehicle>
+    <vehicle id="78" type="cutin_agg" depart="202.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_S"/>
+    </vehicle>
+    <vehicle id="79" type="cutin_agg" depart="205.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_W"/>
+    </vehicle>
+    <vehicle id="80" type="cutin_agg" depart="208.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_W"/>
+    </vehicle>
+    <vehicle id="81" type="fast_safe" depart="210.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_N"/>
+    </vehicle>
+    <vehicle id="82" type="cutin_agg" depart="213.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_S"/>
+    </vehicle>
+    <vehicle id="83" type="cutin_agg" depart="215.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_W"/>
+    </vehicle>
+    <vehicle id="84" type="cutin_agg" depart="218.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_S"/>
+    </vehicle>
+    <vehicle id="85" type="cutin_agg" depart="221.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_N"/>
+    </vehicle>
+    <vehicle id="86" type="cutin_agg" depart="223.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_N"/>
+    </vehicle>
+    <vehicle id="87" type="cutin_agg" depart="226.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_W"/>
+    </vehicle>
+    <vehicle id="88" type="cutin_agg" depart="228.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_N"/>
+    </vehicle>
+    <vehicle id="89" type="cutin_agg" depart="231.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C"/>
+    </vehicle>
+    <vehicle id="90" type="cutin_agg" depart="234.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_W"/>
+    </vehicle>
+    <vehicle id="91" type="slow_truck" depart="236.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_E"/>
+    </vehicle>
+    <vehicle id="92" type="fast_safe" depart="239.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_S"/>
+    </vehicle>
+    <vehicle id="93" type="cutin_agg" depart="241.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C"/>
+    </vehicle>
+    <vehicle id="94" type="fast_safe" depart="244.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_E"/>
+    </vehicle>
+    <vehicle id="95" type="cutin_agg" depart="247.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_N"/>
+    </vehicle>
+    <vehicle id="96" type="cutin_agg" depart="249.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_W"/>
+    </vehicle>
+    <vehicle id="97" type="slow_truck" depart="252.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_S"/>
+    </vehicle>
+    <vehicle id="98" type="cutin_agg" depart="254.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_S"/>
+    </vehicle>
+    <vehicle id="99" type="cutin_agg" depart="257.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_E"/>
+    </vehicle>
+    <vehicle id="100" type="cutin_agg" depart="260.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_N"/>
+    </vehicle>
+    <vehicle id="101" type="cutin_agg" depart="262.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_W"/>
+    </vehicle>
+    <vehicle id="102" type="cutin_agg" depart="265.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_E"/>
+    </vehicle>
+    <vehicle id="103" type="cutin_agg" depart="267.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_N"/>
+    </vehicle>
+    <vehicle id="104" type="slow_truck" depart="270.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_E"/>
+    </vehicle>
+    <vehicle id="105" type="cutin_agg" depart="273.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_W"/>
+    </vehicle>
+    <vehicle id="106" type="cutin_agg" depart="275.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_S"/>
+    </vehicle>
+    <vehicle id="107" type="cutin_agg" depart="278.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_S"/>
+    </vehicle>
+    <vehicle id="108" type="cutin_agg" depart="280.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_W"/>
+    </vehicle>
+    <vehicle id="109" type="fast_safe" depart="283.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_E"/>
+    </vehicle>
+    <vehicle id="110" type="cutin_agg" depart="286.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_S"/>
+    </vehicle>
+    <vehicle id="111" type="cutin_agg" depart="288.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_W"/>
+    </vehicle>
+    <vehicle id="112" type="cutin_agg" depart="291.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_W"/>
+    </vehicle>
+    <vehicle id="113" type="cutin_agg" depart="293.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_N"/>
+    </vehicle>
+    <vehicle id="114" type="cutin_agg" depart="296.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_E"/>
+    </vehicle>
+    <vehicle id="115" type="fast_safe" depart="299.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_W"/>
+    </vehicle>
+    <vehicle id="116" type="cutin_agg" depart="301.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_E"/>
+    </vehicle>
+    <vehicle id="117" type="fast_safe" depart="304.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_W"/>
+    </vehicle>
+    <vehicle id="118" type="cutin_agg" depart="306.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_N"/>
+    </vehicle>
+    <vehicle id="119" type="cutin_agg" depart="309.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_N"/>
+    </vehicle>
+    <vehicle id="120" type="cutin_agg" depart="312.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_S"/>
+    </vehicle>
+    <vehicle id="121" type="fast_safe" depart="314.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_E"/>
+    </vehicle>
+    <vehicle id="122" type="cutin_agg" depart="317.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_E"/>
+    </vehicle>
+    <vehicle id="123" type="cutin_agg" depart="319.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_N"/>
+    </vehicle>
+    <vehicle id="124" type="slow_truck" depart="322.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_N"/>
+    </vehicle>
+    <vehicle id="125" type="cutin_agg" depart="325.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_N"/>
+    </vehicle>
+    <vehicle id="126" type="fast_safe" depart="327.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_S"/>
+    </vehicle>
+    <vehicle id="127" type="slow_truck" depart="330.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_S"/>
+    </vehicle>
+    <vehicle id="128" type="cutin_agg" depart="332.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_E"/>
+    </vehicle>
+    <vehicle id="129" type="cutin_agg" depart="335.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_N"/>
+    </vehicle>
+    <vehicle id="130" type="cutin_agg" depart="338.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_W"/>
+    </vehicle>
+    <vehicle id="131" type="cutin_agg" depart="340.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_N"/>
+    </vehicle>
+    <vehicle id="132" type="cutin_agg" depart="343.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_N"/>
+    </vehicle>
+    <vehicle id="133" type="cutin_agg" depart="345.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_S"/>
+    </vehicle>
+    <vehicle id="134" type="cutin_agg" depart="348.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_S"/>
+    </vehicle>
+    <vehicle id="135" type="cutin_agg" depart="351.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_S"/>
+    </vehicle>
+    <vehicle id="136" type="cutin_agg" depart="353.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_S"/>
+    </vehicle>
+    <vehicle id="137" type="fast_safe" depart="356.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_N"/>
+    </vehicle>
+    <vehicle id="138" type="cutin_agg" depart="358.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_E"/>
+    </vehicle>
+    <vehicle id="139" type="cutin_agg" depart="361.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_W"/>
+    </vehicle>
+    <vehicle id="140" type="cutin_agg" depart="364.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_E"/>
+    </vehicle>
+    <vehicle id="141" type="slow_truck" depart="366.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_S"/>
+    </vehicle>
+    <vehicle id="142" type="cutin_agg" depart="369.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_N"/>
+    </vehicle>
+    <vehicle id="143" type="fast_safe" depart="371.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_E"/>
+    </vehicle>
+    <vehicle id="144" type="slow_truck" depart="374.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_N"/>
+    </vehicle>
+    <vehicle id="145" type="cutin_agg" depart="377.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_E"/>
+    </vehicle>
+    <vehicle id="146" type="cutin_agg" depart="379.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_S"/>
+    </vehicle>
+    <vehicle id="147" type="slow_truck" depart="382.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_S"/>
+    </vehicle>
+    <vehicle id="148" type="fast_safe" depart="384.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_E"/>
+    </vehicle>
+    <vehicle id="149" type="cutin_agg" depart="387.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_W"/>
+    </vehicle>
+    <vehicle id="150" type="cutin_agg" depart="390.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_N"/>
+    </vehicle>
+    <vehicle id="151" type="cutin_agg" depart="392.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_W"/>
+    </vehicle>
+    <vehicle id="152" type="cutin_agg" depart="395.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_E"/>
+    </vehicle>
+    <vehicle id="153" type="fast_safe" depart="397.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_W"/>
+    </vehicle>
+    <vehicle id="154" type="cutin_agg" depart="400.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_W"/>
+    </vehicle>
+    <vehicle id="155" type="slow_truck" depart="403.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C"/>
+    </vehicle>
+    <vehicle id="156" type="fast_safe" depart="405.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_W"/>
+    </vehicle>
+    <vehicle id="157" type="cutin_agg" depart="408.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_S"/>
+    </vehicle>
+    <vehicle id="158" type="slow_truck" depart="410.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_S"/>
+    </vehicle>
+    <vehicle id="159" type="cutin_agg" depart="413.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_S"/>
+    </vehicle>
+    <vehicle id="160" type="fast_safe" depart="416.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_S"/>
+    </vehicle>
+    <vehicle id="161" type="cutin_agg" depart="418.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_N"/>
+    </vehicle>
+    <vehicle id="162" type="cutin_agg" depart="421.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_N"/>
+    </vehicle>
+    <vehicle id="163" type="cutin_agg" depart="423.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_N"/>
+    </vehicle>
+    <vehicle id="164" type="slow_truck" depart="426.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_E"/>
+    </vehicle>
+    <vehicle id="165" type="cutin_agg" depart="429.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_S"/>
+    </vehicle>
+    <vehicle id="166" type="slow_truck" depart="431.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_E"/>
+    </vehicle>
+    <vehicle id="167" type="cutin_agg" depart="434.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_S"/>
+    </vehicle>
+    <vehicle id="168" type="cutin_agg" depart="436.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_E"/>
+    </vehicle>
+    <vehicle id="169" type="cutin_agg" depart="439.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_W"/>
+    </vehicle>
+    <vehicle id="170" type="cutin_agg" depart="442.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_E"/>
+    </vehicle>
+    <vehicle id="171" type="fast_safe" depart="444.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_W"/>
+    </vehicle>
+    <vehicle id="172" type="fast_safe" depart="447.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_W"/>
+    </vehicle>
+    <vehicle id="173" type="cutin_agg" depart="449.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_E"/>
+    </vehicle>
+    <vehicle id="174" type="cutin_agg" depart="452.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_S"/>
+    </vehicle>
+    <vehicle id="175" type="cutin_agg" depart="455.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_E"/>
+    </vehicle>
+    <vehicle id="176" type="cutin_agg" depart="457.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_E"/>
+    </vehicle>
+    <vehicle id="177" type="cutin_agg" depart="460.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_E"/>
+    </vehicle>
+    <vehicle id="178" type="cutin_agg" depart="462.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_S"/>
+    </vehicle>
+    <vehicle id="179" type="fast_safe" depart="465.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="C_S"/>
+    </vehicle>
+    <vehicle id="180" type="cutin_agg" depart="468.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_N"/>
+    </vehicle>
+    <vehicle id="181" type="fast_safe" depart="470.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_N"/>
+    </vehicle>
+    <vehicle id="182" type="cutin_agg" depart="473.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_N"/>
+    </vehicle>
+    <vehicle id="183" type="fast_safe" depart="475.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_N"/>
+    </vehicle>
+    <vehicle id="184" type="fast_safe" depart="478.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_W"/>
+    </vehicle>
+    <vehicle id="185" type="fast_safe" depart="481.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="C_S"/>
+    </vehicle>
+    <vehicle id="186" type="fast_safe" depart="483.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_N"/>
+    </vehicle>
+    <vehicle id="187" type="fast_safe" depart="486.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_W"/>
+    </vehicle>
+    <vehicle id="188" type="slow_truck" depart="488.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_W"/>
+    </vehicle>
+    <vehicle id="189" type="cutin_agg" depart="491.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_E"/>
+    </vehicle>
+    <vehicle id="190" type="cutin_agg" depart="494.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_S"/>
+    </vehicle>
+    <vehicle id="191" type="cutin_agg" depart="496.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_E"/>
+    </vehicle>
+    <vehicle id="192" type="cutin_agg" depart="499.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_W"/>
+    </vehicle>
+    <vehicle id="193" type="fast_safe" depart="501.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_S"/>
+    </vehicle>
+    <vehicle id="194" type="fast_safe" depart="504.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_E"/>
+    </vehicle>
+    <vehicle id="195" type="slow_truck" depart="507.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_S"/>
+    </vehicle>
+    <vehicle id="196" type="fast_safe" depart="509.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_N"/>
+    </vehicle>
+    <vehicle id="197" type="slow_truck" depart="512.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_E"/>
+    </vehicle>
+    <vehicle id="198" type="cutin_agg" depart="514.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_W"/>
+    </vehicle>
+    <vehicle id="199" type="cutin_agg" depart="517.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_S"/>
+    </vehicle>
+    <vehicle id="200" type="cutin_agg" depart="520.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_N"/>
+    </vehicle>
+    <vehicle id="201" type="fast_safe" depart="522.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_W"/>
+    </vehicle>
+    <vehicle id="202" type="cutin_agg" depart="525.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_W"/>
+    </vehicle>
+    <vehicle id="203" type="fast_safe" depart="527.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_N"/>
+    </vehicle>
+    <vehicle id="204" type="cutin_agg" depart="530.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_W"/>
+    </vehicle>
+    <vehicle id="205" type="cutin_agg" depart="533.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_W"/>
+    </vehicle>
+    <vehicle id="206" type="cutin_agg" depart="535.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_W"/>
+    </vehicle>
+    <vehicle id="207" type="fast_safe" depart="538.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_E"/>
+    </vehicle>
+    <vehicle id="208" type="cutin_agg" depart="540.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_N"/>
+    </vehicle>
+    <vehicle id="209" type="fast_safe" depart="543.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_S"/>
+    </vehicle>
+    <vehicle id="210" type="cutin_agg" depart="546.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_E"/>
+    </vehicle>
+    <vehicle id="211" type="fast_safe" depart="548.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_E"/>
+    </vehicle>
+    <vehicle id="212" type="cutin_agg" depart="551.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_W"/>
+    </vehicle>
+    <vehicle id="213" type="cutin_agg" depart="553.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_W"/>
+    </vehicle>
+    <vehicle id="214" type="cutin_agg" depart="556.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_N"/>
+    </vehicle>
+    <vehicle id="215" type="cutin_agg" depart="559.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="E_C C_S"/>
+    </vehicle>
+    <vehicle id="216" type="fast_safe" depart="561.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_W"/>
+    </vehicle>
+    <vehicle id="217" type="slow_truck" depart="564.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_W"/>
+    </vehicle>
+    <vehicle id="218" type="cutin_agg" depart="566.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_N"/>
+    </vehicle>
+    <vehicle id="219" type="fast_safe" depart="569.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_N"/>
+    </vehicle>
+    <vehicle id="220" type="cutin_agg" depart="572.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_N"/>
+    </vehicle>
+    <vehicle id="221" type="fast_safe" depart="574.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_N"/>
+    </vehicle>
+    <vehicle id="222" type="cutin_agg" depart="577.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_N"/>
+    </vehicle>
+    <vehicle id="223" type="fast_safe" depart="579.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_W"/>
+    </vehicle>
+    <vehicle id="224" type="cutin_agg" depart="582.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_W"/>
+    </vehicle>
+    <vehicle id="225" type="slow_truck" depart="585.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_S"/>
+    </vehicle>
+    <vehicle id="226" type="slow_truck" depart="587.60" departLane="best" departPos="free" departSpeed="max">
+        <route edges="N_C C_E"/>
+    </vehicle>
+    <vehicle id="227" type="fast_safe" depart="590.20" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_N"/>
+    </vehicle>
+    <vehicle id="228" type="slow_truck" depart="592.80" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_S"/>
+    </vehicle>
+    <vehicle id="229" type="fast_safe" depart="595.40" departLane="best" departPos="free" departSpeed="max">
+        <route edges="S_C C_E"/>
+    </vehicle>
+    <vehicle id="230" type="fast_safe" depart="598.00" departLane="best" departPos="free" departSpeed="max">
+        <route edges="W_C C_S"/>
+    </vehicle>
+</routes>

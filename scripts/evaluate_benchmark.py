@@ -19,17 +19,21 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from traffic_conflict.metrics.pairs import build_pairs
 from traffic_conflict.risk.features import add_features
-from traffic_conflict.risk.scorer import MLScorer, rule_score
+from traffic_conflict.risk.scorer import MLScorer, kinematic_adjust, rule_score
 from traffic_conflict.trajectory.benchmark_adapter import generate_benchmark_suite
 
 
-def evaluate_benchmark(model_path: str = "models/risk/gbm.joblib"):
+def evaluate_benchmark(
+    model_path: str | Path = "models/risk/gbm.joblib",
+    benchmark_dir: str | Path | None = None,
+    out_csv: str | Path | None = None,
+):
     print("\n" + "=" * 65)
     print("  ACADEMIC TRAJECTORY BENCHMARK EVALUATION (inD / highD Style)  ")
     print("=" * 65 + "\n")
 
     # 1. Generate/Load Benchmark Scenarios
-    suite = generate_benchmark_suite(ROOT / "data/processed/benchmark")
+    suite = generate_benchmark_suite(Path(benchmark_dir) if benchmark_dir is not None else ROOT / "data/processed/benchmark")
     print(f"Loaded {len(suite)} canonical benchmark scenarios.")
 
     # 2. Load ML Scorer
@@ -52,11 +56,13 @@ def evaluate_benchmark(model_path: str = "models/risk/gbm.joblib"):
         # Compute Rule-based Risk Score
         feats["risk_rule"] = rule_score(feats)
 
-        # Compute ML Risk Score
+        # Compute ML Risk Score (with kinematic plausibility gate for real-world/non-SUMO trajectories)
         if ml_scorer is not None:
-            feats["risk_ml"] = ml_scorer.score(feats)
+            feats["risk_ml_raw"] = ml_scorer.score(feats)
+            feats["risk_ml"] = kinematic_adjust(feats, feats["risk_ml_raw"])
         else:
-            feats["risk_ml"] = feats["risk_rule"]
+            feats["risk_ml_raw"] = feats["risk_rule"]
+            feats["risk_ml"] = kinematic_adjust(feats, feats["risk_rule"])
 
         # Baseline: TTC < 1.5s
         feats["baseline_ttc"] = (feats["ttc"] < 1.5) & (feats["closing_speed"] > 0.5)
@@ -94,9 +100,9 @@ def evaluate_benchmark(model_path: str = "models/risk/gbm.joblib"):
             })
 
     res_df = pd.DataFrame(results)
-    out_csv = ROOT / "evaluation/results/benchmark_comparison.csv"
-    out_csv.parent.mkdir(parents=True, exist_ok=True)
-    res_df.to_csv(out_csv, index=False)
+    out_path = Path(out_csv) if out_csv is not None else ROOT / "evaluation/results/benchmark_comparison.csv"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    res_df.to_csv(out_path, index=False)
 
     print("\n" + "-" * 75)
     print("  BENCHMARK EVALUATION SUMMARY TABLE")
@@ -111,7 +117,8 @@ def evaluate_benchmark(model_path: str = "models/risk/gbm.joblib"):
             f"  - Early Warning Advantage  : +{r['early_warning_gain_s']} s earlier warning by ML\n"
         )
 
-    print(f"Results successfully saved to: {out_csv.relative_to(ROOT)}")
+    rel_out = out_path.relative_to(ROOT) if out_path.resolve().is_relative_to(ROOT.resolve()) else out_path
+    print(f"Results successfully saved to: {rel_out}")
     return res_df
 
 

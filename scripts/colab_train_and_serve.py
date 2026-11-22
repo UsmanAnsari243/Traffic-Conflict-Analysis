@@ -1,0 +1,888 @@
+"""Google Colab / Cloud GPU orchestration CLI for Traffic Conflict Analysis.
+
+Supports read-only hardware/path diagnostics (--check), optional GPU/cloud
+dependency installation (--install-extras), Google Drive persistence symlinks
+(--drive-dir), multi-topology + mixed-VRU SUMO simulation and LightGBM
+retraining (--retrain), YOLO11 ONNX/TensorRT FP16 export (--export-detector),
+headless batch video analysis (--batch-dir), and launching the interactive Web
+Studio on Colab GPU (--serve --tunnel {colab,cloudflared,none}).
+
+Examples:
+  python scripts/colab_train_and_serve.py --check
+  python scripts/colab_train_and_serve.py --install-extras --drive-dir /content/drive/MyDrive/traffic_conflict_ai
+  python scripts/colab_train_and_serve.py --retrain --backend auto --export-detector
+  python scripts/colab_train_and_serve.py --serve --port 8000 --tunnel cloudflared
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import platform
+import queue
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+import zipfile
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC_DIR = ROOT / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+PERSISTENT_SUBDIRS = (
+    "models/risk",
+    "models/detector",
+    "outputs",
+    "evaluation/results",
+)
+
+EXTRA_PACKAGES_COMMON = [
+    "lightgbm>=4.3",
+    "transformers>=4.44",
+    "timm>=1.0",
+    "onnx>=1.16",
+    "onnxslim>=0.1.34",
+    "eclipse-sumo>=1.20",
+]
+
+VIDEO_EXTENSIONS = {".mp4", ".avi", ".mov", ".mkv", ".m4v"}
+
+
+def is_colab() -> bool:
+    """Return True when executing inside a Google Colab runtime."""
+    if importlib.util.find_spec("google.colab") is not None:
+        return True
+    return any(k in os.environ for k in ("COLAB_RELEASE_TAG", "COLAB_GPU", "COLAB_BACKEND_VERSION"))
+
+
+def _nvidia_smi_summary() -> list[dict[str, str]]:
+    """Query nvidia-smi without failing on CPU-only machines."""
+    exe = shutil.which("nvidia-smi")
+    if not exe:
+        return []
+    try:
+        res = subprocess.run(
+            [
+                exe,
+                "--query-gpu=name,memory.total,driver_version",
+                "--format=csv,noheader",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if res.returncode != 0:
+            return []
+        gpus: list[dict[str, str]] = []
+        for line in res.stdout.strip().splitlines():
+            parts = [p.strip() for p in line.split(",")]
+            if parts and parts[0]:
+                gpus.append({
+                    "name": parts[0],
+                    "memory_total": parts[1] if len(parts) > 1 else "unknown",
+                    "driver_version": parts[2] if len(parts) > 2 else "unknown",
+                })
+        return gpus
+    except (OSError, subprocess.SubprocessError):
+        return []
+
+
+def gpu_info() -> dict[str, Any]:
+    """Inspect PyTorch CUDA availability and nvidia-smi device details."""
+    info: dict[str, Any] = {
+        "torch_installed": importlib.util.find_spec("torch") is not None,
+        "torch_version": None,
+        "cuda_available": False,
+        "cuda_version": None,
+        "device_count": 0,
+        "devices": [],
+        "nvidia_smi": _nvidia_smi_summary(),
+    }
+    if info["torch_installed"]:
+        import torch
+
+        info["torch_version"] = str(torch.__version__)
+        info["cuda_version"] = getattr(torch.version, "cuda", None)
+        info["cuda_available"] = bool(torch.cuda.is_available())
+        if info["cuda_available"]:
+            cnt = int(torch.cuda.device_count())
+            info["device_count"] = cnt
+            for idx in range(cnt):
+                props = torch.cuda.get_device_properties(idx)
+                info["devices"].append({
+                    "index": idx,
+                    "name": str(torch.cuda.get_device_name(idx)),
+                    "vram_gb": round(props.total_memory / 1e9, 2),
+                    "compute_capability": f"{props.major}.{props.minor}",
+                })
+    return info
+
+
+def package_status() -> dict[str, Any]:
+    """Check core and optional GPU/cloud acceleration modules (read-only)."""
+    modules = (
+        "numpy",
+        "pandas",
+        "ultralytics",
+        "lap",
+        "av",
+        "shap",
+        "sklearn",
+        "sumo",
+        "lightgbm",
+        "onnxruntime",
+        "onnx",
+        "onnxslim",
+        "tensorrt",
+        "transformers",
+        "timm",
+    )
+    found = {m: importlib.util.find_spec(m) is not None for m in modules}
+    ort_providers: list[str] = []
+    if found["onnxruntime"]:
+        try:
+            import onnxruntime as ort
+
+            ort_providers = list(ort.get_available_providers())
+        except Exception:
+            ort_providers = []
+    depth_ready = False
+    if found["transformers"]:
+        try:
+            from traffic_conflict.trajectory.calibration import monocular_depth_available
+
+            depth_ready = bool(monocular_depth_available())
+        except Exception:
+            depth_ready = False
+
+    sumo_home = None
+    if found["sumo"]:
+        try:
+            import sumo
+
+            sumo_home = str(getattr(sumo, "SUMO_HOME", ""))
+        except Exception:
+            sumo_home = None
+
+    return {
+        "modules": found,
+        "onnxruntime_providers": ort_providers,
+        "onnxruntime_cuda": "CUDAExecutionProvider" in ort_providers,
+        "depth_anything_ready": depth_ready,
+        "sumo_home": sumo_home,
+    }
+
+
+def artifact_status(drive_dir: str | None = None) -> dict[str, Any]:
+    """Inspect trained models, detector weights/exports, and dashboard data."""
+    det_dir = ROOT / "models" / "detector"
+    risk_dir = ROOT / "models" / "risk"
+    gbm_path = risk_dir / "gbm.joblib"
+    meta_path = risk_dir / "gbm.json"
+    meta: dict[str, Any] | None = None
+    if meta_path.is_file():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except Exception:
+            meta = None
+
+    det_files = sorted(
+        p.name for p in det_dir.iterdir()
+        if p.is_file() and p.suffix.lower() in {".pt", ".onnx", ".engine"}
+    ) if det_dir.is_dir() else []
+
+    drive_info: dict[str, Any] | None = None
+    if drive_dir:
+        dp = Path(drive_dir)
+        drive_info = {
+            "path": str(dp),
+            "exists": dp.exists(),
+            "parent_mounted": dp.parent.exists(),
+            "symlinks": {
+                rel: ((ROOT / rel).is_symlink(), str((ROOT / rel).resolve()) if (ROOT / rel).exists() else None)
+                for rel in PERSISTENT_SUBDIRS
+            },
+        }
+
+    return {
+        "risk_model_exists": gbm_path.is_file(),
+        "risk_model_meta": {
+            "backend": meta.get("backend"),
+            "label": meta.get("label"),
+            "train_rows": meta.get("train_rows"),
+            "val_f1": round(float(meta["val_f1"]), 3) if isinstance(meta.get("val_f1"), (int, float)) else None,
+        } if meta else None,
+        "detector_files": det_files,
+        "dashboard_json_exists": (ROOT / "frontend" / "data" / "dashboard.json").is_file(),
+        "drive": drive_info,
+    }
+
+
+def run_check(drive_dir: str | None = None) -> int:
+    """Print read-only hardware, package, and artifact status and return 0."""
+    g = gpu_info()
+    p = package_status()
+    a = artifact_status(drive_dir)
+
+    print("=== Traffic Conflict Analysis — Colab / GPU Environment Check ===")
+    print(f"Repo Root     : {ROOT}")
+    print(f"OS / Python   : {platform.system()} {platform.release()} | Python {sys.version.split()[0]}")
+    print(f"Google Colab  : {'yes' if is_colab() else 'no'}")
+    print(f"PyTorch       : {g['torch_version'] or 'not installed'} (CUDA build: {g['cuda_version'] or 'none'})")
+    print(f"CUDA Active   : {g['cuda_available']} ({g['device_count']} device(s))")
+    for dev in g["devices"]:
+        print(f"  - GPU[{dev['index']}]: {dev['name']} ({dev['vram_gb']} GB VRAM, SM {dev['compute_capability']})")
+    if not g["devices"] and g["nvidia_smi"]:
+        for idx, smi in enumerate(g["nvidia_smi"]):
+            print(f"  - nvidia-smi[{idx}]: {smi['name']} ({smi['memory_total']}, driver {smi['driver_version']})")
+    if not g["devices"] and not g["nvidia_smi"]:
+        print("  - No NVIDIA GPU detected (local CPU / non-GPU runtime).")
+
+    mods = p["modules"]
+    print("\n--- Runtime & Optional GPU Accelerators ---")
+    print(f"Core CV/Sim   : ultralytics={mods['ultralytics']}  lap={mods['lap']}  av={mods['av']}  shap={mods['shap']}  sumo={mods['sumo']}")
+    if p["sumo_home"]:
+        print(f"SUMO_HOME     : {p['sumo_home']}")
+    print(
+        f"Cloud Extras  : lightgbm={mods['lightgbm']}  onnxruntime={mods['onnxruntime']} "
+        f"(CUDA EP={p['onnxruntime_cuda']})  tensorrt={mods['tensorrt']}"
+    )
+    print(
+        f"Depth / ONNX  : transformers={mods['transformers']} (DepthAnythingV2={p['depth_anything_ready']})  "
+        f"timm={mods['timm']}  onnx={mods['onnx']}  onnxslim={mods['onnxslim']}"
+    )
+
+    print("\n--- Local Project Artifacts ---")
+    print(f"Risk Model    : {'present' if a['risk_model_exists'] else 'missing'} (models/risk/gbm.joblib)")
+    if a["risk_model_meta"]:
+        m = a["risk_model_meta"]
+        print(f"  - Metadata  : backend={m['backend']}, label={m['label']}, rows={m['train_rows']}, val_f1={m['val_f1']}")
+    print(f"Detectors     : {', '.join(a['detector_files']) if a['detector_files'] else 'none cached in models/detector/'}")
+    print(f"Dashboard JSON: {'present' if a['dashboard_json_exists'] else 'missing'} (frontend/data/dashboard.json)")
+
+    if a["drive"]:
+        d = a["drive"]
+        print(f"\n--- Drive Persistence ({d['path']}) ---")
+        print(f"Exists/Mounted: exists={d['exists']}  parent_mounted={d['parent_mounted']}")
+        for rel, (is_link, target) in d["symlinks"].items():
+            print(f"  - {rel:<20}: symlink={is_link} -> {target}")
+
+    return 0
+
+
+def _run_cmd(cmd: list[str | Path], what: str, check: bool = True) -> int:
+    cmd_s = [str(c) for c in cmd]
+    print(f"$ {' '.join(cmd_s)}", flush=True)
+    res = subprocess.run(cmd_s, cwd=ROOT)
+    if res.returncode != 0 and check:
+        raise SystemExit(f"[FAILED] {what} exited with code {res.returncode}")
+    return res.returncode
+
+
+def _seed_missing_files(src_dir: Path, dst_dir: Path) -> None:
+    """Copy non-existent files from src_dir to dst_dir without overwriting Drive state."""
+    if not src_dir.is_dir():
+        return
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    for item in src_dir.iterdir():
+        target = dst_dir / item.name
+        if item.is_dir():
+            _seed_missing_files(item, target)
+        elif item.is_file() and not target.exists():
+            shutil.copy2(item, target)
+
+
+def setup_drive_persistence(drive_dir: str | Path) -> Path:
+    """Link models/, outputs/, and evaluation/results/ into Google Drive for disconnect safety."""
+    drive_root = Path(drive_dir)
+    if str(drive_root).startswith("/content/drive") and not Path("/content/drive/MyDrive").exists():
+        raise SystemExit(
+            "Google Drive does not appear mounted at /content/drive/MyDrive. "
+            "Mount it in Colab first via:\n"
+            "  from google.colab import drive; drive.mount('/content/drive')"
+        )
+    drive_root.mkdir(parents=True, exist_ok=True)
+
+    for rel in PERSISTENT_SUBDIRS:
+        local_dir = ROOT / rel
+        target_dir = drive_root / rel
+        target_dir.mkdir(parents=True, exist_ok=True)
+
+        if local_dir.is_symlink():
+            if local_dir.resolve() == target_dir.resolve():
+                continue
+            local_dir.unlink()
+        elif local_dir.exists():
+            _seed_missing_files(local_dir, target_dir)
+            shutil.rmtree(local_dir)
+
+        local_dir.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            local_dir.symlink_to(target_dir, target_is_directory=True)
+            print(f"[Drive] Linked {rel} -> {target_dir}")
+        except OSError as exc:
+            # Windows without Developer Mode can disallow symlinks; recreate directory from Drive seed.
+            local_dir.mkdir(parents=True, exist_ok=True)
+            _seed_missing_files(target_dir, local_dir)
+            print(f"[Drive] Symlink unavailable ({exc}); seeded {rel} from {target_dir} instead.")
+
+    return drive_root
+
+
+def sync_to_drive(drive_dir: str | Path) -> None:
+    """Fallback copy of outputs/models/results into Drive when symlinks are not active."""
+    drive_root = Path(drive_dir)
+    drive_root.mkdir(parents=True, exist_ok=True)
+    for rel in PERSISTENT_SUBDIRS:
+        local_dir = ROOT / rel
+        target_dir = drive_root / rel
+        if local_dir.is_symlink() or not local_dir.exists():
+            continue
+        shutil.copytree(local_dir, target_dir, dirs_exist_ok=True)
+        print(f"[Drive] Synced {rel} -> {target_dir}")
+
+
+def install_extras(allow_windows: bool = False, with_tensorrt: bool = False) -> None:
+    """Install optional GPU/cloud accelerators cleanly without modifying local Windows by default."""
+    if sys.platform == "win32" and not allow_windows:
+        raise SystemExit(
+            "Refusing --install-extras on local Windows to avoid polluting your local .venv "
+            "(onnxruntime-gpu/TensorRT target Colab Linux GPUs). Pass --allow-windows to override."
+        )
+
+    py = sys.executable
+    reqs = ROOT / "requirements.txt"
+    core_missing = [
+        m for m in ("ultralytics", "lap", "av", "shap", "sumo", "yaml", "cv2")
+        if importlib.util.find_spec(m) is None
+    ]
+    if reqs.is_file() and core_missing:
+        print(f"[Setup] Installing core requirements (missing: {', '.join(core_missing)})...")
+        _run_cmd([py, "-m", "pip", "install", "-q", "-r", str(reqs)], "pip install requirements.txt")
+
+    has_gpu = bool(_nvidia_smi_summary()) or (
+        importlib.util.find_spec("torch") is not None and gpu_info()["cuda_available"]
+    )
+    ort_pkg = "onnxruntime-gpu>=1.19" if (has_gpu and sys.platform.startswith("linux")) else "onnxruntime>=1.19"
+
+    # Avoid CPU/GPU onnxruntime package conflicts on Linux GPU instances.
+    if ort_pkg.startswith("onnxruntime-gpu") and importlib.util.find_spec("onnxruntime") is not None:
+        try:
+            import onnxruntime as ort
+
+            if "CUDAExecutionProvider" not in ort.get_available_providers():
+                _run_cmd([py, "-m", "pip", "uninstall", "-y", "onnxruntime"], "remove CPU onnxruntime", check=False)
+        except Exception:
+            pass
+
+    pkgs = [*EXTRA_PACKAGES_COMMON, ort_pkg]
+    if with_tensorrt:
+        pkgs.append("tensorrt>=10.0")
+
+    print(f"[Setup] Installing Colab GPU / cloud extras: {', '.join(pkgs)}")
+    _run_cmd([py, "-m", "pip", "install", "-q", "--upgrade", *pkgs], "pip install extras")
+    importlib.invalidate_caches()
+
+
+def ensure_detector_weights(names: tuple[str, ...] = ("yolo11n.pt", "yolo11s.pt")) -> list[Path]:
+    """Download YOLO11 detector weights into models/detector/ if missing."""
+    from ultralytics import YOLO
+
+    det_dir = ROOT / "models" / "detector"
+    det_dir.mkdir(parents=True, exist_ok=True)
+    paths: list[Path] = []
+    for name in names:
+        dest = det_dir / name
+        if not dest.is_file():
+            print(f"[Weights] Downloading {name} into {dest}...")
+            cwd_before = Path.cwd()
+            try:
+                os.chdir(det_dir)
+                YOLO(name)
+            finally:
+                os.chdir(cwd_before)
+        if dest.is_file():
+            paths.append(dest)
+        else:
+            raise FileNotFoundError(f"Failed to download {name} into {det_dir}")
+    return paths
+
+
+def retrain_pipeline(
+    backend: str = "auto",
+    ind_dir: str | None = None,
+    real_benchmark: bool = False,
+    force_sim: bool = False,
+    with_vru: bool = True,
+) -> None:
+    """Run base grid + multi-topology mixed-VRU SUMO simulation, dataset build, LightGBM training, and eval."""
+    py = sys.executable
+
+    grid_net = ROOT / "simulation" / "sumo" / "networks" / "grid.net.xml"
+    if force_sim or not grid_net.is_file():
+        _run_cmd([py, "scripts/build_scenarios.py"], "build base SUMO scenarios")
+
+    sim_cmd: list[str | Path] = [py, "scripts/run_all_scenarios.py", "--split", "train", "val", "test", "demo"]
+    if force_sim:
+        sim_cmd.append("--force")
+    _run_cmd(sim_cmd, "simulate base grid scenarios")
+
+    extra_cmd: list[str | Path] = [
+        py,
+        "scripts/build_extra_scenarios.py",
+        "--simulate",
+        "--with-vru" if with_vru else "--no-with-vru",
+    ]
+    _run_cmd(extra_cmd, "build and simulate multi-topology mixed-VRU scenarios")
+
+    ds_cmd: list[str | Path] = [py, "scripts/build_dataset.py", "--include-extra"]
+    if force_sim:
+        ds_cmd.append("--force")
+    if ind_dir:
+        ds_cmd.extend(["--ind-dir", ind_dir])
+    if real_benchmark:
+        ds_cmd.append("--real-benchmark")
+    _run_cmd(ds_cmd, "build feature dataset")
+
+    train_primary: list[str | Path] = [
+        py,
+        "scripts/train_risk.py",
+        "--label",
+        "label_ssm",
+        "--backend",
+        backend,
+        "--include-extra",
+        "--out",
+        "models/risk/gbm.joblib",
+    ]
+    if ind_dir:
+        train_primary.extend(["--ind-dir", ind_dir])
+    if real_benchmark:
+        train_primary.append("--real-benchmark")
+    _run_cmd(train_primary, "train primary risk model (SUMO label)")
+
+    train_ttc: list[str | Path] = [
+        py,
+        "scripts/train_risk.py",
+        "--label",
+        "label",
+        "--backend",
+        backend,
+        "--include-extra",
+        "--out",
+        "models/risk/gbm_ttc.joblib",
+    ]
+    if ind_dir:
+        train_ttc.extend(["--ind-dir", ind_dir])
+    if real_benchmark:
+        train_ttc.append("--real-benchmark")
+    _run_cmd(train_ttc, "train comparison TTC risk model", check=False)
+
+    _run_cmd(
+        [py, "scripts/run_all_scenarios.py", "--split", "demo", "--analyse", "--force"],
+        "analyse demo scenes",
+    )
+    _run_cmd([py, "scripts/evaluate.py", "--include-extra"], "evaluate risk models", check=False)
+    _run_cmd([py, "scripts/evaluate_benchmark.py"], "evaluate academic trajectory benchmark", check=False)
+    _run_cmd([py, "scripts/export_dashboard_data.py"], "export frontend dashboard JSON")
+    _run_cmd([py, "scripts/export_simulation_data.py"], "export frontend simulation JSON", check=False)
+
+
+def train_traffic_detector(
+    dataset: str = "all",
+    arch: str = "auto",
+    epochs: int = 35,
+    imgsz: int = 960,
+    fraction: float = 1.0,
+) -> Path:
+    """Fine-tune YOLO11 on real road datasets (KITTI + VisDrone + COCO-traffic) -> models/detector/traffic_sota.pt."""
+    py = sys.executable
+    out_pt = ROOT / "models" / "detector" / "traffic_sota.pt"
+    cmd: list[str | Path] = [
+        py,
+        "scripts/train_detector.py",
+        "--dataset",
+        str(dataset),
+        "--arch",
+        str(arch),
+        "--epochs",
+        str(epochs),
+        "--imgsz",
+        str(imgsz),
+        "--fraction",
+        str(fraction),
+        "--out",
+        str(out_pt),
+    ]
+    _run_cmd(cmd, f"fine-tune traffic YOLO detector ({dataset}, {arch}, {epochs} epochs)")
+    return out_pt
+
+
+def export_detectors(fmt: str = "both", imgsz: int = 640, half: bool = True) -> list[Path]:
+    """Export traffic_sota.pt and yolo11n/s/m/l weights to ONNX and/or TensorRT FP16 via scripts/export_detector.py."""
+    ensure_detector_weights(("yolo11n.pt", "yolo11s.pt"))
+    py = sys.executable
+    cuda_ok = gpu_info()["cuda_available"]
+    use_half = bool(half and cuda_ok)
+    exported: list[Path] = []
+    det_dir = ROOT / "models" / "detector"
+
+    if fmt in ("onnx", "both"):
+        cmd: list[str | Path] = [
+            py,
+            "scripts/export_detector.py",
+            "--all",
+            "--format",
+            "onnx",
+            "--imgsz",
+            str(imgsz),
+            "--dynamic",
+            "--simplify",
+        ]
+        if use_half:
+            cmd.append("--half")
+        _run_cmd(cmd, "export YOLO11 ONNX weights")
+        exported.extend(sorted(list(det_dir.glob("traffic_sota*.onnx")) + list(det_dir.glob("yolo11*.onnx"))))
+
+    if fmt in ("engine", "both"):
+        if not cuda_ok:
+            msg = "[Export] Skipping TensorRT .engine export because no CUDA GPU is active."
+            if fmt == "engine":
+                raise SystemExit(msg)
+            print(msg)
+        elif importlib.util.find_spec("tensorrt") is None and fmt == "both":
+            print("[Export] 'tensorrt' package not installed; skipping .engine (ONNX FP16 already exported).")
+        else:
+            cmd_eng: list[str | Path] = [
+                py,
+                "scripts/export_detector.py",
+                "--all",
+                "--format",
+                "engine",
+                "--imgsz",
+                str(imgsz),
+            ]
+            if use_half:
+                cmd_eng.append("--half")
+            rc = _run_cmd(cmd_eng, "export YOLO11 TensorRT engine", check=(fmt == "engine"))
+            if rc == 0:
+                exported.extend(sorted(list(det_dir.glob("traffic_sota*.engine")) + list(det_dir.glob("yolo11*.engine"))))
+
+    if fmt == "openvino":
+        cmd_ov: list[str | Path] = [
+            py,
+            "scripts/export_detector.py",
+            "--all",
+            "--format",
+            "openvino",
+            "--imgsz",
+            str(imgsz),
+        ]
+        if half:
+            cmd_ov.append("--half")
+        _run_cmd(cmd_ov, "export YOLO11 OpenVINO weights")
+
+    return exported
+
+
+def _wait_port_ready(port: int, timeout_s: float = 30.0) -> bool:
+    deadline = time.time() + timeout_s
+    url = f"http://127.0.0.1:{port}/health"
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(url, timeout=2) as resp:
+                if resp.status == 200:
+                    return True
+        except Exception:
+            time.sleep(0.5)
+    return False
+
+
+def _port_in_use(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def start_api_server_background(port: int = 8000, wait_timeout_s: float = 30.0) -> subprocess.Popen[str]:
+    """Start src/traffic_conflict/server/api_server.py in the background and wait for /health."""
+    if _port_in_use(port):
+        raise SystemExit(f"Port {port} is already in use. Stop the existing server or pass --port <other>.")
+    if not (ROOT / "models" / "risk" / "gbm.joblib").is_file():
+        print("[Warning] models/risk/gbm.joblib is missing. Video analysis will fail until --retrain completes.")
+
+    server_script = ROOT / "src" / "traffic_conflict" / "server" / "api_server.py"
+    proc = subprocess.Popen([sys.executable, str(server_script), str(port)], cwd=ROOT, text=True)
+    if not _wait_port_ready(port, timeout_s=wait_timeout_s):
+        proc.terminate()
+        raise SystemExit(f"API server failed to respond on http://127.0.0.1:{port}/health within {wait_timeout_s}s.")
+    return proc
+
+
+def ensure_cloudflared() -> str:
+    """Locate cloudflared binary or download official Linux binary to /tmp/cloudflared."""
+    found = shutil.which("cloudflared")
+    if found:
+        return found
+    tmp_bin = Path("/tmp/cloudflared")
+    if tmp_bin.is_file():
+        return str(tmp_bin)
+    if not sys.platform.startswith("linux"):
+        raise SystemExit("cloudflared not found on PATH; install cloudflared or use --tunnel none/colab.")
+
+    arch = platform.machine().lower()
+    suffix = "arm64" if arch in ("aarch64", "arm64") else "amd64"
+    url = f"https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-{suffix}"
+    print(f"[Tunnel] Downloading cloudflared ({suffix}) to {tmp_bin}...")
+    urllib.request.urlretrieve(url, tmp_bin)
+    tmp_bin.chmod(0o755)
+    return str(tmp_bin)
+
+
+def start_cloudflared_tunnel(port: int, timeout_s: float = 30.0) -> tuple[subprocess.Popen[str], str | None]:
+    """Launch cloudflared quick tunnel targeting http://127.0.0.1:<port> and return (proc, https_url)."""
+    cf_bin = ensure_cloudflared()
+    proc = subprocess.Popen(
+        [cf_bin, "tunnel", "--url", f"http://127.0.0.1:{port}", "--no-autoupdate"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    url_q: queue.Queue[str] = queue.Queue()
+    pattern = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
+
+    def _reader() -> None:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            m = pattern.search(line)
+            if m:
+                url_q.put(m.group(0))
+
+    threading.Thread(target=_reader, daemon=True).start()
+    public_url: str | None = None
+    try:
+        public_url = url_q.get(timeout=timeout_s)
+    except queue.Empty:
+        public_url = None
+    return proc, public_url
+
+
+def _try_colab_proxy_url(port: int) -> str | None:
+    """Query Colab kernel proxyPort URL when running inside a Colab IPython kernel."""
+    try:
+        from google.colab import output  # type: ignore
+
+        url = output.eval_js(f"google.colab.kernel.proxyPort({int(port)})")
+        return str(url) if url else None
+    except Exception:
+        return None
+
+
+def serve_with_tunnel(port: int = 8000, tunnel: str = "colab") -> int:
+    """Launch api_server.py on Colab/local GPU with optional Colab proxy or cloudflared HTTPS tunnel."""
+    try:
+        weights_needed = ("yolo11n.pt", "yolo11s.pt", "yolo11m.pt") if gpu_info()["cuda_available"] else ("yolo11n.pt", "yolo11s.pt")
+        ensure_detector_weights(weights_needed)
+    except Exception as exc:
+        print(f"[Weights] Note: could not pre-fetch YOLO11 weights ({exc}); server will fallback if needed.")
+    server_proc = start_api_server_background(port=port)
+    tunnel_proc: subprocess.Popen[str] | None = None
+
+    try:
+        print(f"\n>>> Traffic Conflict Web Studio listening on http://127.0.0.1:{port}", flush=True)
+        if tunnel == "cloudflared":
+            tunnel_proc, public_url = start_cloudflared_tunnel(port=port)
+            if public_url:
+                print(f">>> Public HTTPS URL (cloudflared): {public_url}", flush=True)
+            else:
+                print("[Tunnel] cloudflared started, but trycloudflare.com URL was not captured in 30s.", flush=True)
+        elif tunnel == "colab":
+            proxy_url = _try_colab_proxy_url(port)
+            if proxy_url:
+                print(f">>> Colab GPU Web Studio HTTPS URL: {proxy_url}", flush=True)
+            else:
+                print(
+                    f"[Colab Proxy] Running as a child CLI process: invoke\n"
+                    f"  from google.colab import output\n"
+                    f"  output.serve_kernel_port_as_window({port})\n"
+                    f"inside a notebook cell (see Cell 6 of notebooks/colab_gpu_runner.ipynb),\n"
+                    f"or pass --tunnel cloudflared for a direct external HTTPS link.",
+                    flush=True,
+                )
+
+        print("Press Ctrl+C to stop the server.", flush=True)
+        while server_proc.poll() is None:
+            time.sleep(1.0)
+        return int(server_proc.returncode or 0)
+    except KeyboardInterrupt:
+        print("\nStopping Web Studio server...")
+        return 0
+    finally:
+        if tunnel_proc is not None and tunnel_proc.poll() is None:
+            tunnel_proc.terminate()
+        if server_proc.poll() is None:
+            server_proc.terminate()
+
+
+def batch_analyze_videos(
+    video_dir: str | Path,
+    calib: str | None = None,
+    mode: str = "balanced",
+    zip_out: str | Path | None = None,
+) -> Path | None:
+    """Batch-analyze all videos in a folder through the full GPU pipeline and optionally zip outputs."""
+    from traffic_conflict.server import api_server
+
+    try:
+        weights_needed = ("yolo11n.pt", "yolo11s.pt", "yolo11m.pt") if gpu_info()["cuda_available"] else ("yolo11n.pt", "yolo11s.pt")
+        ensure_detector_weights(weights_needed)
+    except Exception as exc:
+        print(f"[Weights] Note: could not pre-fetch YOLO11 weights ({exc}); using existing/fallback weights.")
+
+    src_dir = Path(video_dir)
+    if not src_dir.is_dir():
+        raise SystemExit(f"--batch-dir directory does not exist: {src_dir}")
+
+    videos = sorted(p for p in src_dir.iterdir() if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS)
+    if not videos:
+        raise SystemExit(f"No video files ({', '.join(sorted(VIDEO_EXTENSIONS))}) found in {src_dir}")
+
+    job_ids: list[str] = []
+    for idx, vp in enumerate(videos, 1):
+        stem_clean = "".join(c if c.isalnum() or c in "_-" else "_" for c in vp.stem)[:32] or "clip"
+        job_id = f"batch_{stem_clean}_{int(time.time())}_{idx:02d}"
+        print(f"\n[{idx}/{len(videos)}] Analyzing {vp.name} (mode={mode}, job_id={job_id})...", flush=True)
+        api_server.run_pipeline_worker(job_id, str(vp), calib_path=calib, mode=mode)
+        st = api_server.JOBS.get(job_id, {})
+        if st.get("status") != "completed":
+            print(f"  [FAILED] {vp.name}: {st.get('error', st.get('step', 'unknown error'))}", flush=True)
+            continue
+
+        rep = api_server.REPORTS.get(job_id) or {}
+        out_dir = ROOT / "outputs" / job_id
+        md_path = out_dir / f"Safety_Audit_{job_id}.md"
+        md_path.write_text(api_server.generate_markdown_report(rep), encoding="utf-8")
+        print(
+            f"  [OK] {vp.name}: rating={rep.get('overall_rating')} "
+            f"({rep.get('accident_probability')}%), conflicts={rep.get('total_conflicts')}, "
+            f"time={rep.get('analysis_seconds')}s",
+            flush=True,
+        )
+        job_ids.append(job_id)
+
+    if zip_out and job_ids:
+        zp = Path(zip_out)
+        if not zp.is_absolute():
+            zp = ROOT / zp
+        zp.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(zp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for jid in job_ids:
+                jdir = ROOT / "outputs" / jid
+                for fp in sorted(jdir.rglob("*")):
+                    if fp.is_file():
+                        zf.write(fp, arcname=f"{jid}/{fp.relative_to(jdir).as_posix()}")
+        print(f"\n[Bundle] Wrote {zp} ({len(job_ids)} video audit(s))", flush=True)
+        return zp
+    return None
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--check", action="store_true", help="Read-only hardware, package, and artifact check")
+    ap.add_argument("--install-extras", action="store_true", help="Install Colab GPU/cloud extras (lightgbm, onnxruntime-gpu, transformers, timm)")
+    ap.add_argument("--allow-windows", action="store_true", help="Allow --install-extras on Windows (disabled by default to protect local .venv)")
+    ap.add_argument("--with-tensorrt", action="store_true", help="Also install tensorrt during --install-extras")
+    ap.add_argument("--drive-dir", default=None, help="Google Drive folder for persistent models/outputs (e.g. /content/drive/MyDrive/traffic_conflict_ai)")
+    ap.add_argument("--retrain", action="store_true", help="Run SUMO multi-topology + mixed-VRU build, LightGBM/auto training, evaluation, and dashboard export")
+    ap.add_argument("--backend", default="auto", choices=["auto", "lightgbm", "hist_gbm", "gbm"], help="Risk model backend for --retrain (default: auto)")
+    ap.add_argument("--ind-dir", default=None, help="Optional directory of inD/highD CSV files to ingest during --retrain")
+    ap.add_argument("--real-benchmark", action="store_true", help="Also include canonical benchmark suite features during --retrain")
+    ap.add_argument("--force-sim", action="store_true", help="Force regeneration of base SUMO simulations during --retrain")
+    ap.add_argument("--train-detector", action="store_true", help="Fine-tune traffic YOLO detector on KITTI/VisDrone/COCO-traffic -> models/detector/traffic_sota.pt")
+    ap.add_argument("--detector-dataset", default="all", choices=["kitti", "visdrone", "coco_traffic", "hybrid", "all"], help="Dataset for --train-detector")
+    ap.add_argument("--detector-arch", default="auto", help="Backbone for --train-detector (auto, yolo11m.pt, yolo11l.pt, yolo11x.pt)")
+    ap.add_argument("--detector-epochs", type=int, default=35, help="Epochs for --train-detector")
+    ap.add_argument("--detector-imgsz", type=int, default=960, help="Training image size for --train-detector")
+    ap.add_argument("--detector-fraction", type=float, default=1.0, help="Dataset fraction for --train-detector")
+    ap.add_argument("--export-detector", action="store_true", help="Export traffic_sota/yolo11 weights to FP16 ONNX/TensorRT via scripts/export_detector.py")
+    ap.add_argument("--export-format", default="both", choices=["onnx", "engine", "both", "openvino"], help="Detector export target (default: both)")
+    ap.add_argument("--imgsz", type=int, default=640, help="Input size for --export-detector (default: 640)")
+    ap.add_argument("--batch-dir", default=None, help="Batch-analyze all videos in a folder and save reports + annotated MP4s")
+    ap.add_argument("--calib", default=None, help="Optional calibration JSON path for --batch-dir")
+    ap.add_argument("--mode", default="balanced", choices=["fast", "balanced", "accurate", "sota"], help="Detection/tracking profile for --batch-dir")
+    ap.add_argument("--zip-out", default=None, help="Optional zip output path for --batch-dir audit bundle")
+    ap.add_argument("--serve", action="store_true", help="Start interactive Web Studio api_server.py on GPU/local host")
+    ap.add_argument("--port", type=int, default=8000, help="Web server port for --serve (default: 8000)")
+    ap.add_argument("--tunnel", default="colab", choices=["colab", "cloudflared", "none"], help="Public/Colab tunnel mode for --serve (default: colab)")
+    return ap.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    os.chdir(ROOT)
+
+    did_action = any([
+        args.install_extras,
+        args.retrain,
+        args.train_detector,
+        args.export_detector,
+        bool(args.batch_dir),
+        args.serve,
+    ])
+
+    if args.check or not did_action:
+        rc = run_check(drive_dir=args.drive_dir)
+        if not did_action:
+            return rc
+
+    if args.drive_dir and did_action:
+        setup_drive_persistence(args.drive_dir)
+
+    if args.install_extras:
+        install_extras(allow_windows=args.allow_windows, with_tensorrt=args.with_tensorrt)
+
+    if args.retrain:
+        retrain_pipeline(
+            backend=args.backend,
+            ind_dir=args.ind_dir,
+            real_benchmark=args.real_benchmark,
+            force_sim=args.force_sim,
+        )
+
+    if args.train_detector:
+        train_traffic_detector(
+            dataset=args.detector_dataset,
+            arch=args.detector_arch,
+            epochs=args.detector_epochs,
+            imgsz=args.detector_imgsz,
+            fraction=args.detector_fraction,
+        )
+
+    if args.export_detector:
+        exported = export_detectors(fmt=args.export_format, imgsz=args.imgsz, half=True)
+        print(f"[Export] Ready: {[p.name for p in exported]}" if exported else "[Export] Completed.")
+
+    if args.batch_dir:
+        batch_analyze_videos(args.batch_dir, calib=args.calib, mode=args.mode, zip_out=args.zip_out)
+
+    if args.drive_dir and did_action and not args.serve:
+        sync_to_drive(args.drive_dir)
+
+    if args.serve:
+        return serve_with_tunnel(port=args.port, tunnel=args.tunnel)
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
