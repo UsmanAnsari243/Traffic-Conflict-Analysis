@@ -1,3 +1,6 @@
-tracker: bytetrack        # or deepsort
-max_age: 30
+tracker: botsort          # Camera-Motion-Compensated BoT-SORT (or bytetrack for fast static views)
+max_age: 75
 min_hits: 3
+max_stitch_gap_s: 1.0
+filter_ego_mount: true
+assign_display_ids: true

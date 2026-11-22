@@ -1,3 +1,42 @@
-model: yolov8n.pt        # pretrained YOLO-family weights (stored in models/detector/)
-conf_threshold: 0.4
-classes: [car, bus, truck, motorcycle]
+model: yolo26s.pt        # baseline COCO weights (auto-upgrades to models/detector/traffic_sota.pt when trained)
+finetuned_model: models/detector/traffic_sota.pt
+prefer_finetuned: true
+prefer_exported: false
+conf_threshold: 0.16     # low floor feeds tracker 2-stage association; weak isolated sparks filtered post-tracking
+min_track_conf: 0.25
+filter_ego_mount: true
+assign_display_ids: true
+classes: [person, bicycle, car, motorcycle, bus, truck]
+
+profiles:
+  fast:
+    weights: yolo26n.pt
+    weights_fallback: yolo11n.pt
+    tracker: configs/traffic_bytetrack.yaml
+    imgsz_gpu: 640
+    imgsz_cpu: 640
+    multiscale: false
+  balanced:
+    weights: yolo26s.pt
+    weights_fallback: yolo11s.pt
+    weights_gpu: yolo26s.pt
+    tracker: configs/traffic_botsort.yaml
+    imgsz_gpu: 960
+    imgsz_cpu: 832
+    multiscale: true
+  accurate:
+    weights: yolo26s.pt
+    weights_fallback: yolo11s.pt
+    weights_gpu: yolo26s.pt
+    tracker: configs/traffic_botsort.yaml
+    imgsz_gpu: 1280
+    imgsz_cpu: 960
+    multiscale: true
+  sota:
+    weights: yolo26s.pt
+    weights_fallback: yolo11s.pt
+    weights_gpu: yolo26s.pt
+    tracker: configs/traffic_botsort.yaml
+    imgsz_gpu: 1280
+    imgsz_cpu: 960
+    multiscale: true
