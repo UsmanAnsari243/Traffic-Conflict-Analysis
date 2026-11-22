@@ -261,3 +261,212 @@ def test_metric_scale_from_vehicle_width():
                          "y1": y2 - 0.6 * bw, "y2": y2})
     s = estimate_metric_scale(pd.DataFrame(rows), Hm, W, H_PX)
     assert abs(s - 1 / 3) < 0.03
+
+
+def test_filter_ego_tracks_drops_motorcycle_bottom_fairing():
+    import pandas as pd
+    from traffic_conflict.trajectory.motion import filter_ego_tracks
+
+    w, h = 768, 432
+    rows = []
+    # Fixed motorcycle fairing glued to bottom border (< 0.30 W, zero vertical motion across 10 frames)
+    for f in range(10):
+        rows.append({
+            "scene_id": "s", "frame": f, "track_id": 18, "cls": "motorcycle", "conf": 0.31,
+            "x1": 330.0, "y1": 345.0, "x2": 520.0, "y2": float(h - 1),
+        })
+        # Genuine moving car cutting across ahead (large y2 variation, kept)
+        rows.append({
+            "scene_id": "s", "frame": f, "track_id": 40, "cls": "car", "conf": 0.55,
+            "x1": 300.0 + f * 4.0, "y1": 180.0 + f * 8.0, "x2": 400.0 + f * 4.0, "y2": 240.0 + f * 8.0,
+        })
+    clean, ego = filter_ego_tracks(pd.DataFrame(rows), w, h)
+    assert 18 in ego
+    assert 40 not in ego
+    assert set(clean["track_id"].unique()) == {40}
+
+
+def test_metric_scale_rejects_oblique_three_quarter_cars():
+    """3/4 oblique cars whose horizontal box span mixes width + length must not shrink metric scale."""
+    from traffic_conflict.trajectory.calibration import pixels_to_metres
+    from traffic_conflict.trajectory.motion import estimate_metric_scale
+
+    Hm = default_homography(W, H_PX)
+    rows = []
+    # Track 1: frontal/rear car (bh/bw = 0.90) moving vertically at true scale = 1.0
+    for f in range(6):
+        y2 = 250.0 + f * 6.0
+        span = np.hypot(*(pixels_to_metres(Hm, [[0, y2]])[0] - pixels_to_metres(Hm, [[100, y2]])[0]))
+        bw = 100.0 * 1.8 / span
+        rows.append({
+            "track_id": 1, "frame": f, "cls": "car",
+            "x1": 320.0 - bw / 2, "x2": 320.0 + bw / 2, "y1": y2 - 0.90 * bw, "y2": y2,
+        })
+    # Track 2 & 3: oblique 3/4 cars (bh/bw = 0.55) moving diagonally with 2.2x wider boxes
+    for tid, xc0 in [(2, 180.0), (3, 460.0)]:
+        for f in range(10):
+            y2 = 280.0 + f * 2.0
+            xc = xc0 + f * 8.0
+            span = np.hypot(*(pixels_to_metres(Hm, [[0, y2]])[0] - pixels_to_metres(Hm, [[100, y2]])[0]))
+            bw = 2.2 * 100.0 * 1.8 / span
+            rows.append({
+                "track_id": tid, "frame": f, "cls": "car",
+                "x1": xc - bw / 2, "x2": xc + bw / 2, "y1": y2 - 0.55 * bw, "y2": y2,
+            })
+
+    s = estimate_metric_scale(pd.DataFrame(rows), Hm, W, H_PX)
+    assert s is not None and abs(s - 1.0) < 0.08
+
+    # Purely oblique sideways-moving cars alone should return None instead of shrinking scale ~2x
+    oblique_only = pd.DataFrame([r for r in rows if r["track_id"] in (2, 3)])
+    assert estimate_metric_scale(oblique_only, Hm, W, H_PX) is None
+
+
+def test_pitch_dive_surge_rejection_and_borderline_fail_frac():
+    from traffic_conflict.trajectory.motion import _chain_poses, _reject_outlier_motions
+
+    fps = 30.0
+    # Steady 10 m/s forward odometry (ty = -1.0 m per 3 frames = 0.1s) with one braking pitch-dive spike
+    samples = []
+    for i in range(15):
+        f0, f1 = i * 3, (i + 1) * 3
+        ty = 2.5 if i == 7 else -1.0   # sudden opposite pitch-dive vertical acceleration surge
+        samples.append((f0, f1, (0.0, np.array([0.0, ty]))))
+
+    cleaned = _reject_outlier_motions(samples, fps)
+    assert cleaned[7][2] is None
+    assert sum(e is not None for *_, e in cleaned) == 14
+
+    poses, fail_frac = _chain_poses(samples, fps, 48)
+    assert fail_frac == 0.0
+    sp = np.hypot(poses["tx"].diff(), poses["ty"].diff()) * fps
+    assert abs(float(sp.median()) - 10.0) < 1.0
+
+    # Borderline optical flow failure (~27% missing) with erratic high-speed noise must NOT fabricate high ego speed
+    noisy_samples = [
+        (0, 3, None), (3, 6, None), (6, 9, None),
+        (9, 12, (0.0, np.array([0.0, -3.5]))),
+        (12, 15, (0.0, np.array([0.0, -0.2]))),
+        (15, 18, (0.0, np.array([0.0, -3.6]))),
+        (18, 21, (0.0, np.array([0.0, -0.3]))),
+        (21, 24, (0.0, np.array([0.0, -3.4]))),
+        (24, 27, (0.0, np.array([0.0, -0.2]))),
+        (27, 30, (0.0, np.array([0.0, -3.5]))),
+        (30, 33, (0.0, np.array([0.0, -3.6]))),
+    ]
+    fake_scan = {"step": 3, "samples": noisy_samples, "imi": {}, "n_frames": 34,
+                 "t_eff": None, "vfr": False, "repeated_frames": False, "fps_eff": 30.0}
+    tr = pd.DataFrame([
+        {"scene_id": "s", "frame": f, "track_id": 2, "cls": "car", "conf": 0.9,
+         "x1": 280.0, "y1": 200.0, "x2": 340.0, "y2": 260.0}
+        for f in range(34)
+    ])
+    info_noisy = {}
+    from unittest.mock import patch
+    with patch("pathlib.Path.exists", return_value=True), \
+         patch("traffic_conflict.trajectory.motion.scan_video_motion", return_value=fake_scan):
+        tracks_to_trajectories(tr, default_homography(W, H_PX), 30.0,
+                               video_path="dummy.mp4", frame_dims=(W, H_PX), info=info_noisy)
+    assert info_noisy["ego_speed_known"] is False
+    assert info_noisy["ego_speed_kmh"] is None
+
+
+def test_ego_anchor_and_ego_speed_known_flags(tmp_path):
+    path = tmp_path / "ego_known.mp4"
+    tracks = _render(path, include_hood=True)
+    info_vo = {}
+    traj = tracks_to_trajectories(
+        tracks, default_homography(W, H_PX), FPS, video_path=str(path),
+        frame_dims=(W, H_PX), info=info_vo, ego_anchor_frac=(0.5, 0.92),
+    )
+    assert info_vo["ego_speed_known"] is True
+    ego_rows = traj[traj["track_id"] == EGO_TRACK_ID]
+    assert np.allclose(ego_rows["v"].median(), 0.92 * H_PX, atol=1.0)
+
+    # Blank video with hood box -> odometry fails, falls back to camera-relative with ego_speed_known=False
+    blank_vid = tmp_path / "blank_hood.mp4"
+    vw = cv2.VideoWriter(str(blank_vid), cv2.VideoWriter_fourcc(*"mp4v"), FPS, (W, H_PX))
+    for _ in range(int(FPS * 2)):
+        vw.write(np.zeros((H_PX, W, 3), dtype=np.uint8))
+    vw.release()
+    hood_and_car = pd.DataFrame([
+        {"scene_id": "b", "frame": f, "track_id": 9, "cls": "car", "conf": 0.8,
+         "x1": 0.0, "y1": 0.9 * H_PX, "x2": float(W), "y2": float(H_PX)}
+        for f in range(int(FPS * 2))
+    ] + [
+        {"scene_id": "b", "frame": f, "track_id": 2, "cls": "car", "conf": 0.9,
+         "x1": 280.0, "y1": 200.0, "x2": 340.0, "y2": 260.0}
+        for f in range(int(FPS * 2))
+    ])
+    info_rel = {}
+    tracks_to_trajectories(hood_and_car, default_homography(W, H_PX), FPS,
+                           video_path=str(blank_vid), frame_dims=(W, H_PX), info=info_rel)
+    assert info_rel["camera"] == "moving"
+    assert info_rel["ego_speed_known"] is False
+    assert info_rel["ego_speed_kmh"] is None
+
+
+def test_vfr_timestamps_retimed_to_10hz_contract(tmp_path):
+    """Variable frame-rate POS_MSEC timestamps are detected and retimed cleanly to 10 Hz."""
+    from unittest.mock import patch
+    from traffic_conflict.trajectory.motion import frame_times
+    from traffic_conflict.utils.io import validate_trajectories
+
+    n = 61
+    # Constant 30 fps with tiny 1ms jitter must return None
+    const_ms = np.arange(n) * (1000.0 / 30.0)
+    assert frame_times([8.0] * (n - 1), 30.0, n, pos_msec=const_ms) is None
+
+    # Monotonic VFR: first 30 frames at 30 fps (0..1.0 s), next 30 frames at 15 fps (1.0..3.0 s)
+    vfr_ms = np.r_[np.linspace(0.0, 1000.0, 31)[:-1], np.linspace(1000.0, 3000.0, 31)]
+    t_vfr = frame_times([8.0] * (n - 1), 30.0, n, pos_msec=vfr_ms)
+    assert t_vfr is not None
+    assert abs(t_vfr[-1] - 3.0) < 1e-6
+
+    # End-to-end VFR clip where a car moves at constant 10 m/s in real time
+    vid = tmp_path / "vfr.mp4"
+    vw = cv2.VideoWriter(str(vid), cv2.VideoWriter_fourcc(*"mp4v"), 30, (W, H_PX))
+    g2p = np.linalg.inv(default_homography(W, H_PX))
+    rows = []
+    for f in range(n):
+        vw.write(np.full((H_PX, W, 3), 80, dtype=np.uint8))
+        t_real = vfr_ms[f] / 1000.0
+        wx, wy = 12.5, 5.0 + 10.0 * t_real
+        pix = cv2.perspectiveTransform(np.float32([[[wx - 0.9, wy], [wx + 0.9, wy]]]), g2p).reshape(-1, 2)
+        rows.append({
+            "scene_id": "vfr", "frame": f, "track_id": 5, "cls": "car", "conf": 0.9,
+            "x1": float(pix[0, 0]), "y1": float(pix[0, 1]) - 30.0,
+            "x2": float(pix[1, 0]), "y2": float(pix[1, 1]),
+        })
+    vw.release()
+
+    real_cap = cv2.VideoCapture
+    class _VFRCap:
+        def __init__(self, p):
+            self._cap = real_cap(p)
+            self._idx = -1
+        def isOpened(self):
+            return self._cap.isOpened()
+        def grab(self):
+            ok = self._cap.grab()
+            if ok:
+                self._idx += 1
+            return ok
+        def retrieve(self):
+            return self._cap.retrieve()
+        def get(self, prop):
+            if prop == cv2.CAP_PROP_POS_MSEC and 0 <= self._idx < len(vfr_ms):
+                return float(vfr_ms[self._idx])
+            return self._cap.get(prop)
+        def release(self):
+            self._cap.release()
+
+    info = {}
+    with patch("cv2.VideoCapture", side_effect=lambda p: _VFRCap(p)):
+        traj = validate_trajectories(
+            tracks_to_trajectories(pd.DataFrame(rows), default_homography(W, H_PX), 30.0,
+                                   video_path=str(vid), frame_dims=(W, H_PX), info=info)
+        )
+    assert info.get("vfr") is True
+    assert abs(_median_speed(traj, 5) - 10.0) < 1.0
+

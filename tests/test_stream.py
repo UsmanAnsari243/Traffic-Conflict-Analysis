@@ -63,3 +63,74 @@ def test_stream_detector_process_frame(mock_yolo):
     assert annotated.shape == (480, 640, 3)
     assert isinstance(conflicts, list)
     assert detector.frame_count == 5
+    assert detector.tracker == "botsort.yaml"
+    call_kwargs = mock_yolo.return_value.track.call_args.kwargs
+    assert call_kwargs["tracker"] == "botsort.yaml"
+    assert "device" in call_kwargs and "half" in call_kwargs
+
+
+def test_stream_detector_fuses_rider_enriches_indicators_and_tags_vru():
+    with patch("traffic_conflict.pipeline.stream.YOLO") as mock_yolo:
+        instance = MagicMock()
+        mock_yolo.return_value = instance
+
+        # Frame sequence: car (id=1) driving rapidly toward cyclist (bike id=2 + rider person id=3)
+        def side_effect(*args, **kwargs):
+            idx = instance.track.call_count
+            boxes = MagicMock()
+            boxes.id.int().tolist.return_value = [1, 2, 3]
+            x_car = 110.0 + idx * 14.0
+            boxes.xyxy.tolist.return_value = [
+                [x_car, 280.0, x_car + 55.0, 340.0],   # oncoming/closing car
+                [290.0, 290.0, 330.0, 345.0],          # bicycle
+                [296.0, 255.0, 324.0, 320.0],          # rider overlapping above bicycle
+            ]
+            boxes.cls.int().tolist.return_value = [2, 1, 0]  # car, bicycle, person
+            boxes.conf.tolist.return_value = [0.9, 0.85, 0.88]
+            res = MagicMock()
+            res.boxes = boxes
+            return [res]
+
+        instance.track.side_effect = side_effect
+        detector = LiveConflictDetector(
+            weights="mock_weights.pt",
+            homography=None,
+            model_path=None,
+            conf=0.25,
+            fps_default=25.0,
+            tracker="bytetrack",
+        )
+        assert detector.tracker == "bytetrack.yaml"
+
+        frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        conflicts = []
+        for i in range(6):
+            annotated, conflicts = detector.process_frame(frame, timestamp=i * 0.04)
+
+        assert annotated.shape == (480, 640, 3)
+        # Rider track 3 should be fused into bicycle track 2 after >= 3 shared frames
+        assert 3 not in detector.tracks_history
+        assert 2 in detector.tracks_history
+        assert len(conflicts) >= 1
+        c0 = conflicts[0]
+        assert {c0["id_a"], c0["id_b"]} == {1, 2}
+        assert c0["vru_involved"] is True
+        assert "psd" in c0 and np.isfinite(c0["psd"])
+        assert "delta_v_kmh" in c0 and c0["delta_v_kmh"] > 0.0
+
+
+def test_export_detector_cli_and_mocked_export(tmp_path):
+    import sys
+    from scripts.export_detector import main as export_main, parse_args
+
+    args = parse_args(["--weights", "models/detector/yolo11n.pt", "--format", "openvino", "--half", "--dynamic"])
+    assert args.format == "openvino" and args.half is True and args.dynamic is True
+
+    pt = tmp_path / "yolo11n.pt"
+    pt.write_bytes(b"pt")
+    with patch("ultralytics.YOLO") as mock_yolo:
+        mock_yolo.return_value.export.return_value = str(tmp_path / "yolo11n.onnx")
+        rc = export_main(["--weights", str(pt), "--format", "onnx", "--dynamic", "--simplify"])
+    assert rc == 0
+    mock_yolo.return_value.export.assert_called_once()
+

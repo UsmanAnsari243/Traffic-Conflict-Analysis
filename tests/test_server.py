@@ -170,14 +170,21 @@ def test_short_high_risk_moment_becomes_an_event():
     assert len(ev) == 1 and ev.iloc[0].min_ttc == 0.5
 
 
-def test_fallback_motion_tracks():
-    # Test fallback tracker on generated demo video if available
-    video_p = "data/samples/demo_traffic.mp4"
-    if Path(video_p).exists():
-        tracks = _fallback_motion_tracks(video_p, "test_job", 25.0, 1280, 720)
-        assert len(tracks) > 0
-        assert "track_id" in tracks.columns
-        assert "x1" in tracks.columns
+def test_fallback_motion_tracks(tmp_path):
+    import cv2
+
+    vid = tmp_path / "moving_rect.mp4"
+    vw = cv2.VideoWriter(str(vid), cv2.VideoWriter_fourcc(*"mp4v"), 15.0, (640, 360))
+    for f in range(18):
+        im = np.full((360, 640, 3), 30, dtype=np.uint8)
+        cx = 100 + f * 18
+        cv2.rectangle(im, (cx - 40, 140), (cx + 40, 220), (220, 220, 220), -1)
+        vw.write(im)
+    vw.release()
+    tracks = _fallback_motion_tracks(str(vid), "test_job", 15.0, 640, 360)
+    assert len(tracks) > 0
+    assert "track_id" in tracks.columns
+    assert "x1" in tracks.columns
 
 
 def test_api_upload_multipart(tmp_path, monkeypatch):
@@ -301,10 +308,15 @@ def test_api_export_report_endpoints():
 
 
 def test_render_video_multi_vehicle_hud(tmp_path):
+    import cv2
     from traffic_conflict.utils.visualization import render_video
-    video_p = "data/samples/demo_traffic.mp4"
-    if not Path(video_p).exists():
-        return
+
+    video_p = tmp_path / "render_src.mp4"
+    vw = cv2.VideoWriter(str(video_p), cv2.VideoWriter_fourcc(*"mp4v"), 10.0, (640, 360))
+    for _ in range(4):
+        vw.write(np.full((360, 640, 3), 50, dtype=np.uint8))
+    vw.release()
+
     out_mp4 = tmp_path / "test_annotated.mp4"
     tracks = pd.DataFrame([
         {"frame": 0, "track_id": 1, "cls": "car", "x1": 100, "y1": 100, "x2": 200, "y2": 200},
@@ -319,9 +331,542 @@ def test_render_video_multi_vehicle_hud(tmp_path):
     ])
     events = pd.DataFrame()
 
-    render_video(video_p, tracks, events, str(out_mp4), traj=traj, pairs=pairs)
+    render_video(str(video_p), tracks, events, str(out_mp4), traj=traj, pairs=pairs)
     assert out_mp4.exists()
     assert out_mp4.stat().st_size > 0
+
+
+def test_fallback_motion_tracks_blank_video_returns_empty(tmp_path):
+    """A static blank video must return 0 tracks rather than injecting a fake collision."""
+    import cv2
+    blank = tmp_path / "blank.mp4"
+    vw = cv2.VideoWriter(str(blank), cv2.VideoWriter_fourcc(*"mp4v"), 10, (320, 240))
+    frame = np.zeros((240, 320, 3), dtype=np.uint8)
+    for _ in range(20):
+        vw.write(frame)
+    vw.release()
+    tracks = _fallback_motion_tracks(str(blank), "blank_job", 10.0, 320, 240)
+    assert tracks.empty
+
+
+def test_api_predict_and_disk_report_persistence(tmp_path, monkeypatch):
+    import io
+    import json
+    from unittest.mock import MagicMock
+    from traffic_conflict.server import api_server
+    from traffic_conflict.server.api_server import TrafficApiHandler
+
+    # 1. Test POST /api/predict
+    body = json.dumps({
+        "dist": 8, "v1": 75, "v2": 25, "angleDeg": 0, "decel": 5.0, "inZone": False, "density": "med"
+    }).encode()
+    h = _handler(path="/api/predict", headers={"Content-Length": str(len(body))})
+    h.rfile = io.BytesIO(body)
+    h._handle_predict()
+    h.send_response.assert_called_with(200)
+    pred = json.loads(h.wfile.getvalue().decode("utf-8"))
+    assert 0 <= pred["riskScore"] <= 100
+    assert "factors" in pred and len(pred["factors"]) > 0
+    assert pred["drac"] >= 0
+
+    # 2. Test /api/report loads persisted report.json after memory clear
+    monkeypatch.setattr(api_server, "ROOT", tmp_path)
+    out_dir = tmp_path / "outputs" / "persisted_job"
+    out_dir.mkdir(parents=True)
+    rep_data = {"job_id": "persisted_job", "accident_probability": 42.0, "overall_rating": "MEDIUM RISK"}
+    (out_dir / "report.json").write_text(json.dumps(rep_data), encoding="utf-8")
+    REPORTS.pop("persisted_job", None)
+
+    h2 = _handler(path="/api/report?job_id=persisted_job")
+    h2.directory = str(tmp_path)
+    h2.do_GET()
+    h2.send_response.assert_called_with(200)
+    got = json.loads(h2.wfile.getvalue().decode("utf-8"))
+    assert got["job_id"] == "persisted_job" and got["accident_probability"] == 42.0
+
+
+def test_streaming_multipart_upload_large_and_jobs_endpoint(tmp_path, monkeypatch):
+    import io
+    import json
+    from unittest.mock import MagicMock
+    from traffic_conflict.server import api_server
+    from traffic_conflict.server.api_server import TrafficApiHandler
+
+    monkeypatch.setattr(api_server, "ROOT", tmp_path)
+    boundary = "----StreamBoundary98765"
+    # >1.2 MB payload to force multi-chunk boundary scanning across chunk borders
+    binary_payload = (bytes(range(256)) * 5000) + b"TAIL_MARKER"
+    body = (
+        f"--{boundary}\r\n"
+        'Content-Disposition: form-data; name="meta"\r\n\r\n'
+        "ignored_field\r\n"
+        f"--{boundary}\r\n"
+        'Content-Disposition: form-data; name="video"; filename="dashcam clip.mp4"\r\n'
+        "Content-Type: video/mp4\r\n\r\n"
+    ).encode("utf-8") + binary_payload + f"\r\n--{boundary}--\r\n".encode("utf-8")
+
+    handler = TrafficApiHandler.__new__(TrafficApiHandler)
+    handler.headers = {
+        "Content-Type": f'multipart/form-data; boundary="{boundary}"',
+        "Content-Length": str(len(body)),
+    }
+    handler.rfile = io.BytesIO(body)
+    handler.wfile = io.BytesIO()
+    handler.send_response = MagicMock()
+    handler.send_header = MagicMock()
+    handler.end_headers = MagicMock()
+
+    handler._handle_upload()
+    res = json.loads(handler.wfile.getvalue().decode("utf-8"))
+    assert res["success"] is True
+    assert res["bytes"] == len(binary_payload)
+    saved = (tmp_path / "data/raw/videos" / res["filename"]).read_bytes()
+    assert saved == binary_payload
+
+    # Verify /api/jobs discovers persisted outputs/*/report.json
+    rep_dir = tmp_path / "outputs" / "job_alpha"
+    rep_dir.mkdir(parents=True)
+    (rep_dir / "report.json").write_text(json.dumps({
+        "job_id": "job_alpha", "video_filename": "clip.mp4",
+        "accident_probability": 64.0, "overall_rating": "HIGH RISK",
+        "total_conflicts": 2, "video_duration_s": 5.0, "analysis_seconds": 1.8,
+    }), encoding="utf-8")
+    hj = _handler(path="/api/jobs")
+    hj.do_GET()
+    hj.send_response.assert_called_with(200)
+    jobs_payload = json.loads(hj.wfile.getvalue().decode("utf-8"))
+    assert any(j["job_id"] == "job_alpha" and j["accident_probability"] == 64.0 for j in jobs_payload["jobs"])
+
+
+def test_upload_enforces_max_upload_bytes_413_and_cleans_part(tmp_path, monkeypatch):
+    import io
+    import json
+    from unittest.mock import MagicMock
+    from traffic_conflict.server import api_server
+    from traffic_conflict.server.api_server import TrafficApiHandler
+
+    monkeypatch.setattr(api_server, "ROOT", tmp_path)
+    monkeypatch.setattr(api_server, "MAX_UPLOAD_BYTES", 1024)
+
+    # 1. Header Content-Length exceeding MAX_UPLOAD_BYTES -> immediate 413
+    h1 = _handler(path="/api/upload", headers={
+        "Content-Type": "multipart/form-data; boundary=----Bnd",
+        "Content-Length": "2048",
+    })
+    h1.rfile = io.BytesIO(b"")
+    h1._handle_upload()
+    h1.send_response.assert_called_with(413)
+    assert json.loads(h1.wfile.getvalue())["error"] == "File exceeds 500 MB upload limit"
+
+    # 2. Streamed payload exceeding MAX_UPLOAD_BYTES mid-stream -> 413 and cleans .tmp_*.part
+    boundary = "----OverflowBoundary"
+    payload = b"X" * 1500
+    body = (
+        f"--{boundary}\r\n"
+        'Content-Disposition: form-data; name="video"; filename="big.mp4"\r\n'
+        "Content-Type: video/mp4\r\n\r\n"
+    ).encode("latin1") + payload + f"\r\n--{boundary}--\r\n".encode("latin1")
+
+    class _OversizedStream:
+        def __init__(self, raw: bytes):
+            self._bio = io.BytesIO(raw)
+
+        def read(self, n: int = -1) -> bytes:
+            # Force returning all remaining bytes to test mid-stream byte-cap guard & .part cleanup
+            return self._bio.read() if n > 0 else b""
+
+    h2 = TrafficApiHandler.__new__(TrafficApiHandler)
+    h2.headers = {
+        "Content-Type": f"multipart/form-data; boundary={boundary}",
+        "Content-Length": "1024",
+    }
+    h2.rfile = _OversizedStream(body)
+    h2.wfile = io.BytesIO()
+    h2.send_response = MagicMock()
+    h2.send_header = MagicMock()
+    h2.end_headers = MagicMock()
+    h2._handle_upload()
+    h2.send_response.assert_called_with(413)
+    assert json.loads(h2.wfile.getvalue())["error"] == "File exceeds 500 MB upload limit"
+    raw_dir = tmp_path / "data/raw/videos"
+    if raw_dir.exists():
+        assert list(raw_dir.glob(".tmp_*.part")) == []
+
+
+def test_calibrate_preview_perspective_projection_and_validation():
+    import io
+    import json
+    from traffic_conflict.trajectory.calibration import fit_homography, pixels_to_metres
+
+    # Trapezoidal perspective view (horizon narrowing at top)
+    pixel_pts = [[360, 260], [920, 260], [1180, 680], [100, 680]]
+    world_pts = [[0.0, 30.0], [10.0, 30.0], [10.0, 0.0], [0.0, 0.0]]
+    zone_pts = [[500, 360], [780, 360], [880, 560], [400, 560]]
+    tripwires_px = [{"name": "North Gate", "p1": [420, 300], "p2": [860, 300]}]
+
+    body = json.dumps({
+        "pixel_pts": pixel_pts,
+        "world_pts": world_pts,
+        "zone_pts": zone_pts,
+        "tripwires_px": tripwires_px,
+        "img_w": 1280,
+        "img_h": 720,
+    }).encode("utf-8")
+
+    h = _handler(path="/api/calibrate-preview", headers={"Content-Length": str(len(body))})
+    h.rfile = io.BytesIO(body)
+    h._handle_calibrate_preview()
+    h.send_response.assert_called_with(200)
+    res = json.loads(h.wfile.getvalue().decode("utf-8"))
+    assert res["ok"] is True
+    assert res["reprojection_error_m"] < 0.05
+    assert len(res["zone_world"]) == 4
+    assert len(res["tripwires"]) == 1
+    assert res["tripwires"][0]["name"] == "North Gate"
+    assert len(res["grid_lines"]) >= 4
+
+    # Verify true perspective projection matches cv2.perspectiveTransform (NOT a linear bounding box!)
+    H = fit_homography(pixel_pts, world_pts)
+    expected_zone = pixels_to_metres(H, zone_pts)
+    assert np.allclose(res["zone_world"], expected_zone, atol=1e-2)
+    # Naive linear y mapping of v=360 inside [260, 680] would give (1 - 100/420)*30 = 22.86m,
+    # whereas perspective projection correctly puts v=360 closer to the far edge (~14-18m)
+    naive_linear_y = (1.0 - (360.0 - 260.0) / (680.0 - 260.0)) * 30.0
+    assert abs(res["zone_world"][0][1] - naive_linear_y) > 2.0
+
+    # Invalid < 4 points -> HTTP 400
+    bad_body = json.dumps({"pixel_pts": pixel_pts[:3], "world_pts": world_pts[:3]}).encode()
+    hb1 = _handler(path="/api/calibrate-preview", headers={"Content-Length": str(len(bad_body))})
+    hb1.rfile = io.BytesIO(bad_body)
+    hb1._handle_calibrate_preview()
+    hb1.send_response.assert_called_with(400)
+
+    # Collinear / singular points -> HTTP 400
+    col_body = json.dumps({
+        "pixel_pts": [[0, 0], [10, 10], [20, 20], [30, 30]],
+        "world_pts": world_pts,
+    }).encode()
+    hb2 = _handler(path="/api/calibrate-preview", headers={"Content-Length": str(len(col_body))})
+    hb2.rfile = io.BytesIO(col_body)
+    hb2._handle_calibrate_preview()
+    hb2.send_response.assert_called_with(400)
+
+
+def test_reanalyze_analytics_updates_report_fast(tmp_path, monkeypatch):
+    import io
+    import json
+    from traffic_conflict.server import api_server
+
+    monkeypatch.setattr(api_server, "ROOT", tmp_path)
+    job_id = "reanalyze_job_1"
+    out_dir = tmp_path / "outputs" / job_id
+    out_dir.mkdir(parents=True)
+
+    # Persisted trajectories moving West -> East across x = 10 gate
+    traj_rows = []
+    for k in range(12):
+        t = k * 0.5
+        traj_rows.append({"scene_id": job_id, "source": "video", "frame": k * 5, "t": t, "track_id": 1,
+                          "cls": "car", "x": 2.0 + k * 2.0, "y": 5.0, "vx": 4.0, "vy": 0.0,
+                          "speed": 4.0, "accel": 0.0, "heading": 0.0, "u": 100.0, "v": 200.0})
+        traj_rows.append({"scene_id": job_id, "source": "video", "frame": k * 5, "t": t, "track_id": 2,
+                          "cls": "person", "x": 12.0, "y": 2.0 + k * 0.5, "vx": 0.0, "vy": 1.0,
+                          "speed": 1.0, "accel": 0.0, "heading": 1.57, "u": 150.0, "v": 220.0})
+    pd.DataFrame(traj_rows).to_csv(out_dir / "trajectories.csv", index=False)
+    pd.DataFrame([{
+        "event_id": "ev_1", "track_id_a": 1, "track_id_b": 2, "risk_peak": 65.0, "risk_level": "high",
+    }]).to_csv(out_dir / "events.csv", index=False)
+    (out_dir / "report.json").write_text(json.dumps({
+        "job_id": job_id, "video_filename": "clip.mp4", "bev_map": {"tracks": [], "pins": [], "zone": None}
+    }), encoding="utf-8")
+
+    try:
+        REPORTS.pop(job_id, None)
+        body = json.dumps({
+            "job_id": job_id,
+            "tripwires": [{"name": "Eastbound Gate", "p1": [10.0, 0.0], "p2": [10.0, 10.0]}],
+            "zone_world": [[8.0, 0.0], [16.0, 0.0], [16.0, 10.0], [8.0, 10.0]],
+            "speed_limit_kmh": 30.0,
+        }).encode()
+        h = _handler(path="/api/reanalyze-analytics", headers={"Content-Length": str(len(body))})
+        h.rfile = io.BytesIO(body)
+        h._handle_reanalyze_analytics()
+        h.send_response.assert_called_with(200)
+        res = json.loads(h.wfile.getvalue().decode("utf-8"))
+        assert res["ok"] is True
+        ta = res["traffic_analytics"]
+        assert ta["turning_movements"]["mode"] == "virtual_tripwires"
+        assert ta["turning_movements"]["gate_counts"]["Eastbound Gate"]["in"] + ta["turning_movements"]["gate_counts"]["Eastbound Gate"]["out"] >= 1
+        assert ta["speeds_kmh"]["speed_limit_kmh"] == 30.0
+        assert ta["exposure_rates"]["vru_conflicts"] == 1
+        # Persisted report.json + REPORTS updated
+        persisted = json.loads((out_dir / "report.json").read_text(encoding="utf-8"))
+        assert persisted["traffic_analytics"]["speeds_kmh"]["speed_limit_kmh"] == 30.0
+        assert REPORTS[job_id]["traffic_analytics"]["turning_movements"]["mode"] == "virtual_tripwires"
+    finally:
+        REPORTS.pop(job_id, None)
+
+
+def test_predict_sandbox_extended_ssm_and_override_fields():
+    import io
+    import json
+
+    # Tight fast rear-end closing -> triggers kinematic safety floor / override + extended SSM fields
+    body = json.dumps({
+        "dist": 7, "v1": 80, "v2": 20, "angleDeg": 0, "decel": 4.0, "inZone": False, "density": "med"
+    }).encode()
+    h = _handler(path="/api/predict", headers={"Content-Length": str(len(body))})
+    h.rfile = io.BytesIO(body)
+    h._handle_predict()
+    h.send_response.assert_called_with(200)
+    pred = json.loads(h.wfile.getvalue().decode("utf-8"))
+    for key in ("riskScore", "rawModelScore", "kinematicOverride", "ttcObb", "mttc", "psd", "deltaV"):
+        assert key in pred
+    assert isinstance(pred["kinematicOverride"], bool)
+    assert pred["psd"] is not None and pred["psd"] < 1.0
+    assert pred["deltaV"] > 0.0
+    assert pred["rawModelScore"] >= 0.0
+
+    # Fast close-pass scenario (miss < 4m, closing > 8 m/s, t_closest < 1.5s) -> kinematicOverride True
+    cp_body = json.dumps({
+        "dist": 14, "v1": 40, "v2": 90, "angleDeg": 180, "latOffset": 2.8, "decel": 0.0, "inZone": False, "density": "low"
+    }).encode()
+    h2 = _handler(path="/api/predict", headers={"Content-Length": str(len(cp_body))})
+    h2.rfile = io.BytesIO(cp_body)
+    h2._handle_predict()
+    h2.send_response.assert_called_with(200)
+    pred2 = json.loads(h2.wfile.getvalue().decode("utf-8"))
+    assert pred2["riskScore"] >= 30.0
+    assert pred2["kinematicOverride"] is True
+
+
+def test_bounded_executor_fifo_and_disk_pruning(tmp_path, monkeypatch):
+    import os
+    import time
+    from traffic_conflict.server import api_server
+
+    monkeypatch.setattr(api_server, "ROOT", tmp_path)
+    assert api_server._EXECUTOR._max_workers == api_server.MAX_WORKERS
+
+    # Test FIFO bounds on JOBS and REPORTS
+    orig_jobs = dict(api_server.JOBS)
+    orig_reports = dict(api_server.REPORTS)
+    try:
+        api_server.JOBS.clear()
+        api_server.REPORTS.clear()
+        for i in range(api_server.MAX_MEMORY_JOBS + 5):
+            api_server._store_job(f"j_{i}", {"job_id": f"j_{i}", "status": "completed"})
+            api_server._store_report(f"r_{i}", {"job_id": f"r_{i}"})
+        assert len(api_server.JOBS) == api_server.MAX_MEMORY_JOBS
+        assert "j_0" not in api_server.JOBS and f"j_{api_server.MAX_MEMORY_JOBS + 4}" in api_server.JOBS
+        assert len(api_server.REPORTS) == api_server.MAX_MEMORY_JOBS
+        assert "r_0" not in api_server.REPORTS and f"r_{api_server.MAX_MEMORY_JOBS + 4}" in api_server.REPORTS
+    finally:
+        api_server.JOBS.clear()
+        api_server.JOBS.update(orig_jobs)
+        api_server.REPORTS.clear()
+        api_server.REPORTS.update(orig_reports)
+
+    # Test disk pruning on data/raw/videos without touching outputs/
+    raw_dir = tmp_path / "data/raw/videos"
+    raw_dir.mkdir(parents=True)
+    out_dir = tmp_path / "outputs/keep_job"
+    out_dir.mkdir(parents=True)
+    (out_dir / "report.json").write_text("{}", encoding="utf-8")
+    (out_dir / "annotated.mp4").write_bytes(b"mp4")
+
+    stale_part = raw_dir / ".tmp_old.part"
+    stale_part.write_bytes(b"part")
+    old_ts = time.time() - 7200
+    os.utime(stale_part, (old_ts, old_ts))
+
+    fresh_part = raw_dir / ".tmp_fresh.part"
+    fresh_part.write_bytes(b"part")
+
+    base_t = time.time() - 100
+    for idx in range(api_server.MAX_RAW_VIDEOS + 4):
+        vf = raw_dir / f"vid_{idx:02d}.mp4"
+        vf.write_bytes(b"v")
+        os.utime(vf, (base_t + idx, base_t + idx))
+
+    api_server._prune_raw_uploads()
+    assert not stale_part.exists()
+    assert fresh_part.exists()
+    remaining_vids = sorted(p.name for p in raw_dir.glob("vid_*.mp4"))
+    assert len(remaining_vids) == api_server.MAX_RAW_VIDEOS
+    assert remaining_vids[0] == "vid_04.mp4" and remaining_vids[-1] == f"vid_{api_server.MAX_RAW_VIDEOS + 3:02d}.mp4"
+    assert (out_dir / "report.json").exists() and (out_dir / "annotated.mp4").exists()
+
+
+def test_short_spike_shap_parity_traffic_analytics_and_markdown():
+    traj = pd.DataFrame([
+        {"scene_id": "s1", "frame": 0, "t": 0.0, "track_id": 1, "cls": "car", "x": 0.0, "y": 0.0, "vx": 15.0, "vy": 0.0, "speed": 15.0, "accel": -5.0, "heading": 0.0},
+        {"scene_id": "s1", "frame": 5, "t": 0.5, "track_id": 1, "cls": "car", "x": 7.5, "y": 0.0, "vx": 15.0, "vy": 0.0, "speed": 15.0, "accel": -5.0, "heading": 0.0},
+        {"scene_id": "s1", "frame": 0, "t": 0.0, "track_id": 2, "cls": "bicycle", "x": 12.0, "y": 0.0, "vx": 2.0, "vy": 0.0, "speed": 2.0, "accel": 0.0, "heading": 0.0},
+        {"scene_id": "s1", "frame": 5, "t": 0.5, "track_id": 2, "cls": "bicycle", "x": 13.0, "y": 0.0, "vx": 2.0, "vy": 0.0, "speed": 2.0, "accel": 0.0, "heading": 0.0},
+    ])
+    # Single moment high risk (events DataFrame empty) -> triggers short-spike synthesis + SHAP + override parity
+    pairs = pd.DataFrame([{
+        "scene_id": "s1", "pair_id": "1_2", "frame": 5, "t": 0.5,
+        "track_id_a": 1, "track_id_b": 2, "cls_a": "car", "cls_b": "bicycle",
+        "x_a": 7.5, "y_a": 0.0, "x_b": 13.0, "y_b": 0.0,
+        "vx_a": 15.0, "vy_a": 0.0, "vx_b": 2.0, "vy_b": 0.0,
+        "speed_a": 15.0, "speed_b": 2.0, "accel_a": -5.0, "accel_b": 0.0,
+        "distance": 5.5, "rel_speed": 13.0, "closing_speed": 13.0,
+        "ttc": 0.35, "ttc_2d": 0.35, "ttc_obb": 0.3, "mttc": 0.32, "drac": 28.0,
+        "miss_distance": 0.0, "t_closest": 0.4, "heading_diff": 0.0, "abs_lat": 0.0,
+        "lateral_closing": 0.0, "max_decel": 5.0, "density": 1.0,
+        "risk": 72.0, "risk_model": 15.0,
+    }])
+    cf = pd.DataFrame([{
+        "event_id": "j_spike_peak", "vehicle": 1, "intervention": "slow_down",
+        "risk_before": 72.0, "risk_after": 22.0, "reduction_pct": 69.4,
+        "secondary_risk_created": True, "max_secondary_risk": 38.5,
+    }])
+    rep = _build_report_dict(
+        "j_spike", "dashcam.mp4", pd.DataFrame(), pairs, traj, fps=10.0,
+        counterfactuals=cf, motion_info={"vfr": True, "auto_calibrated": True},
+    )
+    assert rep["total_conflicts"] == 1
+    assert rep["vfr"] is True
+    assert rep["auto_calibrated"] is True
+    assert rep["device"] in ("cpu", "cuda")
+    assert len(rep["primary_factors"]) >= 1
+    ev0 = rep["events"][0]
+    assert ev0["subtype"].startswith("vru_")
+    assert ev0["kinematic_override"] is True
+    assert "override" in ev0["reason"].lower() or "ttc" in ev0["reason"].lower()
+    assert rep["interventions"][0]["secondary_risk_created"] is True
+    assert rep["interventions"][0]["max_secondary_risk"] == 38.5
+    ta = rep["traffic_analytics"]
+    assert "volume_and_mix" in ta and "speeds_kmh" in ta and "exposure_rates" in ta
+
+    md = generate_markdown_report(rep)
+    assert "hourly_flow_rate" in md
+    assert "p85_v85" in md
+    assert "tailgating_events" in md
+    assert "conflicts_per_1k_vehicles" in md
+    assert "Compliance Violations" in md
+
+
+def test_live_endpoints_telemetry_stream_security_and_stop(tmp_path, monkeypatch):
+    import cv2
+    import json
+    from unittest.mock import MagicMock, patch
+    from traffic_conflict.server import api_server
+
+    monkeypatch.setattr(api_server, "ROOT", tmp_path)
+
+    # 1. GET /api/live-telemetry returns expected schema
+    ht = _handler(path="/api/live-telemetry")
+    ht.do_GET()
+    ht.send_response.assert_called_with(200)
+    tele = json.loads(ht.wfile.getvalue().decode("utf-8"))
+    for k in ("running", "source", "fps", "vehicles", "alerts", "recent_conflicts"):
+        assert k in tele
+
+    # 2. Path traversal outside data/ blocked with 403
+    hb = _handler(path="/api/live-stream?source=../../secret.mp4")
+    hb.do_GET()
+    hb.send_response.assert_called_with(403)
+
+    # 3. Valid real video MJPEG stream inside data/raw/videos bounded by max_frames
+    real_vid = tmp_path / "data/raw/videos/live_clip.mp4"
+    real_vid.parent.mkdir(parents=True)
+    vw = cv2.VideoWriter(str(real_vid), cv2.VideoWriter_fourcc(*"mp4v"), 10.0, (160, 120))
+    for _ in range(5):
+        vw.write(np.zeros((120, 160, 3), dtype=np.uint8))
+    vw.release()
+
+    with patch.object(api_server, "LiveConflictDetector") as mock_det_cls:
+        det = MagicMock()
+        det.current_fps = 24.5
+        det.tracks_history = {1: [{"t": 0.1}], 2: [{"t": 0.1}]}
+        det.latest_tracks = [
+            {"id": 1, "cls": "car", "conf": 0.9, "speed_kmh": 42.0, "distance_m": 11.2, "risk": 62.0, "level": "high"},
+            {"id": 2, "cls": "car", "conf": 0.88, "speed_kmh": 30.0, "distance_m": 15.2, "risk": 62.0, "level": "high"},
+        ]
+        det.ego_speed_kmh = 35.0
+        det.camera_mode = "moving"
+        det.process_frame.side_effect = lambda fr, timestamp=None: (
+            fr, [{"id_a": 1, "id_b": 2, "risk": 62.0, "level": "high", "ttc": 1.1, "distance": 4.0, "vru_involved": False}]
+        )
+        mock_det_cls.return_value = det
+
+        hs = _handler(path="/api/live-stream?source=raw/videos/live_clip.mp4&mode=fast&max_frames=2")
+        hs.do_GET()
+        hs.send_response.assert_called_with(200)
+        raw_stream = hs.wfile.getvalue()
+        assert raw_stream.count(b"--frame\r\n") == 2
+        assert b"Content-Type: image/jpeg" in raw_stream
+
+    # Telemetry reflects last streamed frame & stopped state after stream exits
+    ht2 = _handler(path="/api/live-telemetry")
+    ht2.do_GET()
+    tele2 = json.loads(ht2.wfile.getvalue().decode("utf-8"))
+    assert tele2["running"] is False
+    assert tele2["fps"] == 24.5
+    assert tele2["alerts"] == 1
+
+    # 4. POST /api/live-stop sets stop flag cleanly
+    hp = _handler(path="/api/live-stop")
+    hp.do_POST()
+    hp.send_response.assert_called_with(200)
+    assert json.loads(hp.wfile.getvalue())["stopped"] is True
+    assert api_server._LIVE_STOP_EVENT.is_set()
+    api_server._LIVE_STOP_EVENT.clear()
+
+
+def test_run_pipeline_worker_uses_auto_estimate_homography(tmp_path, monkeypatch):
+    import cv2
+    from unittest.mock import MagicMock, patch
+    from traffic_conflict.server import api_server
+
+    monkeypatch.setattr(api_server, "ROOT", tmp_path)
+    (tmp_path / "models/risk").mkdir(parents=True)
+    (tmp_path / "models/risk/gbm.joblib").write_bytes(b"stub")
+    vid = tmp_path / "clip.mp4"
+    vw = cv2.VideoWriter(str(vid), cv2.VideoWriter_fourcc(*"mp4v"), 10.0, (320, 240))
+    for _ in range(12):
+        vw.write(np.zeros((240, 320, 3), dtype=np.uint8))
+    vw.release()
+
+    custom_H = np.array([[0.05, 0.0, 0.0], [0.0, 0.05, 0.0], [0.0, -0.001, 1.0]], dtype=float)
+    tracks_df = pd.DataFrame([
+        {"scene_id": "auto_j", "frame": f, "track_id": 1, "cls": "car", "conf": 0.9, "x1": 50.0, "y1": 100.0, "x2": 100.0, "y2": 150.0}
+        for f in range(12)
+    ])
+    traj_df = pd.DataFrame([
+        {"scene_id": "auto_j", "source": "video", "frame": 0, "t": 0.0, "track_id": 1, "cls": "car",
+         "x": 1.0, "y": 1.0, "vx": 5.0, "vy": 0.0, "speed": 5.0, "accel": 0.0, "heading": 0.0, "u": 75.0, "v": 150.0}
+    ])
+
+    orig_jobs = dict(api_server.JOBS)
+    orig_reports = dict(api_server.REPORTS)
+    try:
+        with (
+            patch.object(api_server, "_get_yolo", return_value=MagicMock()),
+            patch.object(api_server, "track_video", return_value=(tracks_df, 25.0)),
+            patch.object(api_server, "detect_active_area", return_value=None),
+            patch.object(api_server, "auto_estimate_homography", return_value=custom_H) as mock_auto_h,
+            patch.object(api_server, "tracks_to_trajectories", return_value=traj_df),
+            patch.object(api_server, "_get_scorer", return_value=None),
+            patch.object(api_server, "_get_explainer", return_value=None),
+            patch.object(api_server, "analyse", return_value=(pd.DataFrame(), pd.DataFrame())),
+            patch.object(api_server, "render_video"),
+        ):
+            api_server.run_pipeline_worker("auto_j", str(vid), calib_path=None, mode="fast", speed_limit_kmh=40.0)
+        mock_auto_h.assert_called_once()
+        rep = api_server.REPORTS["auto_j"]
+        assert rep["auto_calibrated"] is True
+        assert rep["traffic_analytics"]["speeds_kmh"]["speed_limit_kmh"] == 40.0
+    finally:
+        api_server.JOBS.clear()
+        api_server.JOBS.update(orig_jobs)
+        api_server.REPORTS.clear()
+        api_server.REPORTS.update(orig_reports)
+
+
 
 
 
