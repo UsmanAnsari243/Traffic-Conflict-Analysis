@@ -1,6 +1,8 @@
 """Runs SUMO scenarios, converts FCD output into the shared trajectory format, and reads SUMO's own
 surrogate-safety (SSM) conflict log as an independent ground truth."""
+import os
 import re
+import shutil
 import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -12,13 +14,31 @@ from ..utils.config import get
 from ..utils.io import TRAJ_COLUMNS
 
 
+def _sumo_binary_and_env(name: str = "sumo") -> tuple[str, dict[str, str]]:
+    env = dict(os.environ)
+    exe = shutil.which(name)
+    if exe:
+        return exe, env
+    try:
+        import sumo  # type: ignore
+        home = Path(sumo.SUMO_HOME)
+        env.setdefault("SUMO_HOME", str(home))
+        for cand in (home / "bin" / f"{name}.exe", home / "bin" / name):
+            if cand.exists():
+                return str(cand), env
+    except ImportError:
+        pass
+    return name, env
+
+
 def run_sumo(sumocfg: str, fcd_out: str, seed: int = 42, end: int = 600,
              ssm_out: str | None = None, collision_out: str | None = None, log_out: str | None = None):
     """Run one scenario. With ssm_out, SUMO also logs conflicts (TTC, DRAC, PET) computed by its own code."""
     # SUMO resolves some output paths relative to the .sumocfg folder, so hand it absolute paths
     fcd_out, ssm_out, collision_out, log_out = (str(Path(p).resolve()) if p else None
                                                 for p in (fcd_out, ssm_out, collision_out, log_out))
-    cmd = ["sumo", "-c", sumocfg, "--fcd-output", fcd_out, "--seed", str(seed), "--end", str(end),
+    exe, env = _sumo_binary_and_env("sumo")
+    cmd = [exe, "-c", sumocfg, "--fcd-output", fcd_out, "--seed", str(seed), "--end", str(end),
            "--collision.action", "warn", "--no-step-log", "true"]
     if ssm_out:
         s = lambda k, d: str(get("simulation", "ssm", k, default=d))
@@ -30,7 +50,24 @@ def run_sumo(sumocfg: str, fcd_out: str, seed: int = 42, end: int = 600,
         cmd += ["--collision-output", collision_out]
     if log_out:
         cmd += ["--log", log_out]          # --log also keeps the warnings (emergency braking)
-    subprocess.run(cmd, check=True)
+    subprocess.run(cmd, check=True, env=env)
+
+
+def _map_sumo_vtype(vtype: str | None, is_person: bool = False) -> str:
+    if is_person:
+        return "person"
+    vt = (vtype or "").strip().lower()
+    if any(k in vt for k in ("truck", "trailer", "hgv", "lorry")):
+        return "truck"
+    if any(k in vt for k in ("bus", "coach")):
+        return "bus"
+    if any(k in vt for k in ("bicycle", "bike", "cyclist")):
+        return "bicycle"
+    if any(k in vt for k in ("motorcycle", "moto", "scooter")):
+        return "motorcycle"
+    if any(k in vt for k in ("pedestrian", "person", "ped")):
+        return "person"
+    return "car"
 
 
 def fcd_to_trajectories(fcd_xml: str, scene_id: str, step_length: float = 0.1,
@@ -42,31 +79,52 @@ def fcd_to_trajectories(fcd_xml: str, scene_id: str, step_length: float = 0.1,
         t = float(el.get("time"))
         for v in el.findall("vehicle"):
             rows.append((t, v.get("id"), float(v.get("x")), float(v.get("y")),
-                         float(v.get("speed")), float(v.get("angle")), v.get("type"), v.get("lane")))
+                         float(v.get("speed")), float(v.get("angle")), v.get("type"), v.get("lane"), False))
+        for p in el.findall("person"):
+            rows.append((t, p.get("id"), float(p.get("x")), float(p.get("y")),
+                         float(p.get("speed") or 0.0), float(p.get("angle") or 0.0),
+                         p.get("type") or "person", p.get("lane") or p.get("edge") or "", True))
         el.clear()
-    df = pd.DataFrame(rows, columns=["t", "vid", "x", "y", "speed", "angle", "vtype", "lane"])
+    if not rows:
+        return pd.DataFrame(columns=TRAJ_COLUMNS + ["lane_change"])
+
+    df = pd.DataFrame(rows, columns=["t", "vid", "x", "y", "speed", "angle", "vtype", "lane", "is_person"])
+    df["cls"] = [_map_sumo_vtype(vt, ip) for vt, ip in zip(df["vtype"], df["is_person"])]
     # SUMO angle: degrees, 0 = north, clockwise. Convert to maths heading (0 = east, CCW).
     rad = np.deg2rad(df["angle"])
     df["vx"], df["vy"] = df["speed"] * np.sin(rad), df["speed"] * np.cos(rad)
     df["heading"] = np.arctan2(df["vy"], df["vx"])
-    # SUMO x, y is the FRONT bumper; move to the vehicle centre
-    df["x"] -= np.sin(rad) * vehicle_length / 2
-    df["y"] -= np.cos(rad) * vehicle_length / 2
+    # SUMO vehicle x, y is the FRONT bumper; shift to centre (persons are already centred)
+    half_len = np.where(df["is_person"], 0.0, vehicle_length / 2.0)
+    df["x"] -= np.sin(rad) * half_len
+    df["y"] -= np.cos(rad) * half_len
     df = df.sort_values(["vid", "t"])
     df["accel"] = df.groupby("vid")["speed"].diff() / df.groupby("vid")["t"].diff()
     df["accel"] = df["accel"].fillna(0.0)
     # lane change = same road (edge), different lane index, compared with the vehicle's previous sample
-    edge = df["lane"].str.rsplit("_", n=1).str[0]
-    idx = df["lane"].str.rsplit("_", n=1).str[1].astype(int)
+    lane_s = df["lane"].fillna("").astype(str)
+    has_idx = lane_s.str.contains(r"_\d+$", regex=True)
+    edge = pd.Series(np.where(has_idx, lane_s.str.rsplit("_", n=1).str[0], lane_s), index=df.index)
+    idx = pd.to_numeric(
+        pd.Series(np.where(has_idx, lane_s.str.rsplit("_", n=1).str[1], -1), index=df.index),
+        errors="coerce",
+    ).fillna(-1).astype(int)
     prev_edge, prev_idx = edge.groupby(df["vid"]).shift(), idx.groupby(df["vid"]).shift()
-    changed = ((edge == prev_edge) & (idx != prev_idx)).astype(float)
+    changed = ((~df["is_person"]) & has_idx & (edge == prev_edge) & (idx != prev_idx)).astype(float)
     df["lane_change"] = changed.groupby(df["vid"]).transform(lambda s: s.rolling(20, min_periods=1).max())  # last 2 s
     df["frame"] = np.round(df["t"] / step_length).astype(int)
     step = max(1, round(1 / (out_hz * step_length)))
     df = df[df.frame % step == 0].copy()
-    # keep SUMO's own vehicle number as track_id so SSM / collision logs join without a lookup table
-    df["track_id"] = df["vid"].astype(int) if df["vid"].str.fullmatch(r"\d+").all() else pd.factorize(df["vid"])[0]
-    df["scene_id"], df["source"], df["cls"] = scene_id, "sumo", "car"
+    # Keep numeric SUMO vehicle IDs intact so SSM / collision logs join cleanly, offset non-numeric IDs (e.g. persons)
+    is_num = df["vid"].astype(str).str.fullmatch(r"\d+")
+    if is_num.all():
+        df["track_id"] = df["vid"].astype(int)
+    else:
+        num_vals = df.loc[is_num, "vid"].astype(int)
+        offset = int(num_vals.max()) + 10000 if len(num_vals) else 10000
+        non_num_map = {v: offset + i for i, v in enumerate(df.loc[~is_num, "vid"].unique())}
+        df["track_id"] = [int(v) if n else non_num_map[v] for v, n in zip(df["vid"], is_num)]
+    df["scene_id"], df["source"] = scene_id, "sumo"
     df["u"] = df["v"] = np.nan
     return df[TRAJ_COLUMNS + ["lane_change"]].reset_index(drop=True)
 

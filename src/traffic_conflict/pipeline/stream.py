@@ -1,7 +1,8 @@
-"""Real-time streaming conflict detection for live webcam, RTSP, or video files.
+"""Real-time SOTA streaming conflict detection for live webcam, RTSP, or video files.
 
-Runs YOLO tracking, maintains rolling vehicle trajectories, estimates velocity and
-time-to-collision (TTC), and renders a real-time Heads-Up Display (HUD) with risk scores.
+Runs single-pass or multi-scale Horizon-ROI YOLO detection + BoT-SORT/ByteTrack tracking,
+live optical-flow camera odometry, confidence-weighted category voting, metric auto-scaling,
+2D surrogate safety risk scoring, and renders a live HUD with per-object category, speed & distance.
 """
 from __future__ import annotations
 
@@ -20,17 +21,44 @@ except ImportError:
     YOLO = None
 
 from ..metrics.pairs import build_pairs
+from ..risk.evt import enrich_safety_indicators
 from ..risk.features import add_features
 from ..risk.scorer import MLScorer, kinematic_adjust, risk_tier, rule_score
-from ..tracking.tracker import VEHICLE_CLASSES
-from ..trajectory.calibration import default_homography
+from ..tracking.tracker import (
+    MultiScaleTrafficDetector,
+    VEHICLE_CLASSES,
+    VRU_CLASSES,
+    deduplicate_overlapping_tracks,
+    fuse_rider_tracks,
+    get_device_spec,
+    normalize_class_name,
+    resolve_model_class_ids,
+    resolve_profile_spec,
+    resolve_weights,
+)
+from ..trajectory.calibration import (
+    default_homography,
+    derotate_points,
+    estimate_frame_roll,
+    homography_horizon_y,
+    pixels_to_metres,
+)
+from ..trajectory.motion import (
+    EGO_TRACK_ID,
+    MAX_SPEED_MPS,
+    SCALE_LIMITS,
+    VEHICLE_WIDTH_M,
+    _grid_road_features,
+    is_ego_box,
+)
+from ..utils.config import get
 
 # BGR color palette
 COLORS = {
     "safe": (80, 200, 100),       # Green
-    "low": (0, 220, 255),        # Cyan / Yellow
-    "medium": (0, 150, 255),     # Orange
-    "high": (50, 50, 240),       # Red
+    "low": (0, 220, 255),         # Yellow/Amber
+    "medium": (0, 150, 255),      # Orange
+    "high": (50, 50, 240),        # Crimson Red
 }
 
 
@@ -39,26 +67,75 @@ class LiveConflictDetector:
 
     def __init__(
         self,
-        weights: str = "models/detector/yolov8n.pt",
+        weights: str | None = None,
         homography: np.ndarray | None = None,
         model_path: str | None = "models/risk/gbm.joblib",
-        conf: float = 0.35,
+        conf: float | None = None,
         history_len: int = 30,
         fps_default: float = 25.0,
+        tracker: str | None = None,
+        imgsz: int | None = None,
+        prefer_exported: bool | None = None,
+        mode: str | None = None,
+        multiscale: bool | None = None,
+        auto_scale: bool = True,
     ):
-        self.conf = conf
+        spec = resolve_profile_spec(mode) if mode is not None else None
+        self.mode = spec["profile"] if spec else "custom"
+        self.conf = float(conf if conf is not None else (spec["conf"] if spec else 0.20))
         self.history_len = history_len
         self.fps = fps_default
         self.homography = homography
+        self._user_homography = homography is not None
+        self.auto_scale = bool(auto_scale) and (homography is None)
+        self._metric_scale = 1.0
+        self._scale_samples: list[tuple[int, str, float]] = []
+        self._scale_locked = False
+        self.imgsz = int(imgsz if imgsz is not None else (spec["imgsz"] if spec else 640))
+        self.multiscale = bool(multiscale if multiscale is not None else (spec["multiscale"] if spec else False))
 
-        # Load YOLO tracker
+        if tracker is None:
+            if spec is not None:
+                self.tracker = spec["tracker"]
+            else:
+                trk = str(get("tracking", "tracker", default="botsort"))
+                self.tracker = trk if trk.endswith(".yaml") else f"{trk}.yaml"
+        else:
+            self.tracker = tracker if str(tracker).endswith(".yaml") else f"{tracker}.yaml"
+
+        if weights is not None:
+            resolved_weights = resolve_weights(weights, prefer_exported=prefer_exported, prefer_finetuned=False)
+        elif spec is not None:
+            resolved_weights = resolve_weights(spec["weights"], prefer_exported=prefer_exported, prefer_finetuned=False)
+        else:
+            resolved_weights = resolve_weights("models/detector/yolo26n.pt", prefer_exported=prefer_exported)
+
+        self.device_spec = get_device_spec(resolved_weights)
+
         if YOLO is None:
             raise ImportError("ultralytics is required for LiveConflictDetector. Install with: pip install ultralytics")
         try:
-            self.detector = YOLO(weights)
+            self.detector = YOLO(resolved_weights)
         except Exception:
-            # Fall back to base yolov8n downloaded by ultralytics
-            self.detector = YOLO("yolov8n.pt")
+            fallback_w = resolve_weights("yolo11n.pt", prefer_exported=prefer_exported, prefer_finetuned=False)
+            self.device_spec = get_device_spec(fallback_w)
+            self.detector = YOLO(fallback_w)
+
+        self._target_cls_ids, self._id_to_name = resolve_model_class_ids(self.detector)
+        self._ms_detector: MultiScaleTrafficDetector | None = None
+        if self.multiscale:
+            try:
+                self._ms_detector = MultiScaleTrafficDetector(
+                    self.detector,
+                    tracker_cfg=self.tracker,
+                    conf=self.conf,
+                    imgsz=self.imgsz,
+                    multiscale=True,
+                    device_spec=self.device_spec,
+                )
+            except Exception:
+                self._ms_detector = None
+                self.multiscale = False
 
         # Load ML Scorer if present
         self.ml_scorer = None
@@ -68,10 +145,24 @@ class LiveConflictDetector:
             except Exception:
                 self.ml_scorer = None
 
-        # State: track_id -> deque of dict(t, x, y, gx, gy)
+        # Per-track rolling kinematic & category voting state
         self.tracks_history: dict[int, collections.deque] = collections.defaultdict(
             lambda: collections.deque(maxlen=self.history_len)
         )
+        self._cls_votes: dict[int, dict[str, float]] = collections.defaultdict(dict)
+        self._recent_frames: collections.deque[list[dict[str, Any]]] = collections.deque(maxlen=5)
+        self._ego_masks: collections.deque[tuple[int, int, int, int]] = collections.deque(maxlen=32)
+
+        # Rolling live optical-flow camera odometry state
+        self._prev_gray_small: np.ndarray | None = None
+        self._prev_odo_ts: float | None = None
+        self._pose_a = 0.0
+        self._pose_tx = 0.0
+        self._pose_ty = 0.0
+        self.ego_speed_kmh: float | None = None
+        self.camera_mode = "static"
+        self.latest_tracks: list[dict[str, Any]] = []
+
         self.last_time = time.time()
         self.frame_count = 0
         self.current_fps = fps_default
@@ -79,21 +170,213 @@ class LiveConflictDetector:
     def pixel_to_world(self, px: float, py: float) -> tuple[float, float]:
         """Convert image pixel coordinate to ground-plane world coordinate (metres)."""
         if self.homography is None:
-            # Same generic road perspective as uploaded videos (a flat 5 cm/pixel ignored perspective, so a far
-            # car looked as slow as a near one). Built from the first frame's size.
             w, h = getattr(self, "_frame_size", (1280, 720))
             self.homography = default_homography(w, h)
         pt = np.array([[[px, py]]], dtype=np.float32)
         transformed = cv2.perspectiveTransform(pt, self.homography)[0][0]
         return float(transformed[0]), float(transformed[1])
 
+    def _vote_track_class(self, tid: int, raw_cls: str, conf: float, box: tuple[float, float, float, float]) -> str:
+        """Confidence-weighted rolling vote stabilizes vehicle categories across frames."""
+        canon = normalize_class_name(raw_cls) or str(raw_cls).lower()
+        bw = max(1.0, box[2] - box[0])
+        bh = max(1.0, box[3] - box[1])
+        w_vote = (max(float(conf), 0.05) ** 2) * float(np.sqrt(min(bw * bh, 250_000.0)))
+        if not hasattr(self, "_cls_votes"):
+            self._cls_votes = collections.defaultdict(dict)
+        votes = self._cls_votes[tid]
+        # Decay slowly so genuine late clear views can correct blurry distant labels
+        for k in list(votes.keys()):
+            votes[k] *= 0.94
+        votes[canon] = votes.get(canon, 0.0) + w_vote
+        return max(votes.items(), key=lambda kv: kv[1])[0]
+
+    def _maybe_calibrate_scale(self, dets: list[dict[str, Any]], w: int, h: int) -> None:
+        """Update metric scale once from reliable non-oblique mid-field vehicle boxes."""
+        if not getattr(self, "auto_scale", False) or getattr(self, "_scale_locked", False):
+            return
+        if self.homography is None:
+            return
+        v_h = homography_horizon_y(self.homography, w)
+        min_y2 = 0.42 * h
+        if v_h is not None and 0.0 < v_h < 0.70 * h:
+            min_y2 = max(0.18 * h, float(v_h) + 0.06 * h)
+
+        for d in dets:
+            cls_s = str(d["cls"]).lower()
+            w_m = VEHICLE_WIDTH_M.get(cls_s)
+            if w_m is None or cls_s == "person":
+                continue
+            x1, y1, x2, y2 = d["x1"], d["y1"], d["x2"], d["y2"]
+            bw, bh = x2 - x1, y2 - y1
+            if x1 <= 4 or x2 >= w - 4 or y2 >= h - 4 or y2 <= min_y2:
+                continue
+            if bw < max(18.0, 0.024 * w) or bw > 0.35 * w:
+                continue
+            ar = bh / max(bw, 1.0)
+            if not (0.68 <= ar <= 1.65):
+                continue
+            pa = self.pixel_to_world(x1, y2)
+            pb = self.pixel_to_world(x2, y2)
+            span = float(np.hypot(pb[0] - pa[0], pb[1] - pa[1]))
+            if span > 0.2:
+                self._scale_samples.append((int(d["track_id"]), cls_s, float(w_m / span)))
+
+        distinct_tracks = {s[0] for s in self._scale_samples}
+        if len(distinct_tracks) >= 3 or len(self._scale_samples) >= 24:
+            vals = np.array([s[2] for s in self._scale_samples], dtype=float)
+            s_med = float(np.clip(np.median(vals), *SCALE_LIMITS))
+            if abs(s_med - 1.0) > 0.05:
+                self.homography = np.diag([s_med, s_med, 1.0]) @ self.homography
+                self._metric_scale = s_med
+            self._scale_locked = True
+
+    def _update_live_odometry(
+        self,
+        frame: np.ndarray,
+        timestamp: float,
+        all_boxes: list[tuple[float, float, float, float]],
+    ) -> tuple[float, float, float]:
+        """Estimate live moving-camera host velocity via sparse optical flow outside vehicle/cockpit boxes."""
+        if self.homography is None or getattr(frame, "size", 0) == 0:
+            return 0.0, 0.0, 0.0
+        h, w = frame.shape[:2]
+        flow_scale = min(1.0, 480.0 / max(w, 1))
+        fw = max(64, int(round(w * flow_scale)))
+        fh = max(64, int(round(h * flow_scale)))
+        fx, fy = fw / float(w), fh / float(h)
+        small = cv2.resize(frame, (fw, fh), interpolation=cv2.INTER_AREA) if (w != fw or h != fh) else frame
+        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+
+        prev_gray = getattr(self, "_prev_gray_small", None)
+        prev_ts = getattr(self, "_prev_odo_ts", None)
+        self._prev_gray_small = gray
+        self._prev_odo_ts = timestamp
+        if prev_gray is None or prev_ts is None:
+            return 0.0, 0.0, 0.0
+        dt = float(timestamp - prev_ts)
+        if dt <= 1e-4 or dt > 0.5:
+            return 0.0, 0.0, 0.0
+
+        mask = np.full((fh, fw), 255, np.uint8)
+        for bx1, by1, bx2, by2 in all_boxes:
+            mask[
+                max(0, int(by1 * fy) - 4):min(fh, int(by2 * fy) + 4),
+                max(0, int(bx1 * fx) - 4):min(fw, int(bx2 * fx) + 4),
+            ] = 0
+        for ex1, ey1, ex2, ey2 in getattr(self, "_ego_masks", ()):
+            y_top = max(int(0.65 * fh), int(ey1 * fy) - 6)
+            y_bot = min(fh, int(ey2 * fy) + 6)
+            if y_bot > y_top:
+                mask[
+                    y_top:y_bot,
+                    max(0, int(ex1 * fx) - 6):min(fw, int(ex2 * fx) + 6),
+                ] = 0
+
+        v_h = homography_horizon_y(self.homography, w)
+        r0 = 0.36
+        if v_h is not None and 0.0 < v_h < 0.70 * h:
+            r0 = max(0.20, min(0.75, float(v_h / h) + 0.04))
+        ry0, ry1 = int(r0 * fh), int(0.90 * fh)
+        rx0, rx1 = int(0.05 * fw), int(0.95 * fw)
+        road_mask = np.zeros_like(mask)
+        road_mask[ry0:ry1, rx0:rx1] = 255
+        road_mask = cv2.bitwise_and(mask, road_mask)
+
+        pts_g = cv2.goodFeaturesToTrack(gray, maxCorners=260, qualityLevel=0.005, minDistance=6, mask=road_mask)
+        pts_grid = _grid_road_features(gray, mask, ry0, ry1, rx0, rx1, min_dist=4)
+        if pts_g is not None and len(pts_g) and len(pts_grid):
+            pts = np.vstack([pts_g.reshape(-1, 2), pts_grid.reshape(-1, 2)]).reshape(-1, 1, 2)
+        elif len(pts_grid):
+            pts = pts_grid
+        else:
+            pts = pts_g
+        if pts is None or len(pts) < 8:
+            return 0.0, 0.0, 0.0
+        p1, st1, _ = cv2.calcOpticalFlowPyrLK(prev_gray, gray, pts, None, winSize=(19, 19), maxLevel=4)
+        p0_back, st0, _ = cv2.calcOpticalFlowPyrLK(gray, prev_gray, p1, None, winSize=(19, 19), maxLevel=4)
+        fb_err = np.hypot(*(pts.reshape(-1, 2) - p0_back.reshape(-1, 2)).T)
+        good = (st1.ravel() == 1) & (st0.ravel() == 1) & (fb_err <= 1.5)
+        if int(good.sum()) < 8:
+            return 0.0, 0.0, 0.0
+
+        a_f = pts.reshape(-1, 2)[good]
+        b_f = p1.reshape(-1, 2)[good]
+        a_px = a_f / np.array([fx, fy], dtype=np.float32)
+        b_px = b_f / np.array([fx, fy], dtype=np.float32)
+
+        roll_now = estimate_frame_roll(gray, vp_y=(float(v_h) * fy if (v_h is not None and 0.0 < v_h < 0.70 * h) else None))
+        roll_prev = getattr(self, "_prev_odo_roll", 0.0)
+        self._prev_odo_roll = roll_now
+        cx_f, cy_f = 0.5 * w, 0.5 * h
+        a_w = derotate_points(a_px, cx_f, cy_f, roll_prev) if abs(roll_prev) > 0.025 else a_px
+        b_w = derotate_points(b_px, cx_f, cy_f, roll_now) if abs(roll_now) > 0.025 else b_px
+
+        ga = cv2.perspectiveTransform(a_w.reshape(-1, 1, 2).astype(np.float32), self.homography).reshape(-1, 2)
+        gb = cv2.perspectiveTransform(b_w.reshape(-1, 1, 2).astype(np.float32), self.homography).reshape(-1, 2)
+        fin = np.isfinite(ga).all(1) & np.isfinite(gb).all(1)
+        if int(fin.sum()) < 8:
+            return 0.0, 0.0, 0.0
+        ga, gb, a_px_fin, b_px_fin = ga[fin], gb[fin], a_px[fin], b_px[fin]
+
+        dy_w = ga[:, 1] - gb[:, 1]
+        dx_w = ga[:, 0] - gb[:, 0]
+        disp_px = np.hypot(*(b_px_fin - a_px_fin).T)
+        mov_cand = (
+            (dy_w >= 2.2 * dt)
+            & (dy_w <= MAX_SPEED_MPS * dt)
+            & (np.abs(dx_w) <= np.maximum(1.2, 0.85 * dy_w))
+            & (disp_px >= 0.65 / max(flow_scale, 0.5))
+        )
+        n_left = int((mov_cand & (a_px_fin[:, 0] < 0.45 * w)).sum())
+        n_right = int((mov_cand & (a_px_fin[:, 0] > 0.55 * w)).sum())
+        if int(mov_cand.sum()) >= 8 and n_left >= 2 and n_right >= 2:
+            ga, gb = ga[mov_cand], gb[mov_cand]
+
+        M, inl = cv2.estimateAffinePartial2D(
+            ga.astype(np.float32), gb.astype(np.float32),
+            method=cv2.RANSAC, ransacReprojThreshold=0.5, maxIters=300,
+        )
+        if M is None or inl is None or int(inl.sum()) < 6:
+            return 0.0, 0.0, 0.0
+        angle = float(np.arctan2(M[1, 0], M[0, 0]))
+        c_a, s_a = np.cos(angle), np.sin(angle)
+        inl_m = inl.ravel() == 1
+        t_vec = np.median(gb[inl_m] - ga[inl_m] @ np.array([[c_a, -s_a], [s_a, c_a]]).T, axis=0)
+        step_speed = float(np.hypot(*t_vec)) / dt
+        if step_speed > MAX_SPEED_MPS or abs(angle) > 0.25:
+            return 0.0, 0.0, 0.0
+
+        # Camera forward world velocity = -R^T * t_vec / dt
+        vx_cam = -float(c_a * t_vec[0] + s_a * t_vec[1]) / dt
+        vy_cam = -float(-s_a * t_vec[0] + c_a * t_vec[1]) / dt
+        spd_kmh = float(np.hypot(vx_cam, vy_cam)) * 3.6
+        if spd_kmh > 3.6:
+            self.camera_mode = "moving"
+            self.ego_speed_kmh = spd_kmh if self.ego_speed_kmh is None else (0.75 * self.ego_speed_kmh + 0.25 * spd_kmh)
+        elif self.ego_speed_kmh is None:
+            self.camera_mode = "static"
+        else:
+            self.ego_speed_kmh = 0.85 * self.ego_speed_kmh
+        return float(vx_cam), float(vy_cam), float(step_speed)
+
+    def _world_origin(self, w: int, h: int) -> tuple[float, float]:
+        ox, oy = self.pixel_to_world(w * 0.5, h * 0.95)
+        if np.isfinite(ox) and np.isfinite(oy):
+            return ox, oy
+        return 0.0, 0.0
+
     def process_frame(
         self, frame: np.ndarray, timestamp: float | None = None
     ) -> tuple[np.ndarray, list[dict[str, Any]]]:
         """Process a single frame: detect, track, compute kinematics & TTC, render HUD."""
         self.frame_count += 1
+        h_img, w_img = frame.shape[:2]
         if not hasattr(self, "_frame_size"):
-            self._frame_size = (frame.shape[1], frame.shape[0])
+            self._frame_size = (w_img, h_img)
+        if self.homography is None:
+            self.homography = default_homography(w_img, h_img)
+
         t_now = time.time()
         dt = t_now - self.last_time
         if dt > 0:
@@ -103,57 +386,184 @@ class LiveConflictDetector:
         if timestamp is None:
             timestamp = self.frame_count / max(self.fps, 1.0)
 
-        # 1. Run YOLO + ByteTrack
-        results = self.detector.track(
-            source=frame,
-            persist=True,
-            conf=self.conf,
-            classes=list(VEHICLE_CLASSES),
-            tracker="bytetrack.yaml",
-            verbose=False,
-        )[0]
+        # 1. Run SOTA Multi-Scale or Single-Pass YOLO + BoT-SORT/ByteTrack
+        frame_dets: list[dict[str, Any]] = []
+        raw_boxes_all: list[tuple[float, float, float, float]] = []
 
+        if getattr(self, "_ms_detector", None) is not None and self.multiscale:
+            raw_dets = self._ms_detector.detect_and_track(frame)
+            for d in raw_dets:
+                x1, y1, x2, y2 = float(d["x1"]), float(d["y1"]), float(d["x2"]), float(d["y2"])
+                raw_boxes_all.append((x1, y1, x2, y2))
+                if is_ego_box(x1, y1, x2, y2, w_img, h_img):
+                    self._ego_masks.append((x1, y1, x2, y2))
+                    continue
+                frame_dets.append({"scene_id": "live", "frame": self.frame_count, **d})
+        else:
+            tracker_name = getattr(self, "tracker", "botsort.yaml")
+            imgsz_val = int(getattr(self, "imgsz", 640))
+            dev_spec = getattr(self, "device_spec", get_device_spec())
+            cls_ids = getattr(self, "_target_cls_ids", list(VEHICLE_CLASSES))
+            id_to_name = getattr(self, "_id_to_name", VEHICLE_CLASSES)
+            results = self.detector.track(
+                source=frame,
+                persist=True,
+                conf=self.conf,
+                imgsz=imgsz_val,
+                classes=cls_ids,
+                tracker=tracker_name,
+                device=dev_spec["device"],
+                half=dev_spec["half"],
+                verbose=False,
+            )[0]
+
+            if results.boxes is not None and results.boxes.id is not None:
+                ids = results.boxes.id.int().tolist()
+                xyxy = results.boxes.xyxy.tolist()
+                classes = results.boxes.cls.int().tolist()
+                raw_confs = getattr(results.boxes, "conf", None)
+                confs = raw_confs.tolist() if raw_confs is not None else []
+                if not isinstance(confs, list) or len(confs) != len(ids):
+                    confs = [1.0] * len(ids)
+
+                for tid, (x1, y1, x2, y2), c, cf in zip(ids, xyxy, classes, confs):
+                    raw_boxes_all.append((float(x1), float(y1), float(x2), float(y2)))
+                    if is_ego_box(x1, y1, x2, y2, w_img, h_img):
+                        if not hasattr(self, "_ego_masks"):
+                            self._ego_masks = collections.deque(maxlen=32)
+                        self._ego_masks.append((float(x1), float(y1), float(x2), float(y2)))
+                        continue
+                    c_name = id_to_name.get(int(c), normalize_class_name(VEHICLE_CLASSES.get(int(c), "car")) or "car")
+                    frame_dets.append({
+                        "scene_id": "live",
+                        "frame": self.frame_count,
+                        "track_id": int(tid),
+                        "cls": c_name,
+                        "conf": float(cf),
+                        "x1": float(x1),
+                        "y1": float(y1),
+                        "x2": float(x2),
+                        "y2": float(y2),
+                    })
+
+        if not hasattr(self, "_recent_frames"):
+            self._recent_frames = collections.deque(maxlen=5)
+        self._recent_frames.append(frame_dets)
+
+        kept_dets = frame_dets
+        if len(frame_dets) >= 2 and len(self._recent_frames) >= 3:
+            win_rows = [row for fr_rows in self._recent_frames for row in fr_rows]
+            win_df = pd.DataFrame(win_rows)
+            if not win_df.empty and win_df["track_id"].nunique() >= 2:
+                win_df = deduplicate_overlapping_tracks(win_df, min_shared=3)
+                win_df = fuse_rider_tracks(win_df, min_shared=3)
+                cur_df = win_df[win_df["frame"] == self.frame_count]
+                kept_dets = cur_df.to_dict("records")
+                kept_ids = {int(d["track_id"]) for d in kept_dets}
+                for dropped_tid in ({int(d["track_id"]) for d in frame_dets} - kept_ids):
+                    self.tracks_history.pop(dropped_tid, None)
+
+        # Auto-calibrate metric scale once from reliable vehicle widths & track live odometry
+        self._maybe_calibrate_scale(kept_dets, w_img, h_img)
+        vx_cam, vy_cam, _ = self._update_live_odometry(frame, timestamp, raw_boxes_all)
+        origin_x, origin_y = self._world_origin(w_img, h_img)
+
+        v_h = homography_horizon_y(self.homography, w_img) if self.homography is not None else None
+        min_v_clamp = (max(0.08, min(0.65, float(v_h / h_img) + 0.02)) * h_img) if (v_h is not None and 0 < v_h < 0.7 * h_img) else (0.35 * h_img)
+
+        roll_now = float(getattr(self, "_prev_odo_roll", 0.0))
+        moving_fast = self.camera_mode == "moving" and (self.ego_speed_kmh or 0.0) > 12.0
         active_vehicles: dict[int, dict[str, Any]] = {}
-        if results.boxes is not None and results.boxes.id is not None:
-            ids = results.boxes.id.int().tolist()
-            xyxy = results.boxes.xyxy.tolist()
-            classes = results.boxes.cls.int().tolist()
+        for det in kept_dets:
+            tid = int(det["track_id"])
+            x1, y1, x2, y2 = det["x1"], det["y1"], det["x2"], det["y2"]
+            cx = (x1 + x2) / 2.0
+            uv_pt = np.array([[cx, y2]], dtype=float)
+            if abs(roll_now) > 0.025:
+                uv_pt = derotate_points(uv_pt, 0.5 * w_img, 0.5 * h_img, roll_now)
+            bottom_y = max(float(uv_pt[0, 1]), min_v_clamp)
+            gx, gy = self.pixel_to_world(float(uv_pt[0, 0]), bottom_y)
+            dist_m = float(np.hypot(gx - origin_x, gy - origin_y)) if (np.isfinite(gx) and np.isfinite(gy)) else 0.0
 
-            for tid, (x1, y1, x2, y2), c in zip(ids, xyxy, classes):
-                # Bottom-center represents ground contact point
-                cx = (x1 + x2) / 2.0
-                bottom_y = y2
-                gx, gy = self.pixel_to_world(cx, bottom_y)
+            cls_stable = self._vote_track_class(tid, str(det["cls"]), float(det.get("conf", 0.5)), (x1, y1, x2, y2))
 
-                hist = self.tracks_history[tid]
-                hist.append({"t": timestamp, "px": cx, "py": bottom_y, "gx": gx, "gy": gy})
+            hist = self.tracks_history[tid]
+            prev_heading = hist[-1].get("heading") if hist else None
+            hist.append({"t": timestamp, "px": cx, "py": y2, "gx": gx, "gy": gy, "heading": prev_heading})
+            if moving_fast and len(hist) >= 10:
+                px_arr = np.array([p["px"] for p in hist], dtype=float)
+                py_arr = np.array([p["py"] for p in hist], dtype=float)
+                in_cockpit = (y2 >= 0.68 * h_img) or (abs(cx - 0.5 * w_img) >= 0.25 * w_img and y2 >= 0.46 * h_img)
+                if in_cockpit and np.ptp(px_arr) < 0.045 * w_img and np.ptp(py_arr) < 0.05 * h_img:
+                    self.tracks_history.pop(tid, None)
+                    continue
 
-                # Compute instantaneous velocity (m/s)
-                vx, vy, speed, accel = 0.0, 0.0, 0.0, 0.0
-                if len(hist) >= 3:
-                    p_old = hist[0]
-                    dt_hist = timestamp - p_old["t"]
-                    if dt_hist > 0.05:
-                        vx = (gx - p_old["gx"]) / dt_hist
-                        vy = (gy - p_old["gy"]) / dt_hist
-                        speed = float(np.hypot(vx, vy))
-                    p_mid = hist[len(hist) // 2]
-                    if p_mid.get("speed") is not None and timestamp - p_mid["t"] > 0.2:
-                        accel = (speed - p_mid["speed"]) / (timestamp - p_mid["t"])
-                hist[-1]["speed"] = speed if len(hist) >= 3 else None   # not yet measurable
+            # Recency-weighted velocity in camera frame + camera ground motion for true world speed
+            vx_rel, vy_rel, accel = 0.0, 0.0, 0.0
+            win_k = min(len(hist), max(4, int(round(0.45 * self.fps))))
+            if win_k >= 3:
+                recent = list(hist)[-win_k:]
+                ts = np.array([p["t"] for p in recent], dtype=float)
+                xs = np.array([p["gx"] for p in recent], dtype=float)
+                ys = np.array([p["gy"] for p in recent], dtype=float)
+                if ts[-1] - ts[0] > 0.04:
+                    wts = np.linspace(0.4, 1.0, len(ts))
+                    wt_sum = float(wts.sum())
+                    t_m = float(np.dot(wts, ts) / wt_sum)
+                    x_m = float(np.dot(wts, xs) / wt_sum)
+                    y_m = float(np.dot(wts, ys) / wt_sum)
+                    dt_c = ts - t_m
+                    denom = float(np.dot(wts * dt_c, dt_c))
+                    if denom > 1e-9:
+                        vx_rel = float(np.dot(wts * dt_c, xs - x_m) / denom)
+                        vy_rel = float(np.dot(wts * dt_c, ys - y_m) / denom)
+                prev_vs = [(p["t"], p["vx"], p["vy"]) for p in recent[:-1] if p.get("vx") is not None]
+                if prev_vs:
+                    t_p, vx_p, vy_p = prev_vs[0]
+                    dt_acc = timestamp - t_p
+                    if dt_acc > 0.08:
+                        ax_e = (vx_rel + vx_cam - vx_p) / dt_acc
+                        ay_e = (vy_rel + vy_cam - vy_p) / dt_acc
+                        sp_now = float(np.hypot(vx_rel + vx_cam, vy_rel + vy_cam))
+                        if sp_now > 0.3:
+                            accel = float(np.clip(((vx_rel + vx_cam) * ax_e + (vy_rel + vy_cam) * ay_e) / sp_now, -12.0, 8.0))
 
-                active_vehicles[tid] = {
-                    "accel": accel,
-                    "box": (int(x1), int(y1), int(x2), int(y2)),
-                    "class": VEHICLE_CLASSES.get(c, "vehicle"),
-                    "gx": gx,
-                    "gy": gy,
-                    "vx": vx,
-                    "vy": vy,
-                    "speed": speed,
-                    "risk_level": "safe",
-                    "max_risk": 0.0,
-                }
+            vx = vx_rel + vx_cam
+            vy = vy_rel + vy_cam
+            speed = float(np.hypot(vx, vy))
+            if speed > MAX_SPEED_MPS:
+                scale_v = MAX_SPEED_MPS / speed
+                vx *= scale_v
+                vy *= scale_v
+                speed = MAX_SPEED_MPS
+
+            if speed > 0.5:
+                heading = float(np.arctan2(vy, vx))
+            elif prev_heading is not None:
+                heading = float(prev_heading)
+            else:
+                heading = 0.0
+            hist[-1]["vx"] = vx if win_k >= 3 else None
+            hist[-1]["vy"] = vy if win_k >= 3 else None
+            hist[-1]["speed"] = speed if win_k >= 3 else None
+            hist[-1]["heading"] = heading
+
+            active_vehicles[tid] = {
+                "accel": accel,
+                "box": (int(x1), int(y1), int(x2), int(y2)),
+                "class": cls_stable,
+                "conf": float(det.get("conf", 0.5)),
+                "vru": cls_stable in VRU_CLASSES,
+                "gx": gx,
+                "gy": gy,
+                "vx": vx,
+                "vy": vy,
+                "speed": speed,
+                "distance_m": round(min(dist_m, 250.0), 1),
+                "heading": heading,
+                "risk_level": "safe",
+                "max_risk": 0.0,
+            }
 
         # Clean stale tracks
         active_ids = set(active_vehicles.keys())
@@ -161,19 +571,30 @@ class LiveConflictDetector:
         for tid in stale_ids:
             if len(self.tracks_history[tid]) and (timestamp - self.tracks_history[tid][-1]["t"] > 2.0):
                 del self.tracks_history[tid]
+                self._cls_votes.pop(tid, None)
 
-        # 2. Pairwise conflict analysis: the SAME pair geometry, features, model and physical gate as the
-        # uploaded-video pipeline (metrics.pairs -> risk.features -> scorer -> kinematic_adjust), so a live
-        # view and an upload of the same footage agree. (This used to hand-build a feature row with TTC capped
-        # at 5 s instead of the trained 10 s and heading / lateral / braking features left at 0.)
+        # 2. Pairwise conflict analysis (including host ego vehicle when moving!)
         conflicts: list[dict[str, Any]] = []
-        rows = [{"scene_id": "live", "frame": self.frame_count, "t": timestamp, "track_id": tid,
-                 "x": v["gx"], "y": v["gy"], "vx": v["vx"], "vy": v["vy"], "speed": v["speed"],
-                 "accel": v["accel"],
-                 "heading": float(np.arctan2(v["vy"], v["vx"])) if v["speed"] > 0.5 else np.pi / 2}
-                for tid, v in active_vehicles.items()]
+        rows = [
+            {
+                "scene_id": "live", "frame": self.frame_count, "t": timestamp, "track_id": tid,
+                "cls": v["class"], "x": v["gx"], "y": v["gy"], "vx": v["vx"], "vy": v["vy"],
+                "speed": v["speed"], "accel": v["accel"], "heading": v["heading"],
+            }
+            for tid, v in active_vehicles.items()
+        ]
+        if self.camera_mode == "moving" and self.ego_speed_kmh and self.ego_speed_kmh > 5.0 and len(rows) >= 1:
+            ego_spd_mps = float(self.ego_speed_kmh) / 3.6
+            ego_hdg = float(np.arctan2(vy_cam, vx_cam)) if np.hypot(vx_cam, vy_cam) > 0.5 else (0.5 * np.pi)
+            rows.append({
+                "scene_id": "live", "frame": self.frame_count, "t": timestamp, "track_id": EGO_TRACK_ID,
+                "cls": "ego_vehicle", "x": origin_x, "y": origin_y,
+                "vx": vx_cam, "vy": vy_cam, "speed": ego_spd_mps, "accel": 0.0, "heading": ego_hdg,
+            })
+
         pairs = add_features(build_pairs(pd.DataFrame(rows), max_dist=35.0)) if len(rows) >= 2 else pd.DataFrame()
         if len(pairs):
+            pairs = enrich_safety_indicators(pairs)
             risk = rule_score(pairs).to_numpy()
             if self.ml_scorer is not None:
                 try:
@@ -184,14 +605,40 @@ class LiveConflictDetector:
             for p in pairs.itertuples():
                 id_a, id_b, r = int(p.track_id_a), int(p.track_id_b), float(p.risk)
                 level = risk_tier(r)
+                is_vru = bool(getattr(p, "vru_involved", False))
                 if level != "safe":
-                    conflicts.append({"id_a": id_a, "id_b": id_b, "risk": r, "level": level,
-                                      "ttc": float(p.ttc_2d), "distance": float(p.distance),
-                                      "closing_speed": float(p.closing_speed)})
+                    conflicts.append({
+                        "id_a": id_a,
+                        "id_b": id_b,
+                        "risk": r,
+                        "level": level,
+                        "ttc": float(p.ttc_2d),
+                        "distance": float(p.distance),
+                        "closing_speed": float(p.closing_speed),
+                        "psd": float(getattr(p, "psd", 99.0)),
+                        "delta_v_kmh": float(getattr(p, "delta_v_kmh", 0.0)),
+                        "vru_involved": is_vru,
+                    })
                 for tid in (id_a, id_b):
-                    if r > active_vehicles[tid]["max_risk"]:
+                    if tid in active_vehicles and r > active_vehicles[tid]["max_risk"]:
                         active_vehicles[tid]["max_risk"] = r
                         active_vehicles[tid]["risk_level"] = level
+
+        self.latest_tracks = sorted(
+            [
+                {
+                    "id": int(tid),
+                    "cls": v["class"],
+                    "conf": round(float(v.get("conf", 0.5)), 2),
+                    "speed_kmh": round(float(v["speed"]) * 3.6, 1),
+                    "distance_m": float(v["distance_m"]),
+                    "risk": round(float(v["max_risk"]), 1),
+                    "level": str(v["risk_level"]),
+                }
+                for tid, v in active_vehicles.items()
+            ],
+            key=lambda x: (-x["risk"], x["distance_m"]),
+        )
 
         # 3. Render HUD and Overlays on frame
         annotated = self._render_hud(frame.copy(), active_vehicles, conflicts)
@@ -203,7 +650,7 @@ class LiveConflictDetector:
         vehicles: dict[int, dict[str, Any]],
         conflicts: list[dict[str, Any]],
     ) -> np.ndarray:
-        """Render trajectory tails, bounding boxes, labels, and top warning alert bar."""
+        """Render trajectory tails, boxes with category/speed/distance, and telemetry bar."""
         h, w = img.shape[:2]
 
         # Draw trajectory tails
@@ -214,26 +661,29 @@ class LiveConflictDetector:
                 color = COLORS.get(v["risk_level"], COLORS["safe"])
                 cv2.polylines(img, [pts], isClosed=False, color=color, thickness=2, lineType=cv2.LINE_AA)
 
-        # Draw bounding boxes and vehicle labels
+        # Draw bounding boxes and vehicle labels (category + speed + distance)
+        font_scale = 0.44 if w < 900 else 0.50
         for tid, v in vehicles.items():
             x1, y1, x2, y2 = v["box"]
             color = COLORS.get(v["risk_level"], COLORS["safe"])
             thick = 3 if v["risk_level"] in ("high", "medium") else 2
-
             cv2.rectangle(img, (x1, y1), (x2, y2), color, thick)
 
             speed_kmh = v["speed"] * 3.6
-            label = f"#{tid} {v['class']} | {speed_kmh:.0f} km/h"
-            (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
+            vru_tag = " [VRU]" if v.get("vru", v["class"] in VRU_CLASSES) else ""
+            dist_val = float(v.get("distance_m", 0.0))
+            dist_str = f" | {dist_val:.1f}m" if dist_val > 0 else ""
+            spd_str = "PARKED" if speed_kmh < 2.0 else f"{speed_kmh:.0f} km/h"
+            label = f"#{tid} {v['class'].title()}{vru_tag} | {spd_str}{dist_str}"
+            (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, font_scale, 1)
 
-            # Badge background
-            cv2.rectangle(img, (x1, max(0, y1 - th - 8)), (x1 + tw + 8, y1), color, -1)
+            cv2.rectangle(img, (x1, max(0, y1 - th - 8)), (min(w, x1 + tw + 8), y1), color, -1)
             cv2.putText(
                 img,
                 label,
                 (x1 + 4, max(th + 2, y1 - 4)),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.5,
+                font_scale,
                 (20, 20, 20),
                 1,
                 cv2.LINE_AA,
@@ -245,34 +695,44 @@ class LiveConflictDetector:
         cv2.rectangle(overlay, (0, 0), (w, header_h), (25, 27, 29), -1)
         cv2.addWeighted(overlay, 0.88, img, 0.12, 0, img)
 
-        title = "TRAFFIC CONFLICT ANALYSIS -- LIVE STREAM"
-        cv2.putText(img, title, (16, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (235, 230, 215), 2, cv2.LINE_AA)
+        title = "LIVE TRAFFIC MONITOR"
+        t_scale = 0.56 if w < 900 else 0.65
+        cv2.putText(img, title, (14, 28), cv2.FONT_HERSHEY_SIMPLEX, t_scale, (235, 230, 215), 2, cv2.LINE_AA)
 
-        telemetry = f"FPS: {self.current_fps:.1f}  |  VEHICLES: {len(vehicles)}  |  ACTIVE ALERTS: {len(conflicts)}"
-        (tw, _), _ = cv2.getTextSize(telemetry, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
-        cv2.putText(img, telemetry, (w - tw - 16, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (190, 190, 190), 1, cv2.LINE_AA)
+        ego_str = f"EGO: {self.ego_speed_kmh:.0f} km/h  |  " if (self.ego_speed_kmh and self.ego_speed_kmh > 3.6) else ""
+        telemetry = f"{ego_str}FPS: {self.current_fps:.1f}  |  USERS: {len(vehicles)}  |  ALERTS: {len(conflicts)}"
+        r_scale = 0.45 if w < 900 else 0.50
+        (tw, _), _ = cv2.getTextSize(telemetry, cv2.FONT_HERSHEY_SIMPLEX, r_scale, 1)
+        cv2.putText(img, telemetry, (w - tw - 14, 28), cv2.FONT_HERSHEY_SIMPLEX, r_scale, (205, 205, 205), 1, cv2.LINE_AA)
 
         # Active Conflict Warning Banners
         if conflicts:
             conflicts_sorted = sorted(conflicts, key=lambda c: c["risk"], reverse=True)
             top = conflicts_sorted[0]
-            ttc_str = f"{top['ttc']:.1f}s" if np.isfinite(top["ttc"]) else ">5s"
+            ttc_str = f"{top['ttc']:.1f}s" if np.isfinite(top["ttc"]) else ">10s"
+            vru_prefix = "[VRU] " if top.get("vru_involved") else ""
+            dv_val = float(top.get("delta_v_kmh", 0.0))
+            psd_val = float(top.get("psd", 99.0))
+            psd_str = f" | PSD: {psd_val:.2f}" if psd_val < 90.0 else ""
+            a_lbl = "HOST" if top["id_a"] == EGO_TRACK_ID else f"#{top['id_a']}"
+            b_lbl = "HOST" if top["id_b"] == EGO_TRACK_ID else f"#{top['id_b']}"
             alert_text = (
-                f"! WARNING: #{top['id_a']} & #{top['id_b']}  |  "
+                f"! {vru_prefix}WARNING: {a_lbl} & {b_lbl}  |  "
                 f"RISK: {top['risk']:.0f}% ({top['level'].upper()})  |  "
-                f"TTC: {ttc_str}  |  GAP: {top['distance']:.1f}m"
+                f"TTC: {ttc_str}  |  GAP: {top['distance']:.1f}m{psd_str}  |  dV: {dv_val:.0f}km/h"
             )
 
             banner_y = header_h + 36
             banner_color = COLORS.get(top["level"], COLORS["high"])
             cv2.rectangle(img, (12, header_h + 8), (w - 12, banner_y), (35, 20, 20), -1)
             cv2.rectangle(img, (12, header_h + 8), (w - 12, banner_y), banner_color, 2)
+            font_scale_b = 0.48 if w < 900 else 0.56
             cv2.putText(
                 img,
                 alert_text,
-                (24, banner_y - 10),
+                (20, banner_y - 10),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.6,
+                font_scale_b,
                 (255, 255, 255),
                 2,
                 cv2.LINE_AA,

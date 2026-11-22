@@ -52,3 +52,4 @@ Thumbs.db
 
 # run_all.py single-run lock
 .run_all.lock
+evaluation/results/.compare_cache.json

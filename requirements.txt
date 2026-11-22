@@ -30,3 +30,10 @@ matplotlib>=3.8
 # Dev
 pytest>=8.0
 jupyter>=1.0
+
+# Optional GPU / Colab acceleration & monocular depth (uncomment in Colab or GPU environments)
+# lightgbm>=4.3
+# onnxruntime-gpu>=1.18
+# openvino>=2024.0
+# transformers>=4.40
+# pillow>=10.0

@@ -4,7 +4,7 @@ Works from a fresh clone with any Python 3.10+ on PATH. By default it rebuilds t
 
   setup     1. creates .venv (if missing) and re-launches itself inside it
             2. installs requirements.txt (first run, and again whenever requirements.txt changes)
-            3. downloads the YOLO weights                  -> models/detector/yolov8n.pt
+            3. downloads the YOLO11 weights                -> models/detector/yolo11n.pt
   pipeline  4. SUMO scenarios -> simulations (all splits)  -> data/processed/{trajectories,ground_truth}
             5. training dataset                            -> data/processed/features
             6. risk models: primary (SUMO label) + TTC     -> models/risk/gbm*.joblib
@@ -41,7 +41,7 @@ VENV = ROOT / ".venv"
 VENV_PY = VENV / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
 REQS = ROOT / "requirements.txt"
 STAMP = VENV / ".requirements.sha256"
-WEIGHTS = ROOT / "models/detector/yolov8n.pt"
+WEIGHTS = ROOT / "models/detector/yolo11n.pt"
 MODEL = ROOT / "models/risk/gbm.joblib"
 FEATURES = ROOT / "data/processed/features/scenes"
 TRAJ = ROOT / "data/processed/trajectories"

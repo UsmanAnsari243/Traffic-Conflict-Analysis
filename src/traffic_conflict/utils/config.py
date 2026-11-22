@@ -33,3 +33,11 @@ def scenes_for(split: str) -> list[str]:
     """Scene names for 'train' | 'val' | 'test' | 'demo' from configs/splits.yaml."""
     s = cfg("splits")
     return [f"{sc}_s{seed}" for sc in s["scenarios"] for seed in s[f"{split}_seeds"]]
+
+
+def extra_train_scenes() -> list[str]:
+    """Additional multi-topology training scenes (highway cut-in, rural opposing, arterial cross)."""
+    s = cfg("splits")
+    extra_sc = s.get("extra_train_scenarios") or []
+    extra_sd = s.get("extra_train_seeds") or []
+    return [f"{sc}_s{seed}" for sc in extra_sc for seed in extra_sd]
