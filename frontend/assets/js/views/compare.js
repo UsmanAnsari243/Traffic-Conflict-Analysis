@@ -1,14 +1,17 @@
-// Compare scenarios view — the four controlled simulations side by side.
-import { compare, fmtInt, scenes, setScene } from "../data.js";
+// Compare scenarios view — controlled SUMO simulations side by side (+ active Real Video Audit when loaded into Studio).
+import { compare, fmtInt, scenes, setScene, isRealVideoMode, dataSource, resetToSimulationBaseline } from "../data.js";
 import { render, stackedRisk, barList, chartColors as C } from "../charts.js";
-import { pageHead, callout, kpis, chartPanel, sectionHead, esc, enhanceTable } from "./ui.js";
+import { pageHead, kpis, chartPanel, sectionHead, callout, esc, enhanceTable, cleanDisplayName } from "./ui.js";
 
 export function renderCompare(root) {
   const cmp = compare();
+  const realVideo = isRealVideoMode();
+  const ds = dataSource();
+
   if (!cmp || !cmp.per_scenario?.length) {
     root.innerHTML =
-      pageHead("Compare scenarios", "Four controlled traffic simulations, from calm traffic to near misses.") +
-      `<div class="empty"><p style="font-weight:600;color:var(--ink)">No simulation results yet.</p>
+      pageHead("Scenario Compare", "Four controlled traffic simulations, from calm traffic to near misses.") +
+      `<div class="empty"><p style="font-weight:600;color:var(--ink)">No comparison results yet.</p>
        <p>Run e.g. <code>python scripts/run_simulation.py --scenario near_miss --seed 7</code> for each scenario, then re-export.</p></div>`;
     return;
   }
@@ -16,25 +19,16 @@ export function renderCompare(root) {
   const per = cmp.per_scenario;
   const names = per.map((p) => p.name);
 
-  // headline
-  let lede = "";
-  if (cmp.summary) {
-    const s = cmp.summary;
-    const pct = (s.change * 100).toFixed(0);
-    const sign = s.change <= 0 ? "" : "+";
-    lede = callout(
-      `<span class="lede">In short:</span> after the safety fix, high-risk events fall from
-       <b>${fmtInt(s.before)}</b> to <b>${fmtInt(s.after)}</b> per run
-       (<b>${sign}${pct}%</b>) compared with the near-miss scenario.`
-    );
-  }
-
   // KPIs
   const kpiItems = per.map((p) => ({
     label: p.name,
     value: `<span class="num">${fmtInt(p.high)}</span>`,
-    note: `high-risk of ${fmtInt(p.events)} events` + (p.sumo == null ? "" : ` · SUMO log: ${fmtInt(p.sumo)}`),
+    note: `high-risk of ${fmtInt(p.events)} events` + (p.sumo == null ? (p.scenario === "real_video" ? " — Real Video Audit" : "") : ` — SUMO log: ${fmtInt(p.sumo)}`),
   }));
+
+  const realBanner = realVideo
+    ? callout(`<b>Real Video Audit Benchmark Comparison:</b> Comparing <b>${esc(cleanDisplayName(ds.video_filename || ds.job_id))}</b> (${fmtInt(ds.total_conflicts)} total conflicts, ${ds.accident_probability ?? 0}% peak risk) against the 4 SUMO simulation benchmark regimes.`)
+    : "";
 
   // charts
   const stacked = chartPanel({
@@ -71,7 +65,7 @@ export function renderCompare(root) {
   const nRuns = cmp.runs.length;
   const nScen = new Set(cmp.runs.map((r) => r.scenario)).size;
   const table = `<section class="panel pad-lg">
-      ${sectionHead("Every run", "Pick a run in the sidebar to see it in detail.")}
+      ${sectionHead("Every run", `${nRuns} runs across ${nScen} scenarios. Click any scenario card above to inspect it in Overview.`)}
       <div class="table-wrap"><table class="data">
         <thead><tr>
           <th>Scenario</th><th>Run</th>
@@ -80,18 +74,16 @@ export function renderCompare(root) {
         </tr></thead>
         <tbody>${rows}</tbody>
       </table></div>
-      <div class="panel-foot" style="justify-content:space-between;align-items:center">
-        <p class="caption" style="margin:0">${nRuns} runs across ${nScen} scenarios.</p>
-        <a class="btn btn-ghost" href="#/overview">Back to overview <span class="arrow">&rarr;</span></a>
-      </div>
     </section>`;
 
   root.innerHTML =
     pageHead(
-      "Compare scenarios",
-      "Four controlled traffic simulations, from calm traffic to near misses, plus the same junction after a safety fix."
+      "Scenario Compare",
+      realVideo
+        ? `Benchmarking active Real Video Audit (${esc(cleanDisplayName(ds.video_filename || ds.job_id))}) against controlled SUMO traffic regimes.`
+        : "Four controlled traffic simulations, from calm traffic to near misses, plus the same junction after a safety fix."
     ) +
-    lede +
+    realBanner +
     kpis(kpiItems, cmp.lead ?? 0) +
     `<div class="grid c32">${stacked.html}${share.html}</div>` +
     table;
@@ -106,14 +98,24 @@ export function renderCompare(root) {
   per.forEach((p, i) => {
     const card = cards[i];
     if (!card) return;
-    const sc = scenes().find((s) => s.scenario === p.scenario && s.events > 0) ||
-      scenes().find((s) => s.scenario === p.scenario);
-    if (!sc) return;
     card.classList.add("clickable");
     card.setAttribute("role", "button");
     card.tabIndex = 0;
     card.title = `Open ${p.name} in Overview`;
-    const go = () => { setScene(sc.id); location.hash = "#/overview"; };
+    const go = () => {
+      const sc = scenes().find((s) => s.scenario === p.scenario && s.events > 0) ||
+        scenes().find((s) => s.scenario === p.scenario);
+      if (sc) {
+        setScene(sc.id);
+        location.hash = "#/overview";
+      } else if (realVideo && p.scenario !== "real_video") {
+        resetToSimulationBaseline();
+        const baseSc = scenes().find((s) => s.scenario === p.scenario && s.events > 0) ||
+          scenes().find((s) => s.scenario === p.scenario);
+        if (baseSc) setScene(baseSc.id);
+        location.hash = "#/overview";
+      }
+    };
     card.addEventListener("click", go);
     card.addEventListener("keydown", (e) => {
       if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); }

@@ -36,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from traffic_conflict.utils.config import get  # noqa: E402
 
 TTC_DANGER = get("risk", "baseline", "ttc_threshold_s", default=1.5)
-_levels = get("risk", "risk_levels", default={"medium": 0.25, "high": 0.60})
+_levels = get("risk", "risk_levels", default={"low": 0.10, "medium": 0.30, "high": 0.60})
 LEVEL_CUTS = {"medium": round(100 * _levels["medium"]), "high": round(100 * _levels["high"])}
 
 CSS = """

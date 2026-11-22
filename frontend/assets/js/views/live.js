@@ -1,0 +1,470 @@
+// Live Camera / RTSP / Uploaded Clip Monitor — in-browser MJPEG HUD & 700ms telemetry polling.
+import { pageHead, sectionHead, pill, esc, cleanDisplayName } from "./ui.js";
+
+let _pollTimer = null;
+let _isStreaming = false;
+let _activeRoot = null;
+let _unloadHandler = null;
+
+function setIdleUi(root, statusText = "Idle", statusCls = "info", noteText = "") {
+  if (!root || !root.isConnected) return;
+  const startBtn = root.querySelector("#live-start-btn");
+  const stopBtn = root.querySelector("#live-stop-btn");
+  const stateSlot = root.querySelector("#live-state-pill");
+  const placeholder = root.querySelector("#live-placeholder");
+  const img = root.querySelector("#live-stream-img");
+  const noteEl = root.querySelector("#live-note");
+
+  if (startBtn) startBtn.disabled = false;
+  if (stopBtn) stopBtn.disabled = true;
+  if (stateSlot) stateSlot.innerHTML = pill(statusCls, statusText);
+  if (img) {
+    img.removeAttribute("src");
+    img.style.display = "none";
+  }
+  if (placeholder) placeholder.style.display = "flex";
+  if (noteEl) {
+    noteEl.style.display = noteText ? "block" : "none";
+    noteEl.textContent = noteText;
+  }
+}
+
+export async function stopLiveStream({ silent = false } = {}) {
+  const wasStreaming = _isStreaming;
+  _isStreaming = false;
+  if (_pollTimer) {
+    clearInterval(_pollTimer);
+    _pollTimer = null;
+  }
+  if (_unloadHandler) {
+    window.removeEventListener("pagehide", _unloadHandler);
+    _unloadHandler = null;
+  }
+  if (_activeRoot) {
+    const img = _activeRoot.querySelector("#live-stream-img");
+    if (img) {
+      img.removeAttribute("src");
+      img.style.display = "none";
+    }
+    if (!silent) {
+      setIdleUi(_activeRoot, "Stopped", "info");
+    }
+  }
+  if (wasStreaming) {
+    try {
+      await fetch("/api/live-stop", { method: "POST", keepalive: true });
+    } catch { /* server may already be stopped */ }
+  }
+}
+
+export function renderLive(root) {
+  _activeRoot = root;
+  let trackerProfile = "balanced";
+
+  root.innerHTML = `
+    ${pageHead(
+      "Live Stream Monitor",
+      "Real-time MJPEG traffic conflict detection with optical-flow odometry, stabilized road-user classes, speeds, distances & near-miss alerts."
+    )}
+
+    <section class="panel pad-lg" style="margin-bottom:20px">
+      ${sectionHead(
+        "Stream Configuration",
+        "Choose a live camera, RTSP feed, or uploaded video and select a tracking profile."
+      )}
+      <div class="live-controls">
+        <div class="live-field">
+          <label for="live-source-mode">Video Source</label>
+          <div class="select-wrap">
+            <select id="live-source-mode" aria-label="Live video source">
+              <option value="uploaded">Uploaded Video Clip</option>
+              <option value="webcam">Local Webcam (0)</option>
+              <option value="custom">RTSP URL / Custom Path</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="live-field live-field-wide" id="live-uploaded-wrap" style="display:flex">
+          <label for="live-uploaded-select">Uploaded Footage</label>
+          <div class="select-wrap">
+            <select id="live-uploaded-select" aria-label="Select uploaded video"></select>
+          </div>
+        </div>
+
+        <div class="live-field live-field-wide" id="live-custom-wrap" style="display:none">
+          <label for="live-custom-source">Stream URL, Path, or Camera Index</label>
+          <input type="text" id="live-custom-source" class="live-input" placeholder="rtsp://camera-ip/stream or data/raw/videos/clip.mp4" />
+        </div>
+
+        <div class="live-field">
+          <span class="live-field-lbl">Detector &amp; Tracker Profile</span>
+          <div class="seg" id="live-profile-seg" role="group" aria-label="Tracker profile">
+            <button type="button" data-profile="fast">Fast</button>
+            <button type="button" data-profile="balanced" class="on">Balanced BoT-SORT</button>
+            <button type="button" data-profile="accurate">SOTA Multi-Scale</button>
+          </div>
+        </div>
+
+        <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--muted);padding-bottom:7px;cursor:pointer">
+          <input type="checkbox" id="live-loop-chk" checked />
+          Loop file clip
+        </label>
+
+        <div class="live-actions">
+          <button type="button" class="btn btn-primary" id="live-start-btn">Start Stream</button>
+          <button type="button" class="btn btn-secondary" id="live-stop-btn" disabled>Stop Stream</button>
+          <span id="live-state-pill">${pill("info", "Idle")}</span>
+        </div>
+      </div>
+      <div id="live-note" class="live-note" style="display:none" role="status"></div>
+    </section>
+
+    <div class="grid c32" style="align-items:start">
+      <section class="panel pad-lg">
+        ${sectionHead("Live Annotated HUD", "Real-time vehicle categories, speeds (km/h), distances (m), camera ego speed & trajectory tails.")}
+        <div class="video-frame-wrap live-stage">
+          <div id="live-placeholder" class="live-placeholder">
+            <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="2" y="6" width="14" height="12" rx="2"/>
+              <path d="m22 8-6 4 6 4V8Z"/>
+            </svg>
+            <p class="live-placeholder-title">Stream ready</p>
+            <p class="live-placeholder-sub">Select a source above and press <b>Start Stream</b> to monitor live detections, speeds, and distances.</p>
+          </div>
+          <img id="live-stream-img" alt="Live annotated traffic conflict video stream" style="width:100%;max-height:520px;display:none;object-fit:contain" />
+        </div>
+        <div class="live-stage-foot">
+          <span id="live-meta-line" class="num" style="font-size:12px;color:var(--muted)">Waiting to start stream</span>
+        </div>
+      </section>
+
+      <div class="col">
+        <section class="panel">
+          ${sectionHead("Live Telemetry", "Polled every 700 ms from the active inference worker.")}
+          <div class="live-metrics-grid" style="grid-template-columns:repeat(2, minmax(0, 1fr))">
+            <div class="tcard">
+              <div class="tcard-lbl">Stream FPS</div>
+              <div class="tcard-val num" id="live-fps">0.0</div>
+            </div>
+            <div class="tcard">
+              <div class="tcard-lbl">Tracked Users</div>
+              <div class="tcard-val num" id="live-vehicles">0</div>
+            </div>
+            <div class="tcard">
+              <div class="tcard-lbl">Host / Ego Speed</div>
+              <div class="tcard-val num" id="live-ego-speed">Static</div>
+            </div>
+            <div class="tcard" id="live-alerts-card">
+              <div class="tcard-lbl">Active Alerts</div>
+              <div class="tcard-val num" id="live-alert-count">0</div>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel">
+          ${sectionHead("Tracked Objects", "Live category, ground speed & distance per road user.")}
+          <div id="live-tracks-wrap" style="max-height:220px;overflow-y:auto">
+            <p class="caption" style="margin:0">Start the stream to list active tracked objects.</p>
+          </div>
+        </section>
+
+        <section class="panel">
+          ${sectionHead("Recent Near-Miss Conflicts", "Active alert pairs and recent conflict detections on the stream.")}
+          <div id="live-active-alerts" class="live-alert-pills" style="display:none;margin-bottom:10px"></div>
+          <div id="live-recent-list" class="live-recent-list">
+            <p class="caption" style="margin:0">Start the stream to populate near-miss rows.</p>
+          </div>
+        </section>
+      </div>
+    </div>
+  `;
+
+  const sourceModeSel = root.querySelector("#live-source-mode");
+  const uploadedWrap = root.querySelector("#live-uploaded-wrap");
+  const uploadedSel = root.querySelector("#live-uploaded-select");
+  const customWrap = root.querySelector("#live-custom-wrap");
+  const customInput = root.querySelector("#live-custom-source");
+  const loopChk = root.querySelector("#live-loop-chk");
+  const profileSeg = root.querySelector("#live-profile-seg");
+  const startBtn = root.querySelector("#live-start-btn");
+  const stopBtn = root.querySelector("#live-stop-btn");
+  const stateSlot = root.querySelector("#live-state-pill");
+  const noteEl = root.querySelector("#live-note");
+  const placeholder = root.querySelector("#live-placeholder");
+  const streamImg = root.querySelector("#live-stream-img");
+  const metaLine = root.querySelector("#live-meta-line");
+
+  const fpsEl = root.querySelector("#live-fps");
+  const vehEl = root.querySelector("#live-vehicles");
+  const egoEl = root.querySelector("#live-ego-speed");
+  const alertCountEl = root.querySelector("#live-alert-count");
+  const alertsCard = root.querySelector("#live-alerts-card");
+  const tracksWrapEl = root.querySelector("#live-tracks-wrap");
+  const activeAlertsEl = root.querySelector("#live-active-alerts");
+  const recentListEl = root.querySelector("#live-recent-list");
+
+  async function loadUploadedClips() {
+    if (!uploadedSel) return;
+    try {
+      const res = await fetch("/api/jobs", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      const list = Array.isArray(data.live_videos) ? data.live_videos : [];
+      if (!list.length) {
+        uploadedSel.innerHTML = `<option value="">No uploaded clips found (upload on Analyze Video first)</option>`;
+      } else {
+        uploadedSel.innerHTML = list.map((rel) => {
+          const base = cleanDisplayName(rel.split("/").pop() || rel);
+          return `<option value="${esc(rel)}">${esc(base)}</option>`;
+        }).join("");
+      }
+    } catch { /* ignore */ }
+  }
+  loadUploadedClips();
+
+  sourceModeSel?.addEventListener("change", () => {
+    const val = sourceModeSel.value;
+    if (customWrap) customWrap.style.display = val === "custom" ? "flex" : "none";
+    if (uploadedWrap) uploadedWrap.style.display = val === "uploaded" ? "flex" : "none";
+    if (val === "uploaded") loadUploadedClips();
+  });
+
+  profileSeg?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-profile]");
+    if (!btn) return;
+    trackerProfile = btn.dataset.profile;
+    profileSeg.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b === btn));
+  });
+
+  function resolveSource() {
+    const mode = sourceModeSel?.value || "uploaded";
+    if (mode === "webcam") return "0";
+    if (mode === "custom") return (customInput?.value || "").trim();
+    return (uploadedSel?.value || "").trim();
+  }
+
+  function renderTelemetry(data) {
+    if (!root.isConnected || !data) return;
+    const fps = Number(data.fps ?? data.current_fps ?? 0);
+    const rawVeh = data.vehicles ?? data.vehicle_count ?? data.tracked_vehicles ?? data.active_vehicles ?? 0;
+    const vehCount = Array.isArray(rawVeh) ? rawVeh.length : Number(rawVeh || 0);
+    const tracksList = Array.isArray(data.tracks) ? data.tracks : [];
+    const egoKmh = data.ego_speed_kmh != null && Number.isFinite(Number(data.ego_speed_kmh))
+      ? Number(data.ego_speed_kmh)
+      : null;
+    const recentRows = Array.isArray(data.recent_conflicts)
+      ? data.recent_conflicts
+      : Array.isArray(data.recent)
+        ? data.recent
+        : Array.isArray(data.history)
+          ? data.history
+          : [];
+    const frameNo = data.frame ?? data.frame_count ?? data.frames ?? null;
+    const alertCount = typeof data.alerts === "number"
+      ? data.alerts
+      : Array.isArray(data.active_alerts)
+        ? data.active_alerts.length
+        : Array.isArray(data.alerts)
+          ? data.alerts.length
+          : 0;
+    const activeAlerts = Array.isArray(data.active_alerts)
+      ? data.active_alerts
+      : Array.isArray(data.alerts)
+        ? data.alerts
+        : Array.isArray(data.conflicts)
+          ? data.conflicts
+          : alertCount > 0
+            ? recentRows.filter((c) => frameNo == null || c.frame == null || c.frame === frameNo).slice(0, alertCount)
+            : [];
+
+    if (fpsEl) fpsEl.textContent = Number.isFinite(fps) ? fps.toFixed(1) : "0.0";
+    if (vehEl) vehEl.textContent = String(vehCount);
+    if (egoEl) egoEl.textContent = (egoKmh != null && egoKmh > 3.6) ? `${egoKmh.toFixed(0)} km/h` : "Static";
+    if (alertCountEl) {
+      alertCountEl.textContent = String(alertCount);
+      alertCountEl.style.color = alertCount > 0 ? "var(--high)" : "var(--ink)";
+    }
+    if (alertsCard) {
+      alertsCard.style.borderColor = alertCount > 0 ? "var(--high-border)" : "var(--border)";
+      alertsCard.style.background = alertCount > 0 ? "var(--high-soft)" : "var(--surface-2)";
+    }
+
+    const devLabel = data.device ? ` | Device: ${data.device}` : "";
+    const trkName = data.tracker || data.mode || "";
+    const trkLabel = trkName ? ` | Model: ${trkName}` : "";
+    if (metaLine && _isStreaming) {
+      metaLine.textContent = `Source: ${data.source ?? resolveSource()}${trkLabel}${devLabel}${frameNo != null ? ` | Frame ${frameNo}` : ""}`;
+    }
+
+    const isRunning = data.running ?? data.active;
+    if (data.error) {
+      if (noteEl) {
+        noteEl.style.display = "block";
+        noteEl.textContent = `Stream error: ${data.error}`;
+      }
+      if (stateSlot) stateSlot.innerHTML = pill("high", "Error");
+    } else if (_isStreaming && isRunning !== false && stateSlot) {
+      stateSlot.innerHTML = pill("good", "Live");
+    }
+
+    if (tracksWrapEl) {
+      if (!tracksList.length) {
+        tracksWrapEl.innerHTML = `<p class="caption" style="margin:0">No active vehicles/VRUs inside calibrated horizon right now.</p>`;
+      } else {
+        tracksWrapEl.innerHTML = `
+          <div class="table-wrap"><table class="data num" style="font-size:12px">
+            <thead>
+              <tr><th>ID</th><th>Category</th><th class="num">Speed</th><th class="num">Distance</th><th>Risk</th></tr>
+            </thead>
+            <tbody>
+              ${tracksList.slice(0, 10).map((t) => {
+                const lvl = String(t.level || "safe").toLowerCase();
+                const spd = Number(t.speed_kmh || 0) < 2.0 ? "0 km/h" : `${Math.round(Number(t.speed_kmh))} km/h`;
+                const dist = Number(t.distance_m || 0) > 0 ? `${Number(t.distance_m).toFixed(1)} m` : "—";
+                const clsLabel = String(t.cls || "car").replace(/\b\w/g, (ch) => ch.toUpperCase());
+                return `<tr>
+                  <td class="strong">#${esc(t.id)}</td>
+                  <td>${esc(clsLabel)}</td>
+                  <td class="num">${esc(spd)}</td>
+                  <td class="num">${esc(dist)}</td>
+                  <td>${pill(lvl, `${Math.round(Number(t.risk || 0))}%`)}</td>
+                </tr>`;
+              }).join("")}
+            </tbody>
+          </table></div>`;
+      }
+    }
+
+    if (activeAlertsEl) {
+      if (!activeAlerts.length) {
+        activeAlertsEl.style.display = "none";
+        activeAlertsEl.innerHTML = "";
+      } else {
+        activeAlertsEl.style.display = "flex";
+        activeAlertsEl.innerHTML = activeAlerts.map((a) => {
+          const lvl = String(a.level || a.risk_level || "medium").toLowerCase();
+          const idA = a.id_a ?? a.track_a ?? "?";
+          const idB = a.id_b ?? a.track_b ?? "?";
+          const risk = a.risk != null ? Math.round(Number(a.risk)) : (a.risk_score != null ? Math.round(Number(a.risk_score)) : "—");
+          const ttcVal = a.ttc != null && Number.isFinite(Number(a.ttc)) ? `${Number(a.ttc).toFixed(1)}s TTC` : "";
+          const vru = a.vru_involved ? "VRU " : "";
+          return pill(lvl, `${vru}#${idA} vs #${idB} | ${risk}%${ttcVal ? ` | ${ttcVal}` : ""}`);
+        }).join("");
+      }
+    }
+
+    if (recentListEl) {
+      if (!recentRows.length) {
+        recentListEl.innerHTML = `<p class="caption" style="margin:0">No near-miss conflicts detected yet in this session.</p>`;
+      } else {
+        recentListEl.innerHTML = recentRows.slice(0, 10).map((c) => {
+          const lvl = String(c.level || c.risk_level || "medium").toLowerCase();
+          const idA = c.id_a ?? c.track_a ?? "?";
+          const idB = c.id_b ?? c.track_b ?? "?";
+          const risk = c.risk != null ? Math.round(Number(c.risk)) : (c.risk_score != null ? Math.round(Number(c.risk_score)) : "—");
+          const ttcStr = c.ttc != null && Number.isFinite(Number(c.ttc)) ? `${Number(c.ttc).toFixed(2)} s` : "—";
+          const distStr = c.distance != null && Number.isFinite(Number(c.distance)) ? `${Number(c.distance).toFixed(1)} m` : "—";
+          const dvStr = c.delta_v_kmh != null && Number.isFinite(Number(c.delta_v_kmh)) ? `${Math.round(Number(c.delta_v_kmh))} km/h` : "";
+          const timeStr = c.timestamp_s != null ? `${Number(c.timestamp_s).toFixed(1)}s` : (c.time_s != null ? `${Number(c.time_s).toFixed(1)}s` : (c.frame != null ? `F${c.frame}` : "Live"));
+          const ctype = c.conflict_type ? ` | ${c.conflict_type}` : "";
+          return `
+            <div class="live-conflict-row">
+              <div class="live-conflict-top">
+                <span class="strong">#${esc(idA)} vs #${esc(idB)}${esc(ctype)}</span>
+                ${pill(lvl, `${risk}% ${lvl.toUpperCase()}`)}
+              </div>
+              <div class="live-conflict-meta num">
+                <span>${esc(timeStr)}</span>
+                <span>TTC ${esc(ttcStr)}</span>
+                <span>Gap ${esc(distStr)}</span>
+                ${dvStr ? `<span>dV ${esc(dvStr)}</span>` : ""}
+                ${c.vru_involved ? `<span class="cls-chip vru" style="padding:1px 7px;font-size:10.5px">VRU</span>` : ""}
+              </div>
+            </div>`;
+        }).join("");
+      }
+    }
+  }
+
+  async function pollTelemetry() {
+    if (!root.isConnected || !_isStreaming) {
+      if (!root.isConnected) await stopLiveStream({ silent: true });
+      return;
+    }
+    try {
+      const res = await fetch("/api/live-telemetry", { cache: "no-store" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (_isStreaming && root.isConnected) renderTelemetry(data);
+    } catch {
+      if (_isStreaming && root.isConnected && noteEl) {
+        noteEl.style.display = "block";
+        noteEl.textContent = "Waiting for live telemetry endpoint (/api/live-telemetry)...";
+      }
+    }
+  }
+
+  startBtn?.addEventListener("click", async () => {
+    const src = resolveSource();
+    if (!src) {
+      if (noteEl) {
+        noteEl.style.display = "block";
+        noteEl.textContent = "Select a valid clip or enter an RTSP URL / video path first.";
+      }
+      return;
+    }
+
+    await stopLiveStream({ silent: true });
+    _isStreaming = true;
+
+    if (startBtn) startBtn.disabled = true;
+    if (stopBtn) stopBtn.disabled = false;
+    if (noteEl) noteEl.style.display = "none";
+    if (stateSlot) stateSlot.innerHTML = pill("info", "Connecting");
+    if (placeholder) placeholder.style.display = "none";
+
+    const trackerAlgo = trackerProfile === "fast" ? "bytetrack" : "botsort";
+    const loopVal = loopChk?.checked ? "1" : "0";
+    const url = `/api/live-stream?source=${encodeURIComponent(src)}&mode=${encodeURIComponent(trackerProfile)}&profile=${encodeURIComponent(trackerProfile)}&tracker=${encodeURIComponent(trackerAlgo)}&loop=${loopVal}&t=${Date.now()}`;
+
+    if (streamImg) {
+      streamImg.onload = () => {
+        if (_isStreaming && root.isConnected && stateSlot) {
+          stateSlot.innerHTML = pill("good", "Live");
+        }
+      };
+      streamImg.onerror = async () => {
+        if (!_isStreaming || !root.isConnected) return;
+        let errDetail = "Live MJPEG stream closed or unreachable. Verify the API server is running and the video source is valid.";
+        try {
+          const tel = await fetch("/api/live-telemetry", { cache: "no-store" }).then((r) => r.json());
+          if (tel && tel.error) errDetail = `Stream error: ${tel.error}`;
+        } catch { /* ignore */ }
+        await stopLiveStream({ silent: true });
+        setIdleUi(root, "Offline", "high", errDetail);
+      };
+      streamImg.style.display = "block";
+      streamImg.src = url;
+    }
+
+    if (metaLine) metaLine.textContent = `Source: ${src} | Profile: ${trackerProfile}`;
+    pollTelemetry();
+    _pollTimer = setInterval(pollTelemetry, 700);
+
+    _unloadHandler = () => {
+      if (_isStreaming && navigator.sendBeacon) {
+        navigator.sendBeacon("/api/live-stop");
+      }
+    };
+    window.addEventListener("pagehide", _unloadHandler);
+  });
+
+  stopBtn?.addEventListener("click", () => {
+    stopLiveStream();
+  });
+
+  return () => {
+    stopLiveStream({ silent: true });
+    if (_activeRoot === root) _activeRoot = null;
+  };
+}

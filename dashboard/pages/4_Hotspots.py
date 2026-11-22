@@ -29,7 +29,7 @@ ui.note(f"<b>In short:</b> the busiest spot, around x {top.index[0][0]:.0f} m, y
 left, right = st.columns([2, 1], gap="medium")
 with left, ui.panel():
     ui.section("Conflict density on the road",
-               "Grey lines are vehicle paths. Darker blue means more conflicts in that spot.")
+               "Grey lines are vehicle paths. Brighter amber and orange cells mean more conflicts in that spot.")
     road = traj.iloc[:: max(len(traj) // 40000, 1)]
     fig = go.Figure()
     fig.add_scattergl(x=road.x, y=road.y, mode="markers", marker=dict(size=2, color=ui.ROAD),

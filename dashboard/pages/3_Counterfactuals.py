@@ -24,7 +24,7 @@ ui.note(f"<b>How this works:</b> each risky event is replayed with one vehicle c
 
 ui.kpis([
     ("Events defused", f"{defused} of {n}", f"risk brought under {ui.LEVEL_CUTS['medium']}%"),
-    ("Average risk cut", f"{best.reduction_pct.mean():.0f} pts", "using the best change per event"),
+    ("Average risk cut", f"{best.reduction_pct.mean():.0f}%", "relative reduction (best change)"),
     ("Risk before → after", f"{best.risk_before.mean():.0f}% → {best.risk_after.mean():.0f}%", "average of tested events"),
     ("Most effective change", winner.index[0], f"best for {winner.iloc[0]} of {n} events"),
 ])
@@ -32,7 +32,7 @@ ui.kpis([
 left, right = st.columns([3, 2], gap="medium")
 with left, ui.panel():
     ui.section("Risk before and after the best change",
-               "Grey dot is the original risk, blue dot is the risk after the change. A longer line means a bigger win.")
+               "Grey dot is the original risk, white dot is the risk after the change. A longer line means a bigger win.")
     shown = best.head(15).iloc[::-1]
     labels = [f"{ev.type_name.get(i, '')} at {ui.fmt_time(ev.t_peak.get(i, 0))} "
               f"(#{int(ev.track_id_a.get(i, 0))}, #{int(ev.track_id_b.get(i, 0))})" for i in shown.event_id]
@@ -54,9 +54,9 @@ with left, ui.panel():
 with right, ui.panel():
     by = cf.groupby("name").reduction_pct.mean().sort_values(ascending=False)
     ui.section("Average risk cut by change", f"{by.index[0]} cuts risk the most on average.")
-    fig = ui.bar_list(by.index, by.values, suffix=" pts")
+    fig = ui.bar_list(by.index, by.values, suffix="%")
     ui.chart(fig, height=160, ygrid=False)
-    st.caption("Points are percentage points of risk score removed, averaged over every event tested.")
+    st.caption("Relative percentage reduction in peak risk score, averaged over every event tested.")
 
 with ui.panel():
     ui.section("All tested events", "The best change found for each event.")
@@ -73,7 +73,7 @@ with ui.panel():
             "name": st.column_config.TextColumn("Change", width="small"),
             "risk_before": st.column_config.NumberColumn("Risk before", format="%.0f%%"),
             "risk_after": st.column_config.ProgressColumn("Risk after", min_value=0, max_value=100, format="%.0f%%"),
-            "reduction_pct": st.column_config.NumberColumn("Risk cut", format="%.0f pts"),
+            "reduction_pct": st.column_config.NumberColumn("Risk cut", format="%.0f%%"),
         })
 
 mi = ui.load_min_intervention(scene)

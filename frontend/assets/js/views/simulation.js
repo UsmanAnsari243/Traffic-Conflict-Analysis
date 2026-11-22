@@ -1,7 +1,7 @@
 // Simulation view — replays a simulated run on a map: cars move, conflicts light up.
 // Reads data/sim/<scene>.json (made by scripts/export_simulation_data.py). Plain canvas, no libraries.
 import { sceneId } from "../data.js";
-import { pageHead, callout, esc } from "./ui.js";
+import { pageHead, esc, upgradeAllControls } from "./ui.js";
 
 const NAMES = {
   safe_interaction: "Safe interaction", potentially_dangerous: "Potentially dangerous",
@@ -14,7 +14,7 @@ const BLURB = {
   near_miss: "Aggressive traffic that produces many near misses.",
   after_intervention: "The near-miss junction after a safety fix.",
 };
-const COL = { high: "#ff5a47", medium: "#ffa21f", car: "#cfcbbd", road: "#2b2c2e", junction: "#343537", bg: "#17181a" };
+const COL = { high: "#C8282D", medium: "#D97706", car: "#4A433C", road: "#E7DCD0", junction: "#DBD0C2", bg: "#FAF5EE" };
 const SPEEDS = [1, 2, 4, 8];
 const cache = new Map();
 
@@ -46,10 +46,7 @@ export async function renderSimulation(root) {
   const view = { t: 0, playing: true, speed: 2, zoom: true, cx: 100, cy: 100, half: 105, data: null, net: null,
                  byId: new Map(), activeKey: "", recorder: null, chunks: [] };
 
-  root.innerHTML = pageHead("Simulation", "Watch the traffic move and see exactly where and why conflicts happen") +
-    callout(`<span class="lede">How to read it:</span> grey boxes are cars. When the model flags a conflict, the two
-      cars turn <b style="color:${COL.high}">red</b> (high risk) or <b style="color:${COL.medium}">orange</b> (medium risk) and
-      are joined by a line. The view zooms in on the conflict automatically. Click any conflict in the list to jump to it.`) +
+  root.innerHTML = pageHead("Simulation", "Interactive traffic replay showing predicted high- and medium-risk conflicts.") +
     `<section class="panel sim-bar">
        <div class="sim-row"><span class="sim-lab">Scenario</span><div class="seg" id="sim-scn"></div></div>
        <div class="sim-row"><span class="sim-lab">Run</span><div class="seg" id="sim-seed"></div>
@@ -59,9 +56,9 @@ export async function renderSimulation(root) {
        <section class="panel sim-stage">
          <canvas id="sim-canvas" aria-label="Traffic simulation replay"></canvas>
          <div class="sim-ctl">
-           <button class="btn btn-primary" id="sim-play">Pause</button>
-           <button class="btn btn-ghost" id="sim-restart">Restart</button>
-           <button class="btn btn-ghost" id="sim-next">Next conflict</button>
+           <button class="btn btn-primary btn-sm" id="sim-play">Pause</button>
+           <button class="btn btn-secondary btn-sm" id="sim-restart">Restart</button>
+           <button class="btn btn-cyan btn-sm" id="sim-next">Next conflict</button>
            <div class="seg" id="sim-speed"></div>
            <label class="sim-check"><input type="checkbox" id="sim-zoom" checked> Auto-zoom</label>
          </div>
@@ -69,8 +66,8 @@ export async function renderSimulation(root) {
          <div class="sim-ctl">
            <span class="sim-time" id="sim-time">0:00</span>
            <span style="flex:1"></span>
-           <button class="btn btn-ghost" id="sim-snap">Save picture</button>
-           <button class="btn btn-ghost" id="sim-rec">Record clip</button>
+           <button class="btn btn-ghost btn-sm" id="sim-snap">Save picture</button>
+           <button class="btn btn-secondary btn-sm" id="sim-rec">Record clip</button>
          </div>
          <div class="sim-why" id="sim-why"></div>
        </section>
@@ -114,7 +111,7 @@ export async function renderSimulation(root) {
       `<button type="button" class="sim-ev" data-id="${esc(e.id)}">
          <span class="pill ${e.level}">${esc(e.level)}</span>
          <span class="sim-ev-t">${esc(e.type)}</span>
-         <span class="sim-ev-m">${mmss(e.t0)} · risk ${e.risk}%</span></button>`).join("")
+         <span class="sim-ev-m">${mmss(e.t0)} | risk ${e.risk}%</span></button>`).join("")
       : `<div class="empty" style="padding:18px">Nothing dangerous happened here, which is the point of this scenario.</div>`;
     $("sim-why").innerHTML = "";
   }
@@ -207,15 +204,16 @@ export async function renderSimulation(root) {
       ctx.strokeStyle = COL[e.level]; ctx.lineWidth = Math.max(2, canvas.width / 450); ctx.setLineDash([8, 6]);
       ctx.beginPath(); ctx.moveTo(sx(pa[0]), sy(pa[1])); ctx.lineTo(sx(pb[0]), sy(pb[1])); ctx.stroke(); ctx.setLineDash([]);
       const mx = (sx(pa[0]) + sx(pb[0])) / 2, my = (sy(pa[1]) + sy(pb[1])) / 2, fs = Math.round(canvas.width / 48);
-      const txt = `${e.type} · ${e.risk}%`;
-      ctx.font = `700 ${fs}px system-ui, sans-serif`; const w = ctx.measureText(txt).width + fs;
-      ctx.fillStyle = "rgba(20,20,22,.88)"; ctx.beginPath(); ctx.roundRect(mx - w / 2, my - fs * 2.1, w, fs * 1.5, 6); ctx.fill();
+      const txt = `${e.type} (${e.risk}%)`;
+      ctx.font = `700 ${fs}px 'Montserrat', system-ui, sans-serif`; const w = ctx.measureText(txt).width + fs;
+      ctx.fillStyle = "rgba(255,255,255,.94)"; ctx.beginPath(); ctx.roundRect(mx - w / 2, my - fs * 2.1, w, fs * 1.5, 10); ctx.fill();
+      ctx.strokeStyle = COL[e.level]; ctx.lineWidth = 1; ctx.stroke();
       ctx.fillStyle = COL[e.level]; ctx.textAlign = "center"; ctx.fillText(txt, mx, my - fs * 1.0); ctx.textAlign = "left";
     }
     // HUD (drawn on the canvas so saved pictures and clips include it)
     const fs = Math.round(canvas.width / 46);
-    ctx.font = `600 ${fs}px ui-monospace, monospace`; ctx.fillStyle = "rgba(241,238,227,.9)";
-    ctx.fillText(`${NAMES[st.scenario]} · run ${st.seed} · ${mmss(view.t)}`, fs * 0.8, fs * 1.6);
+    ctx.font = `600 ${fs}px 'Montserrat', system-ui, sans-serif`; ctx.fillStyle = "rgba(26,24,22,.86)";
+    ctx.fillText(`${NAMES[st.scenario]} | run ${st.seed} | ${mmss(view.t)}`, fs * 0.8, fs * 1.6);
 
     $("sim-time").textContent = `${mmss(view.t)} / ${mmss(d.duration)}`;
     const sc = $("sim-scrub"); if (document.activeElement !== sc) sc.value = String(Math.round((view.t / d.duration) * 1000));
@@ -224,7 +222,7 @@ export async function renderSimulation(root) {
       view.activeKey = key;
       $("sim-why").innerHTML = lead
         ? `<span class="pill ${lead.level}">${esc(lead.level)} risk ${lead.risk}%</span> <b>${esc(lead.type)}</b>${
-            lead.ttc != null ? ` · closest time to collision ${lead.ttc} s` : ""}<br><span class="sim-why-t">${esc(lead.why)}</span>`
+            lead.ttc != null ? ` — closest time to collision ${lead.ttc} s` : ""}<br><span class="sim-why-t">${esc(lead.why)}</span>`
         : `<span class="sim-why-t">No conflict right now. Cars drive normally.</span>`;
       root.querySelectorAll(".sim-ev").forEach((b) => b.classList.toggle("now", act.some((e) => e.id === b.dataset.id)));
     }
@@ -238,6 +236,7 @@ export async function renderSimulation(root) {
     const nxt = view.data.events.filter((e) => e.t0 - 3 > view.t + 0.5).sort((a, b) => a.t0 - b.t0)[0] || view.data.events.slice().sort((a, b) => a.t0 - b.t0)[0];
     if (nxt) { jump(nxt.t0 - 3); view.playing = true; $("sim-play").textContent = "Pause"; }
   };
+  upgradeAllControls(root);
   $("sim-zoom").onchange = (e) => { view.zoom = e.target.checked; };
   $("sim-scrub").oninput = (e) => { view.t = (e.target.value / 1000) * view.data.duration; };
   $("sim-list").onclick = (e) => {
