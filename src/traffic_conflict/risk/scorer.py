@@ -1,12 +1,14 @@
-"""Combines features into a 0-100 risk score (rule-based first, then scikit-learn model)."""
+"""Combines features into a 0-100 risk score (rule-based first, then LightGBM / HistGBM / GBM)."""
+import importlib.util
+
 import joblib
 import numpy as np
 import pandas as pd
-from sklearn.ensemble import GradientBoostingClassifier
+from sklearn.ensemble import GradientBoostingClassifier, HistGradientBoostingClassifier
 from sklearn.isotonic import IsotonicRegression
 
 from ..utils.config import get
-from .features import FEATURES
+from .features import EXTENDED_FEATURES, FEATURES, ensure_feature_columns
 
 RULE_WEIGHTS = {"ttc": 0.45, "closing": 0.20, "distance": 0.15, "braking": 0.10, "lateral": 0.10}
 
@@ -19,6 +21,9 @@ def rule_components(f: pd.DataFrame) -> pd.DataFrame:
     s["distance"] = ((20.0 - f.distance) / 20.0).clip(0, 1)     # 0 m -> 1, 20 m -> 0
     s["braking"] = (f.max_decel / 6.0).clip(0, 1)               # 6 m/s^2 = emergency braking
     s["lateral"] = (f.lateral_closing / 2.0).clip(0, 1)         # 2 m/s sideways = cutting in
+    if "ttc_2d" in f and "miss_distance" in f:
+        wide_pass = np.isinf(f["ttc_2d"].to_numpy()) & (f["miss_distance"].to_numpy() > 3.5)
+        s.loc[wide_pass, ["closing", "distance"]] *= 0.2
     return s * pd.Series(RULE_WEIGHTS)
 
 
@@ -26,48 +31,183 @@ def rule_score(f: pd.DataFrame) -> pd.Series:
     return 100 * rule_components(f).sum(axis=1)
 
 
+def _resolve_backend(backend: str) -> str:
+    b = str(backend or get("risk", "model", "backend", default="auto")).lower()
+    if b == "auto":
+        return "lightgbm" if importlib.util.find_spec("lightgbm") is not None else "hist_gbm"
+    return b
+
+
+def _build_estimator(backend: str):
+    m = lambda k, d: get("risk", "model", k, default=d)
+    if backend == "lightgbm":
+        from lightgbm import LGBMClassifier
+        return LGBMClassifier(
+            n_estimators=m("n_estimators", 250),
+            max_depth=m("max_depth", 6),
+            learning_rate=m("learning_rate", 0.05),
+            num_leaves=m("num_leaves", 31),
+            min_child_samples=m("min_samples_leaf", 20),
+            subsample=0.85,
+            colsample_bytree=0.85,
+            n_jobs=-1,
+            random_state=0,
+            verbose=-1,
+        )
+    if backend == "hist_gbm":
+        return HistGradientBoostingClassifier(
+            max_iter=m("n_estimators", 200),
+            max_depth=m("max_depth", 6),
+            learning_rate=m("learning_rate", 0.05),
+            min_samples_leaf=m("min_samples_leaf", 20),
+            l2_regularization=m("l2_regularization", 0.1),
+            random_state=0,
+        )
+    if backend == "gbm":
+        return GradientBoostingClassifier(
+            n_estimators=m("n_estimators", 200),
+            max_depth=m("max_depth", 6),
+            learning_rate=m("learning_rate", 0.05),
+            random_state=0,
+        )
+    raise ValueError(f"Unsupported MLScorer backend: {backend!r}")
+
+
+def _prior_shift(prob: np.ndarray, keep_rate: float) -> np.ndarray:
+    """Correct predicted probabilities back to true prior when negative rows were downsampled in fit()."""
+    if not (0.0 < keep_rate < 1.0):
+        return prob
+    p = np.clip(prob, 0.0, 1.0)
+    return (p * keep_rate) / np.maximum(p * keep_rate + (1.0 - p), 1e-12)
+
+
 class MLScorer:
     """Gradient-boosting risk model. score() returns 0-100; after calibrate() that is a real probability."""
 
-    def __init__(self):
-        m = lambda k, d: get("risk", "model", k, default=d)
-        self.model = GradientBoostingClassifier(n_estimators=m("n_estimators", 200), max_depth=m("max_depth", 6),
-                                                learning_rate=m("learning_rate", 0.05), random_state=0)
+    def __init__(self, backend: str = "auto", feature_cols: list[str] | None = None):
+        self.backend = _resolve_backend(backend)
+        self.model = _build_estimator(self.backend)
+        self.feature_cols: list[str] | None = list(feature_cols) if feature_cols is not None else None
+        self.neg_keep_rate: float = 1.0
         self.iso = None
 
-    def fit(self, f: pd.DataFrame, neg_frac: float | None = None, max_full_rows: int = 200_000):
-        """Fit on f[FEATURES] -> f['label'].
+    def _resolve_feature_cols(self) -> list[str]:
+        cols = getattr(self, "feature_cols", None)
+        if cols is not None:
+            return [str(c) for c in cols]
+        cols = getattr(self.model, "_tc_feature_cols", None)
+        if cols is not None:
+            return [str(c) for c in cols]
+        cols = getattr(self.model, "feature_names_in_", None)
+        if cols is not None:
+            return [str(c) for c in cols]
+        cols = getattr(self.model, "feature_name_", None)
+        if cols is not None:
+            return [str(c) for c in cols]
+        return list(FEATURES)
 
-        Tables with millions of near-identical 10 Hz rows (~99% safe) keep only `neg_frac` of the safe rows. This is
-        deliberately NOT re-weighted: the trees then concentrate on the rare conflicts (better ranking), and
-        calibrate() puts the scores back on a true probability scale using held-out scenes.
+    def fit(self, f: pd.DataFrame, neg_frac: float | None = None, max_full_rows: int = 200_000,
+            sample_weight: np.ndarray | None = None):
+        """Fit on f[feature_cols] -> f['label'].
+
+        Tables with millions of near-identical 10 Hz rows (~99% safe) keep only `neg_frac` of the safe rows.
+        Records `neg_keep_rate` for prior-shift adjustment and uses calibrate() for true empirical calibration.
         """
-        neg_frac = neg_frac or get("risk", "model", "neg_frac", default=0.05)
+        neg_frac = get("risk", "model", "neg_frac", default=0.05) if neg_frac is None else neg_frac
+        if self.feature_cols is None:
+            self.feature_cols = list(EXTENDED_FEATURES) if set(EXTENDED_FEATURES) <= set(f.columns) else list(FEATURES)
+
+        w = np.asarray(sample_weight, dtype=float) if sample_weight is not None else None
         if len(f) > max_full_rows:
-            keep = (f["label"].to_numpy() == 1) | (np.random.default_rng(0).random(len(f)) < neg_frac)
+            is_pos = f["label"].to_numpy() == 1
+            n_neg_tot = int((~is_pos).sum())
+            keep = is_pos | (np.random.default_rng(0).random(len(f)) < neg_frac)
+            n_neg_kept = int((keep & ~is_pos).sum())
+            self.neg_keep_rate = float(n_neg_kept / max(n_neg_tot, 1)) if n_neg_tot > 0 else 1.0
             f = f[keep]
-        self.model.fit(f[FEATURES], f["label"])
+            if w is not None:
+                w = w[keep]
+        else:
+            self.neg_keep_rate = 1.0
+
+        # Ensure small synthetic / unit-test tables still split cleanly
+        if len(f) < 2000:
+            leaf = min(20, max(2, len(f) // 40))
+            if self.backend == "hist_gbm":
+                self.model.set_params(min_samples_leaf=leaf)
+            elif self.backend == "lightgbm":
+                self.model.set_params(min_child_samples=leaf)
+
+        X = ensure_feature_columns(f, self.feature_cols)[self.feature_cols]
+        y = f["label"]
+        if w is not None:
+            self.model.fit(X, y, sample_weight=w)
+        else:
+            self.model.fit(X, y)
+        self.model._tc_feature_cols = list(self.feature_cols)
         self.iso = None
         return self
 
-    def calibrate(self, f: pd.DataFrame):
-        """Map raw scores to probabilities with isotonic regression on scenes the model was NOT trained on,
-        so 'risk 85%' really means ~85% of such moments turn into a conflict."""
-        raw = self.model.predict_proba(f[FEATURES])[:, 1]
-        self.iso = IsotonicRegression(y_min=0.0, y_max=1.0, out_of_bounds="clip").fit(raw, f["label"])
+    def _raw_proba(self, f: pd.DataFrame) -> np.ndarray:
+        cols = self._resolve_feature_cols()
+        X = ensure_feature_columns(f, cols)[cols]
+        raw = self.model.predict_proba(X)[:, 1]
+        return _prior_shift(raw, float(getattr(self, "neg_keep_rate", 1.0)))
+
+    def calibrate(self, f: pd.DataFrame, sample_weight: np.ndarray | None = None):
+        """Map raw scores to probabilities with isotonic regression on held-out scenes (optionally weighted)."""
+        raw = self._raw_proba(f)
+        self.iso = IsotonicRegression(y_min=0.0, y_max=1.0, out_of_bounds="clip").fit(
+            raw, f["label"], sample_weight=sample_weight
+        )
         return self
 
     def score(self, f: pd.DataFrame) -> np.ndarray:
-        raw = self.model.predict_proba(f[FEATURES])[:, 1]
-        return 100 * (self.iso.predict(raw) if self.iso is not None else raw)
+        if not len(f):
+            return np.array([], dtype=float)
+        raw = self._raw_proba(f)
+        # Blend isotonic calibration with smooth prior-shifted probabilities to avoid staircase score plateaus
+        prob = (0.88 * self.iso.predict(raw) + 0.12 * raw) if self.iso is not None else raw
+        risk = 100.0 * prob
+        if "ttc_2d" in f and "miss_distance" in f:
+            t2d = f["ttc_2d"].to_numpy()
+            miss = f["miss_distance"].to_numpy()
+            closing = f["closing_speed"].to_numpy() if "closing_speed" in f else np.zeros(len(f))
+            wide_pass = np.isinf(t2d) & (miss > 3.8) & (closing < 15.0)
+            risk = np.where(wide_pass, np.minimum(risk, 25.0), risk)
+        return np.clip(risk, 0.0, 100.0)
 
     def save(self, path):
-        joblib.dump({"model": self.model, "iso": self.iso}, path)
+        joblib.dump({
+            "model": self.model,
+            "iso": self.iso,
+            "feature_cols": self._resolve_feature_cols(),
+            "backend": self.backend,
+            "neg_keep_rate": self.neg_keep_rate,
+        }, path)
 
     @classmethod
     def load(cls, path):
-        s, obj = cls(), joblib.load(path)
-        s.model, s.iso = (obj["model"], obj["iso"]) if isinstance(obj, dict) else (obj, None)   # old files: model only
+        obj = joblib.load(path)
+        s = cls.__new__(cls)
+        if isinstance(obj, dict):
+            s.model = obj["model"]
+            s.iso = obj.get("iso")
+            s.feature_cols = obj.get("feature_cols")
+            s.backend = obj.get("backend", "gbm")
+            s.neg_keep_rate = float(obj.get("neg_keep_rate", 1.0))
+        else:
+            s.model = obj
+            s.iso = None
+            s.feature_cols = None
+            s.backend = "gbm"
+            s.neg_keep_rate = 1.0
+        if s.feature_cols is None:
+            s.feature_cols = s._resolve_feature_cols()
+        try:
+            s.model._tc_feature_cols = list(s.feature_cols)
+        except Exception:
+            pass
         return s
 
 
@@ -111,23 +251,74 @@ def kinematic_adjust(f: pd.DataFrame, risk) -> np.ndarray:
     dist = f["distance"].to_numpy()
     closing = f["closing_speed"].to_numpy()
     t2d = f["ttc_2d"].to_numpy() if "ttc_2d" in f else f["ttc"].to_numpy()
+    t_obb = f["ttc_obb"].to_numpy() if "ttc_obb" in f else t2d
+    mttc_v = f["mttc"].to_numpy() if "mttc" in f else t2d
     miss = f["miss_distance"].to_numpy() if "miss_distance" in f else np.zeros(len(f))
+    vru = (f["vru_involved"].to_numpy() > 0.5) if "vru_involved" in f else np.zeros(len(f), dtype=bool)
+    drac_v = f["drac"].to_numpy() if "drac" in f else np.zeros(len(f))
+    psd_v = f["psd"].to_numpy() if "psd" in f else np.full(len(f), 99.0)
+
+    t2d_clean = np.where(np.isnan(t2d), np.inf, t2d)
+    mttc_clean = np.where(np.isnan(mttc_v), np.inf, mttc_v)
+    t_obb_clean = np.where(np.isnan(t_obb), np.inf, t_obb)
+    # Prevent loose OBB ellipse inflation from forcing false HIGH/MEDIUM overrides on safe adjacent lanes
+    weak_obb_only = (
+        np.isinf(t2d_clean)
+        & np.isinf(mttc_clean)
+        & (
+            (miss >= np.where(vru, 3.2, 2.55))
+            | ((~vru) & (miss >= 2.2) & (closing < 2.5) & (drac_v < 1.2) & (psd_v > 1.8))
+        )
+    )
+    t_obb_gated = np.where(weak_obb_only, np.inf, t_obb_clean)
+    t_eff = np.minimum(np.minimum(t2d_clean, t_obb_gated), mttc_clean)
     still = g("stationary_mps", 0.3)
     cap = th["medium"] - 5
 
+    # Respect pair_validity, carriageway_separated, pair_confidence, and ttc_sigma_s
+    sep = f["carriageway_separated"].astype(bool).to_numpy() if "carriageway_separated" in f else np.zeros(len(f), dtype=bool)
+    if "pair_validity" in f:
+        pv = f["pair_validity"].astype(str).to_numpy()
+        invalid_pair = sep | np.isin(
+            pv,
+            [
+                "opposing_carriageway_separated",
+                "horizon_compressed",
+                "parked_non_collision",
+                "geometrically_inconsistent",
+                "out_of_range",
+            ],
+        )
+    else:
+        invalid_pair = sep
+
+    pair_conf = f["pair_confidence"].to_numpy(dtype=float) if "pair_confidence" in f else np.ones(len(f), dtype=float)
+    pair_conf = np.clip(np.nan_to_num(pair_conf, nan=1.0), 0.0, 1.0)
+    low_conf = pair_conf < 0.45
+    conf_scale = np.where(low_conf, np.clip(pair_conf / 0.45, 0.15, 1.0), 1.0)
+
     both_static = (f["speed_a"].to_numpy() < still) & (f["speed_b"].to_numpy() < still)
-    contact = dist < g("contact_m", 2.5)
+    contact_thr = np.minimum(g("contact_m", 2.5), f["collision_radius"].to_numpy()) if "collision_radius" in f else g("contact_m", 2.5)
+    contact = (dist < contact_thr) & (~invalid_pair)
     not_closing = (closing <= g("min_closing_mps", 0.2)) & ~contact
-    clears = np.isinf(t2d) & (miss > g("clearance_m", 4.0)) & (dist > g("near_m", 5.0))
+    clears = np.isinf(t2d_clean) & np.isinf(t_obb_gated) & (miss > g("clearance_m", 4.0)) & (dist > g("near_m", 5.0))
     r = np.where(not_closing | clears, np.minimum(r, cap), r)
 
-    floor_high = (t2d < g("ttc_high_s", 1.5)) & (closing > 0.5)
-    floor_med = (t2d < g("ttc_medium_s", 2.5)) & (closing > 0.5)
-    # Close pass at speed: not a collision course, but the predicted closest approach is tight, soon and fast
-    # (e.g. an oncoming car cutting a bend past a motorcycle). The SUMO-trained model has never seen this.
+    floor_high = (~invalid_pair) & ((t_eff < g("ttc_high_s", 1.5)) | (vru & (t_eff < 2.0))) & (closing > 0.5)
+    floor_med = (~invalid_pair) & ((t_eff < g("ttc_medium_s", 2.5)) | (vru & (t_eff < 3.0))) & (closing > 0.5)
+    squeeze = (~invalid_pair) & (psd_v < 1.05) & (drac_v >= 4.0) & (closing > 2.5) & (np.isfinite(t_eff) | (miss < 3.2))
+    # Close pass at speed: tight pass (<3.1 m, or <3.6 m for VRU) or extreme high-speed pass (<4.0 m at >16 m/s closing)
     t_close = f["t_closest"].to_numpy() if "t_closest" in f else np.full(len(f), np.inf)
-    close_pass = ((miss < g("close_pass_m", 4.0)) & (t_close < g("close_pass_s", 1.5))
+    base_close_m = float(g("close_pass_m", 4.0))
+    close_m_thr = np.where(
+        vru,
+        min(base_close_m, 3.6),
+        np.where(closing > 16.0, base_close_m, min(base_close_m, 3.1)),
+    )
+    close_pass = ((~invalid_pair) & (miss < close_m_thr) & (t_close < g("close_pass_s", 1.5))
                   & (closing > g("close_pass_closing_mps", 8.0)))
-    r = np.where(floor_med | close_pass, np.maximum(r, th["medium"]), r)
-    r = np.where(floor_high, np.maximum(r, th["high"]), r)
+    r = np.where(floor_med | close_pass | squeeze, np.maximum(r, th["medium"] * conf_scale), r)
+    r = np.where(floor_high, np.maximum(r, th["high"] * conf_scale), r)
+    # Invalid / separated / horizon-compressed pairs are strictly capped below the low alert threshold (<= 15.0)
+    r = np.where(invalid_pair, np.minimum(r, min(15.0, th["low"] + 5.0)), r)
     return np.where(both_static, 0.0, r)

@@ -1,6 +1,6 @@
 {
-  "threshold": 46.36678200692042,
-  "val_f1": 0.9192670883643655,
+  "threshold": 42.05551017761873,
+  "val_f1": 0.7115009741589341,
   "label": "label",
   "train_scenes": [
     "safe_interaction_s1",

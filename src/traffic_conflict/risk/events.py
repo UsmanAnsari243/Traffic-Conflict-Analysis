@@ -1,13 +1,17 @@
 """Groups consecutive risky pair-timesteps into conflict events (one row per event)."""
 import pandas as pd
 
-from ..classification.conflict_types import classify
+from ..classification.conflict_types import classify, classify_subtype
+from ..utils.config import get
 
 
-def extract_events(f: pd.DataFrame, risk_col: str = "risk", threshold: float = 60,
-                   max_gap_s: float = 0.5, min_steps: int = 1, keep_if_peak: float | None = None) -> pd.DataFrame:
+def extract_events(f: pd.DataFrame, risk_col: str = "risk", threshold: float | None = None,
+                   max_gap_s: float | None = None, min_steps: int = 1,
+                   keep_if_peak: float | None = None) -> pd.DataFrame:
     """min_steps: drop events shorter than this many moments (a one-frame spike is noise, not a conflict).
     keep_if_peak: ...unless the event's peak reaches this risk (a fast head-on pass lasts only 0.1-0.2 s)."""
+    threshold = float(get("risk", "events", "risk_threshold", default=30)) if threshold is None else float(threshold)
+    max_gap_s = float(get("risk", "events", "max_gap_s", default=0.5)) if max_gap_s is None else float(max_gap_s)
     hot = f[f[risk_col] >= threshold].sort_values(["scene_id", "pair_id", "t"]).copy()
     if hot.empty:
         return hot
@@ -26,5 +30,6 @@ def extract_events(f: pd.DataFrame, risk_col: str = "risk", threshold: float = 6
     if ev.empty:
         return ev
     ev["conflict_type"] = classify(ev, risk_col, threshold)
+    ev["subtype"] = classify_subtype(ev, risk_col, threshold)
     ev["event_id"] = ev["scene_id"] + "_" + ev["event_no"].astype(str)
     return ev.rename(columns={"t": "t_peak", risk_col: "risk_peak"}).reset_index(drop=True)

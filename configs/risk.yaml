@@ -29,10 +29,12 @@ ground_truth:             # independent labels from SUMO's own surrogate-safety 
   drac_ms2: 3.35          # SUMO max DRAC above this = conflict (Hyden's threshold), only if 'drac' is in measures
   lookback_s: 5.0         # how far before the critical moment an alert still counts as a warning
 
-model:                    # gradient boosting; depth 6 beat depth 3 and matched a random forest (evaluation/results/model_comparison.csv)
+model:                    # gradient boosting (auto -> LightGBM if installed, else HistGradientBoostingClassifier)
+  backend: auto
   n_estimators: 200
   max_depth: 6
   learning_rate: 0.05
+  min_samples_leaf: 20
   neg_frac: 0.05          # keep this share of the (mostly safe) rows when a table is huge; weights restore calibration
 
 video_gate:               # physical plausibility gate applied to VIDEO risk only (risk/scorer.py::kinematic_adjust)

@@ -8,6 +8,18 @@ from ..utils.config import get
 FEATURES = ["distance", "rel_speed", "closing_speed", "ttc_capped", "heading_diff",
             "lateral_closing", "abs_lat", "max_decel", "speed_max", "density", "in_zone"]
 
+EXTENDED_FEATURES = FEATURES + [
+    "ttc_obb_capped",
+    "drac",
+    "psd",
+    "vru_involved",
+    "dttc_dt",
+    "accel_min",
+    "closing_trend",
+]
+
+_VRU_CLASSES = frozenset({"person", "bicycle", "motorcycle"})
+
 
 def _in_zone(mid: np.ndarray, zone) -> np.ndarray:
     """zone: one polygon [(x, y), ...] or a list of polygons (a network with several junctions)."""
@@ -16,6 +28,128 @@ def _in_zone(mid: np.ndarray, zone) -> np.ndarray:
     for poly in polys:
         inside |= Polygon(poly).contains_points(mid)
     return inside
+
+
+def _compute_pair_slopes(f: pd.DataFrame) -> tuple[pd.Series, pd.Series]:
+    """Rolling pair temporal slopes (dttc/dt and d(closing_speed)/dt) grouped by (scene_id, pair_id)."""
+    zeros = pd.Series(0.0, index=f.index, dtype=float)
+    m = len(f)
+    if m <= 1 or not ({"scene_id", "pair_id"} <= set(f.columns)):
+        return zeros, zeros
+
+    order_col = "t" if "t" in f.columns else ("frame" if "frame" in f.columns else None)
+    if order_col is None:
+        return zeros, zeros
+
+    sub_cols = ["scene_id", "pair_id", order_col]
+    for c in ("t", "ttc_capped", "closing_speed"):
+        if c in f.columns and c not in sub_cols:
+            sub_cols.append(c)
+
+    work = f[sub_cols].copy()
+    work["_pos"] = np.arange(m, dtype=np.intp)
+    work = work.sort_values(["scene_id", "pair_id", order_col], kind="mergesort")
+    pos = work["_pos"].to_numpy()
+    sc = work["scene_id"].to_numpy()
+    pid = work["pair_id"].to_numpy()
+    boundary = np.empty(m, dtype=np.int8)
+    boundary[0] = 0
+    boundary[1:] = (sc[1:] != sc[:-1]) | (pid[1:] != pid[:-1])
+    gid = np.cumsum(boundary, dtype=np.int32)
+    t_vals = work["t"].to_numpy(dtype=np.float64) if "t" in work.columns else work["frame"].to_numpy(dtype=np.float64) * 0.1
+
+    def _slope(vals: np.ndarray, lo: float, hi: float) -> pd.Series:
+        res = np.zeros(m, dtype=np.float64)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            if m > 1:
+                dt1 = t_vals[1:] - t_vals[:-1]
+                ok1 = (gid[1:] == gid[:-1]) & (dt1 > 1e-4) & (dt1 <= 0.5)
+                d1 = np.where(ok1, (vals[1:] - vals[:-1]) / np.where(ok1, dt1, 1.0), 0.0)
+                res[1:] = np.where(ok1, d1, 0.0)
+            if m > 3:
+                dt3 = t_vals[3:] - t_vals[:-3]
+                ok3 = (gid[3:] == gid[:-3]) & (dt3 > 1e-4) & (dt3 <= 1.2)
+                d3 = np.where(ok3, (vals[3:] - vals[:-3]) / np.where(ok3, dt3, 1.0), res[3:])
+                res[3:] = np.where(ok3, d3, res[3:])
+        res = np.clip(np.nan_to_num(res, nan=0.0, posinf=hi, neginf=lo), lo, hi)
+        out = np.zeros(m, dtype=np.float64)
+        out[pos] = res
+        return pd.Series(out, index=f.index, dtype=float)
+
+    dttc = _slope(work["ttc_capped"].to_numpy(dtype=np.float64), -10.0, 10.0) if "ttc_capped" in work.columns else zeros
+    closing_tr = _slope(work["closing_speed"].to_numpy(dtype=np.float64), -20.0, 20.0) if "closing_speed" in work.columns else zeros
+    return dttc, closing_tr
+
+
+def ensure_feature_columns(df: pd.DataFrame, cols: list[str] | None = None, *, copy: bool = True) -> pd.DataFrame:
+    """Ensure all requested feature columns exist on `df` (computing extended SOTA / temporal features safely)."""
+    target = list(cols) if cols is not None else EXTENDED_FEATURES
+    if set(target) <= set(df.columns):
+        return df
+
+    f = df.copy() if copy else df
+    if "ttc_capped" not in f.columns and "ttc_capped" in target:
+        f["ttc_capped"] = f["ttc"].clip(upper=10.0) if "ttc" in f.columns else 10.0
+    if "abs_lat" not in f.columns and "abs_lat" in target:
+        f["abs_lat"] = f["lat"].abs() if "lat" in f.columns else 0.0
+    if "speed_max" not in f.columns and "speed_max" in target:
+        f["speed_max"] = np.maximum(f["speed_a"], f["speed_b"]) if {"speed_a", "speed_b"} <= set(f.columns) else 0.0
+    if "in_zone" not in f.columns and "in_zone" in target:
+        f["in_zone"] = 0
+
+    if "ttc_obb_capped" not in f.columns and "ttc_obb_capped" in target:
+        if "ttc_obb" in f.columns:
+            f["ttc_obb_capped"] = f["ttc_obb"].clip(upper=10.0)
+        else:
+            f["ttc_obb_capped"] = f["ttc_capped"] if "ttc_capped" in f.columns else 10.0
+
+    rad = f["collision_radius"].to_numpy(dtype=float) if "collision_radius" in f.columns else 2.5
+    if "drac" not in f.columns and "drac" in target:
+        if {"closing_speed", "distance"} <= set(f.columns) and len(f):
+            closing = f["closing_speed"].to_numpy(dtype=float)
+            d_eff = np.maximum(f["distance"].to_numpy(dtype=float) - rad, 0.25)
+            f["drac"] = np.where(closing > 0.2, (np.maximum(closing, 0.0) ** 2) / (2.0 * d_eff), 0.0)
+        else:
+            f["drac"] = 0.0
+
+    if "psd" not in f.columns and "psd" in target:
+        if {"closing_speed", "distance"} <= set(f.columns) and len(f):
+            closing = np.maximum(f["closing_speed"].to_numpy(dtype=float), 0.0)
+            dist = np.maximum(f["distance"].to_numpy(dtype=float) - rad, 0.1)
+            stopping_dist = (closing ** 2) / (2.0 * 3.4)
+            f["psd"] = np.round(np.clip(np.where(closing > 0.5, dist / np.maximum(stopping_dist, 0.2), 99.0), 0.0, 99.0), 3)
+        else:
+            f["psd"] = 99.0
+
+    if "vru_involved" not in f.columns and "vru_involved" in target:
+        if {"cls_a", "cls_b"} <= set(f.columns) and len(f):
+            ca = f["cls_a"].astype(str).str.lower().isin(_VRU_CLASSES)
+            cb = f["cls_b"].astype(str).str.lower().isin(_VRU_CLASSES)
+            f["vru_involved"] = (ca | cb).astype(int)
+        else:
+            f["vru_involved"] = 0
+    elif "vru_involved" in f.columns:
+        f["vru_involved"] = f["vru_involved"].astype(int)
+
+    if "accel_min" not in f.columns and "accel_min" in target:
+        if {"accel_a", "accel_b"} <= set(f.columns) and len(f):
+            f["accel_min"] = np.minimum(f["accel_a"].to_numpy(dtype=float), f["accel_b"].to_numpy(dtype=float))
+        elif "max_decel" in f.columns:
+            f["accel_min"] = -f["max_decel"].to_numpy(dtype=float)
+        else:
+            f["accel_min"] = 0.0
+
+    if ("dttc_dt" not in f.columns and "dttc_dt" in target) or ("closing_trend" not in f.columns and "closing_trend" in target):
+        dttc_dt, closing_trend = _compute_pair_slopes(f)
+        if "dttc_dt" not in f.columns:
+            f["dttc_dt"] = dttc_dt
+        if "closing_trend" not in f.columns:
+            f["closing_trend"] = closing_trend
+
+    for col in target:
+        if col not in f.columns:
+            f[col] = 0.0
+    return f
 
 
 def add_features(pairs: pd.DataFrame, zone_polygon=None) -> pd.DataFrame:
@@ -27,9 +161,18 @@ def add_features(pairs: pd.DataFrame, zone_polygon=None) -> pd.DataFrame:
     if zone_polygon:
         mid = np.c_[(f.x_a + f.x_b) / 2, (f.y_a + f.y_b) / 2]
         f["in_zone"] = _in_zone(mid, zone_polygon).astype(int)
+    elif {"heading_diff", "closing_speed"} <= set(f.columns):
+        # Infer crossing conflict zone dynamically on unmapped videos / benchmarks without SUMO XML
+        miss = f["miss_distance"] if "miss_distance" in f else np.zeros(len(f))
+        f["in_zone"] = (
+            (f["heading_diff"] >= 35.0)
+            & (f["heading_diff"] <= 145.0)
+            & (f["closing_speed"] > 1.0)
+            & (miss < 4.5)
+        ).astype(int)
     else:
         f["in_zone"] = 0
-    return f
+    return ensure_feature_columns(f, EXTENDED_FEATURES, copy=False)
 
 
 def add_future_label(f: pd.DataFrame, horizon_s: float | None = None, hz: float | None = None,
@@ -42,15 +185,27 @@ def add_future_label(f: pd.DataFrame, horizon_s: float | None = None, hz: float 
     hz = hz or get("risk", "label", "hz", default=10.0)
     ttc_threshold = ttc_threshold or get("risk", "label", "ttc_threshold_s", default=1.5)
     n = int(horizon_s * hz)
-    f = f.sort_values(["scene_id", "pair_id", "frame"]).copy()
+    f = f.sort_values(["scene_id", "pair_id", "frame"], kind="mergesort").copy()
     if "t" not in f:
         f["t"] = f["frame"] / hz
-    g = f.groupby(["scene_id", "pair_id"])
-    fut = pd.Series(float("inf"), index=f.index)
-    for k in range(1, n + 1):                       # look k rows ahead, but only if that row is truly within the horizon
-        t_k, ttc_k = g["t"].shift(-k), g["ttc"].shift(-k)
-        ok = (t_k - f["t"]) <= horizon_s + 1e-6     # a pair that left the 30 m view and came back is not "the future"
-        fut = fut.where(~ok | ~(ttc_k < fut), ttc_k)
+
+    m = len(f)
+    fut = np.full(m, np.inf, dtype=np.float64)
+    if m > 1 and n >= 1:
+        sc = f["scene_id"].to_numpy()
+        pid = f["pair_id"].to_numpy()
+        boundary = np.empty(m, dtype=np.int8)
+        boundary[0] = 0
+        boundary[1:] = (sc[1:] != sc[:-1]) | (pid[1:] != pid[:-1])
+        gid = np.cumsum(boundary, dtype=np.int32)
+        t_arr = f["t"].to_numpy(dtype=np.float64, copy=False)
+        ttc_arr = f["ttc"].to_numpy(dtype=np.float64, copy=False)
+        for k in range(1, min(n, m - 1) + 1):       # look k rows ahead, only within same pair and horizon
+            same = gid[:-k] == gid[k:]
+            within = (t_arr[k:] - t_arr[:-k]) <= horizon_s + 1e-6
+            better = same & within & (ttc_arr[k:] < fut[:-k])
+            if np.any(better):
+                fut[:-k][better] = ttc_arr[k:][better]
     f["future_min_ttc"] = fut
-    f["label"] = (f["future_min_ttc"] < ttc_threshold).astype(int)
+    f["label"] = (fut < ttc_threshold).astype(int)
     return f

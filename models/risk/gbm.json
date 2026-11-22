@@ -1,7 +1,28 @@
 {
-  "threshold": 35.714285714285715,
-  "val_f1": 0.6770244816100668,
+  "threshold": 32.33338899761134,
+  "val_f1": 0.5689137355524362,
   "label": "label_ssm",
+  "backend": "hist_gbm",
+  "feature_cols": [
+    "distance",
+    "rel_speed",
+    "closing_speed",
+    "ttc_capped",
+    "heading_diff",
+    "lateral_closing",
+    "abs_lat",
+    "max_decel",
+    "speed_max",
+    "density",
+    "in_zone",
+    "ttc_obb_capped",
+    "drac",
+    "psd",
+    "vru_involved",
+    "dttc_dt",
+    "accel_min",
+    "closing_trend"
+  ],
   "train_scenes": [
     "safe_interaction_s1",
     "safe_interaction_s4",
@@ -22,18 +43,50 @@
     "after_intervention_s4",
     "after_intervention_s5",
     "after_intervention_s6",
-    "after_intervention_s8"
+    "after_intervention_s8",
+    "highway_cutin_s1",
+    "highway_cutin_s4",
+    "highway_cutin_s5",
+    "highway_cutin_s6",
+    "highway_cutin_s8",
+    "highway_cutin_s101",
+    "highway_cutin_s102",
+    "highway_cutin_s103",
+    "rural_opposing_s1",
+    "rural_opposing_s4",
+    "rural_opposing_s5",
+    "rural_opposing_s6",
+    "rural_opposing_s8",
+    "rural_opposing_s101",
+    "rural_opposing_s102",
+    "rural_opposing_s103",
+    "arterial_cross_s1",
+    "arterial_cross_s4",
+    "arterial_cross_s5",
+    "arterial_cross_s6",
+    "arterial_cross_s8",
+    "arterial_cross_s101",
+    "arterial_cross_s102",
+    "arterial_cross_s103"
   ],
   "val_scenes": [
     "safe_interaction_s2",
     "potentially_dangerous_s2",
     "near_miss_s2",
-    "after_intervention_s2"
+    "after_intervention_s2",
+    "highway_cutin_s104",
+    "rural_opposing_s104",
+    "arterial_cross_s104"
   ],
   "test_scenes": [
     "safe_interaction_s3",
     "potentially_dangerous_s3",
     "near_miss_s3",
-    "after_intervention_s3"
-  ]
+    "after_intervention_s3",
+    "highway_cutin_s105",
+    "rural_opposing_s105",
+    "arterial_cross_s105"
+  ],
+  "train_rows": 4320820,
+  "conflict_rate": 0.003140607569859425
 }

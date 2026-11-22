@@ -12,8 +12,12 @@ def _retime(traj, track_id, t0, tau_of_t):
     tr = traj[m].sort_values("t")
     after = tr.t >= t0
     tau = tau_of_t(tr.t[after].to_numpy())
-    for col in ["x", "y", "vx", "vy", "heading"]:
+    for col in ["x", "y", "vx", "vy"]:
         tr.loc[after, col] = np.interp(tau, tr.t, tr[col])
+    if "heading" in tr and len(tr):
+        unwrapped = np.unwrap(tr["heading"].to_numpy())
+        interp_h = np.interp(tau, tr.t, unwrapped)
+        tr.loc[after, "heading"] = (interp_h + np.pi) % (2 * np.pi) - np.pi
     return traj, m, tr, after
 
 
@@ -48,24 +52,87 @@ def delay(traj: pd.DataFrame, track_id: int, t0: float, seconds: float = 1.0, ra
     return traj
 
 
-def compare(traj, event, intervention, score_fn, **kw) -> dict:
-    """Apply an intervention to the faster vehicle of an event, re-score the pair, report reduction.
+def _other_pair_risks(pairs: pd.DataFrame, actor_id: int, event_pair_id: str) -> pd.Series:
+    """Peak risk per other pair involving `actor_id` (excluding `event_pair_id`)."""
+    if pairs is None or pairs.empty or "pair_id" not in pairs.columns or "risk" not in pairs.columns:
+        return pd.Series(dtype=float)
+    if {"track_id_a", "track_id_b"} <= set(pairs.columns):
+        involves = (pairs["track_id_a"] == actor_id) | (pairs["track_id_b"] == actor_id)
+    else:
+        parts = pairs["pair_id"].astype(str).str.split("_", n=1, expand=True)
+        if parts.shape[1] < 2:
+            return pd.Series(dtype=float)
+        involves = (parts[0] == str(actor_id)) | (parts[1] == str(actor_id))
+    other = pairs[involves & (pairs["pair_id"].astype(str) != str(event_pair_id))]
+    if other.empty:
+        return pd.Series(dtype=float)
+    return other.groupby("pair_id")["risk"].max().astype(float)
 
+
+def compare(traj, event, intervention, score_fn, **kw) -> dict:
+    """Apply an intervention to the optimal candidate vehicle of an event, re-score ALL pairs involving that actor.
+
+    Preserves surrounding vehicles within 50 m so traffic `density` and closed-loop secondary rear-end
+    interactions remain accurate.
     score_fn(traj) -> per-pair-timestep dataframe with pair_id and risk (the normal pipeline).
     """
     a, b = int(event.track_id_a), int(event.track_id_b)
-    actor = a if event.speed_a >= event.speed_b else b   # the one closing in; slowing a stopped car does nothing
+    primary = a if event.speed_a >= event.speed_b else b   # the faster closing vehicle
+    secondary = b if primary == a else a
     t0 = max(event.t_start - 2.0, 0.0)              # intervene 2 s before the conflict starts
-    window = ((traj.scene_id == event.scene_id) & traj.track_id.isin([a, b])
-              & (traj.t >= t0 - 1) & (traj.t <= event.t_end + 3))
-    before = score_fn(traj[window])
-    after = score_fn(intervention(traj[window], actor, t0, **kw))
-    r0 = before.loc[before.pair_id == event.pair_id, "risk"].max()
-    r1 = after.loc[after.pair_id == event.pair_id, "risk"].max()
-    r1 = 0.0 if np.isnan(r1) else r1
-    return {"event_id": event.event_id, "vehicle": actor, "intervention": intervention.__name__, "params": kw,
-            "risk_before": round(r0, 1), "risk_after": round(r1, 1),
-            "reduction_pct": round(100 * (r0 - r1) / max(r0, 1e-9), 1)}
+    t_lo = max(t0 - 2.0, 0.0)
+    win_mask = (traj.scene_id == event.scene_id) & (traj.t >= t_lo) & (traj.t <= event.t_end + 3.0)
+    win = traj[win_mask]
+
+    # Keep [a, b] plus surrounding vehicles within 50 m so `density` and secondary collisions stay true to the scene
+    focus = win[win.track_id.isin([a, b])]
+    if len(focus) and len(win) > len(focus):
+        cx, cy = float(focus.x.mean()), float(focus.y.mean())
+        near_ids = win.loc[np.hypot(win.x - cx, win.y - cy) <= 50.0, "track_id"].unique()
+        keep_ids = set(near_ids) | {a, b}
+        win = win[win.track_id.isin(keep_ids)]
+
+    before = score_fn(win)
+    r0_val = before.loc[before.pair_id == event.pair_id, "risk"].max()
+    r0 = 0.0 if np.isnan(r0_val) else float(r0_val)
+
+    def eval_actor(actor_id: int) -> tuple[float, bool, float]:
+        if actor_id not in set(win.track_id):
+            return r0, False, 0.0
+        after = score_fn(intervention(win, actor_id, t0, **kw))
+        val = after.loc[after.pair_id == event.pair_id, "risk"].max()
+        r_after = 0.0 if np.isnan(val) else float(val)
+
+        # Closed-loop check: did slowing/delaying `actor_id` create a new >=30 conflict on any other pair?
+        other_after = _other_pair_risks(after, actor_id, str(event.pair_id))
+        if other_after.empty:
+            return r_after, False, 0.0
+        other_before = _other_pair_risks(before, actor_id, str(event.pair_id))
+        max_sec = float(np.nanmax(other_after.to_numpy(dtype=float)))
+        if not np.isfinite(max_sec):
+            max_sec = 0.0
+        crossed = (other_after >= 30.0) & (other_before.reindex(other_after.index, fill_value=0.0) < 30.0)
+        return r_after, bool(crossed.any()), max_sec
+
+    actor = primary
+    r1, sec_created, max_sec = eval_actor(primary)
+    if (r1 >= r0 or sec_created) and secondary in set(win.track_id):
+        r1_alt, sec_alt, max_sec_alt = eval_actor(secondary)
+        if (sec_created and not sec_alt and r1_alt < r0) or (not sec_alt and r1 >= r0 and r1_alt < r1) or (sec_created and sec_alt and r1_alt < r1):
+            actor, r1, sec_created, max_sec = secondary, r1_alt, sec_alt, max_sec_alt
+
+    return {
+        "event_id": event.event_id,
+        "vehicle": actor,
+        "intervention": intervention.__name__,
+        "params": kw,
+        "risk_before": round(r0, 1),
+        "risk_after": round(r1, 1),
+        "reduction_pts": round(r0 - r1, 1),
+        "reduction_pct": round(100 * (r0 - r1) / max(r0, 1e-9), 1),
+        "secondary_risk_created": bool(sec_created),
+        "max_secondary_risk": round(float(max_sec), 1),
+    }
 
 
 def minimum_slowdown(traj, event, score_fn, target: float, max_cut: float = 0.5, step: float = 0.05) -> dict:
