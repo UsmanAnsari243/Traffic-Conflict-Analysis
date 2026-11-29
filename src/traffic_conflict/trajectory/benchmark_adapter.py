@@ -224,7 +224,7 @@ adapt_interaction = adapt_roco
 
 
 def generate_benchmark_suite(output_dir: Path | str = "data/processed/benchmark") -> dict[str, tuple[pd.DataFrame, pd.DataFrame]]:
-    """Generate 3 canonical benchmark conflict scenes with exact mathematical ground-truth."""
+    """Generate 3 deterministic synthetic kinematic verification scenes with exact ground-truth."""
     out_path = Path(output_dir)
     out_path.mkdir(parents=True, exist_ok=True)
 

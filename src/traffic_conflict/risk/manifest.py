@@ -263,7 +263,7 @@ def build_dataset_manifest(
         ]
         test_scenes = list(scenes_for("test")) + extra_te
 
-    demo_scenes = list(scenes_for("demo")) if "demo" in s_cfg else []
+    demo_scenes: list[str] = []
 
     # Discover any ingested real-world trajectory parquet files in FEATURE_DIR
     all_parquets = sorted(p.stem for p in fdir.glob("*.parquet")) if fdir.exists() else []
@@ -370,7 +370,6 @@ def build_dataset_manifest(
             "train": list(train_scenes),
             "val": list(val_scenes),
             "test": list(test_scenes),
-            "demo": list(demo_scenes),
         },
         "scenes": scene_records,
     }

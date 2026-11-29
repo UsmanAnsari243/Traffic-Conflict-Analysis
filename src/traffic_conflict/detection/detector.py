@@ -1,7 +1,7 @@
-"""Wraps a pretrained YOLO detector (YOLO26 / YOLO11 / traffic_sota) and returns per-frame bounding boxes.
+"""Wraps a pretrained YOLO detector (YOLO26 / traffic_sota) and returns per-frame bounding boxes.
 
 The full pipeline uses tracking.tracker.track_video, which runs detection and BoT-SORT/ByteTrack in one pass.
-This class is for detection-only experiments (e.g. notebook 02), multi-scale horizon evaluation, and detector FPS benchmarking.
+This class is for detection-only experiments, multi-scale horizon evaluation, and detector FPS benchmarking.
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from ..tracking.tracker import (
 
 
 class VehicleDetector:
-    """Modernized YOLO26 / YOLO11 vehicle & VRU detector with optional multi-scale horizon fusion & ego-mount filtering."""
+    """Modernized YOLO26 vehicle & VRU detector with optional multi-scale horizon fusion & ego-mount filtering."""
 
     def __init__(
         self,
@@ -46,7 +46,7 @@ class VehicleDetector:
             self.model = _load_yolo_into_detector_dir(resolved)
             self.weights_path = resolved
         except Exception:
-            fallback = resolve_weights("yolo11n.pt", prefer_exported=prefer_exported, prefer_finetuned=False)
+            fallback = resolve_weights("yolo26n.pt", prefer_exported=prefer_exported, prefer_finetuned=False)
             self.model = _load_yolo_into_detector_dir(fallback)
             self.weights_path = fallback
 

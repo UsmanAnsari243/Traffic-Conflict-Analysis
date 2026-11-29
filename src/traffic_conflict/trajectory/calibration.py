@@ -8,10 +8,142 @@ import cv2
 import numpy as np
 
 
-def fit_homography(pixel_pts, world_pts) -> np.ndarray:
-    """pixel_pts: >=4 (u, v) points in the image; world_pts: the same points in metres (x, y)."""
-    H, _ = cv2.findHomography(np.float32(pixel_pts), np.float32(world_pts), method=0)
+def fit_homography(pixel_pts, world_pts, *, ransac_reproj_m: float = 0.75) -> np.ndarray:
+    """pixel_pts: >=4 (u, v) points in the image; world_pts: the same points in metres (x, y).
+
+    Uses RANSAC robust fitting when 5 or more correspondences are provided so noisy clicks
+    do not skew ground projection, falling back to exact 4-point DLT when len == 4.
+    """
+    px = np.asarray(pixel_pts, dtype=np.float32)
+    wd = np.asarray(world_pts, dtype=np.float32)
+    method = cv2.RANSAC if len(px) >= 5 else 0
+    if method == cv2.RANSAC:
+        H, _ = cv2.findHomography(px, wd, method=cv2.RANSAC, ransacReprojThreshold=float(ransac_reproj_m))
+        if H is None or not np.isfinite(H).all():
+            H, _ = cv2.findHomography(px, wd, method=cv2.LMEDS)
+    else:
+        H, _ = cv2.findHomography(px, wd, method=0)
+    if H is None or not np.isfinite(H).all():
+        H, _ = cv2.findHomography(px, wd, method=0)
     return H
+
+
+def evaluate_calibration_quality(
+    H: np.ndarray | None,
+    pixel_pts=None,
+    world_pts=None,
+    *,
+    cam_height_m: float | None = None,
+    img_w: int = 1280,
+    img_h: int = 720,
+) -> dict[str, Any]:
+    """Assess homography conditioning, reprojection error, camera mount type, and validity tier."""
+    limitations = [
+        "Planar ground assumption (road grade and banking variation not modeled).",
+        "Single-view monocular depth uncertainty increases near the vanishing point horizon.",
+    ]
+    if H is None or getattr(H, "shape", None) != (3, 3) or not np.isfinite(H).all():
+        return {
+            "valid": False,
+            "status": "invalid",
+            "reprojection_error_m": None,
+            "cond": None,
+            "camera_mount_type": "unknown",
+            "calibration_limitations": limitations,
+            "warning": "Missing or non-finite homography",
+        }
+    det = abs(float(np.linalg.det(H)))
+    cond = float(np.linalg.cond(H))
+    err_m = None
+    if pixel_pts is not None and world_pts is not None and len(pixel_pts) >= 4 and len(world_pts) == len(pixel_pts):
+        err_m = reprojection_error_m(H, pixel_pts, world_pts)
+
+    # Infer camera_mount_type from explicit cam_height_m or ground-plane span / horizon geometry
+    inferred_h = float(cam_height_m) if (cam_height_m is not None and np.isfinite(cam_height_m)) else None
+    if inferred_h is None:
+        vh = homography_horizon_y(H, img_w)
+        try:
+            pts_chk = pixels_to_metres(H, [[0.35 * img_w, 0.75 * img_h], [0.65 * img_w, 0.75 * img_h]])
+            lat_span = float(np.linalg.norm(pts_chk[1] - pts_chk[0]))
+        except Exception:
+            lat_span = 0.0
+        if (vh is not None and vh < 0.22 * img_h) or lat_span >= 14.0:
+            mount_type = "elevated_cctv_or_roadside"
+        else:
+            mount_type = "dashcam_low_mount"
+    else:
+        mount_type = "elevated_cctv_or_roadside" if inferred_h >= 2.2 else "dashcam_low_mount"
+
+    degen = det < 1e-12 or not np.isfinite(cond) or cond > 1e10
+    if degen:
+        return {
+            "valid": False,
+            "status": "degenerate",
+            "reprojection_error_m": err_m,
+            "cond": None,
+            "camera_mount_type": mount_type,
+            "calibration_limitations": limitations,
+            "warning": "Near-singular homography (collinear calibration points)",
+        }
+    if err_m is not None and err_m > 1.5:
+        status = "low_accuracy"
+        warn = f"High reprojection error ({err_m:.2f} m > 1.5 m): metric distances/speeds degraded"
+    elif err_m is not None and err_m > 0.5:
+        status = "moderate"
+        warn = f"Moderate reprojection error ({err_m:.2f} m)"
+    else:
+        status = "calibrated"
+        warn = None
+    return {
+        "valid": True,
+        "status": status,
+        "reprojection_error_m": round(err_m, 4) if err_m is not None else None,
+        "cond": round(cond, 2),
+        "camera_mount_type": mount_type,
+        "calibration_limitations": limitations,
+        "warning": warn,
+    }
+
+
+def detect_calibration_drift(
+    ref_frame: np.ndarray,
+    cur_frame: np.ndarray,
+    *,
+    shift_px_threshold: float = 12.0,
+) -> dict[str, Any]:
+    """Detect persistent camera shift/zoom/tilt changes vs a fixed calibration reference frame."""
+    if ref_frame is None or cur_frame is None or ref_frame.size == 0 or cur_frame.size == 0:
+        return {"drift_detected": False, "median_shift_px": 0.0, "confidence": 0.0, "reason": "empty_frame"}
+    if ref_frame.shape[:2] != cur_frame.shape[:2]:
+        return {
+            "drift_detected": True,
+            "median_shift_px": None,
+            "confidence": 1.0,
+            "reason": f"resolution_changed:{ref_frame.shape[:2]}->{cur_frame.shape[:2]}",
+        }
+    h, w = ref_frame.shape[:2]
+    scale = min(1.0, 480.0 / max(w, 1))
+    sw, sh = max(64, int(round(w * scale))), max(64, int(round(h * scale)))
+    g0 = cv2.cvtColor(cv2.resize(ref_frame, (sw, sh)), cv2.COLOR_BGR2GRAY)
+    g1 = cv2.cvtColor(cv2.resize(cur_frame, (sw, sh)), cv2.COLOR_BGR2GRAY)
+    # Focus on upper static infrastructure band (buildings/poles/lane paint borders)
+    mask = np.zeros_like(g0)
+    mask[int(0.05 * sh):int(0.55 * sh), int(0.05 * sw):int(0.95 * sw)] = 255
+    p0 = cv2.goodFeaturesToTrack(g0, maxCorners=120, qualityLevel=0.01, minDistance=8, mask=mask)
+    if p0 is None or len(p0) < 8:
+        return {"drift_detected": False, "median_shift_px": 0.0, "confidence": 0.0, "reason": "insufficient_static_features"}
+    p1, st, _ = cv2.calcOpticalFlowPyrLK(g0, g1, p0, None, winSize=(17, 17), maxLevel=3)
+    ok = st.ravel() == 1
+    if int(ok.sum()) < 6:
+        return {"drift_detected": True, "median_shift_px": None, "confidence": 0.7, "reason": "large_scene_change_flow_lost"}
+    disp_px = np.hypot(*(p1.reshape(-1, 2)[ok] - p0.reshape(-1, 2)[ok]).T) / max(scale, 1e-3)
+    med = float(np.median(disp_px))
+    return {
+        "drift_detected": med >= float(shift_px_threshold),
+        "median_shift_px": round(med, 2),
+        "confidence": round(min(1.0, int(ok.sum()) / 30.0), 2),
+        "reason": "camera_moved_or_panned" if med >= float(shift_px_threshold) else "stable",
+    }
 
 
 def pixels_to_metres(H: np.ndarray, uv, min_v: float | None = None) -> np.ndarray:
@@ -191,58 +323,112 @@ def _vp_from_tracks(tracks: Any, img_w: int, img_h: int) -> tuple[float, float, 
     return _consensus_vp(lines, candidates, img_w, img_h, min_support=2, require_both_sides=False)
 
 
+def _sample_video_frames_gray(
+    video_path: str | None,
+    img_w: int,
+    img_h: int,
+    n_samples: int = 8,
+    active_area: tuple[int, int, int, int] | None = None,
+) -> dict[str, Any] | None:
+    """Decode sampled grayscale frames (plus short-step pairs for optical flow) in a single VideoCapture pass."""
+    if not video_path:
+        return None
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        return None
+    fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
+    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 0
+    step = max(1, int(round(fps / 12.0)))
+    scale = min(1.0, 640.0 / max(img_w, 1))
+    sw = max(64, int(round(img_w * scale)))
+    sh = max(64, int(round(img_h * scale)))
+
+    indices = np.linspace(0, max(total - 1, 0), max(1, min(n_samples, max(total, 1)))).astype(int)
+    pair_indices = (
+        np.linspace(0, max(0, total - 1 - step), max(2, min(n_samples, 10))).astype(int)
+        if total >= step + 2
+        else np.empty(0, dtype=int)
+    )
+    need_single = {int(i) for i in indices}
+    need_pair_start = {int(i) for i in pair_indices}
+    all_starts = sorted(need_single | need_pair_start)
+
+    frames_gray: list[np.ndarray] = []
+    pairs_gray: list[tuple[np.ndarray, np.ndarray]] = []
+
+    def _to_gray(frm: np.ndarray) -> np.ndarray | None:
+        if active_area is not None:
+            ax0, ay0, ax1, ay1 = active_area
+            frm = frm[ay0:ay1, ax0:ax1]
+            if frm.size == 0:
+                return None
+        if frm.shape[1] != sw or frm.shape[0] != sh:
+            small = cv2.resize(frm, (sw, sh), interpolation=cv2.INTER_AREA)
+        else:
+            small = frm
+        return cv2.cvtColor(small, cv2.COLOR_BGR2GRAY) if small.ndim == 3 else small
+
+    for idx in all_starts:
+        if total > 0:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, int(idx))
+        ok0, f0 = cap.read()
+        if not ok0 or f0 is None:
+            continue
+        g0 = _to_gray(f0)
+        if g0 is None:
+            continue
+        if idx in need_single:
+            frames_gray.append(g0)
+        if idx in need_pair_start:
+            ok1, f1 = False, None
+            for _ in range(step):
+                ok1, f1 = cap.read()
+            if ok1 and f1 is not None:
+                g1 = _to_gray(f1)
+                if g1 is not None:
+                    pairs_gray.append((g0, g1))
+
+    cap.release()
+    return {
+        "frames_gray": frames_gray,
+        "pairs_gray": pairs_gray,
+        "sw": sw,
+        "sh": sh,
+        "scale": scale,
+        "fps": fps,
+        "total": total,
+    }
+
+
 def _vp_from_video(
     video_path: str | None,
     img_w: int,
     img_h: int,
     n_samples: int = 8,
     active_area: tuple[int, int, int, int] | None = None,
+    sampled: dict[str, Any] | None = None,
 ) -> tuple[float, float, int] | None:
     """Estimate road vanishing point across sampled frames using Canny + HoughLinesP lane geometry."""
-    if not video_path:
-        return None
-    cap = cv2.VideoCapture(str(video_path))
-    if not cap.isOpened():
+    if sampled is None:
+        sampled = _sample_video_frames_gray(video_path, img_w, img_h, n_samples=n_samples, active_area=active_area)
+    if not sampled or not sampled.get("frames_gray"):
         return None
 
-    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 0
-    indices = np.linspace(0, max(total - 1, 0), max(1, min(n_samples, max(total, 1)))).astype(int)
-    seen: set[int] = set()
-    lines: list[tuple[np.ndarray, np.ndarray, float]] = []
-
-    scale = min(1.0, 640.0 / max(img_w, 1))
-    sw = max(64, int(round(img_w * scale)))
-    sh = max(64, int(round(img_h * scale)))
+    sw = int(sampled["sw"])
+    sh = int(sampled["sh"])
     roi_top = int(0.12 * sh)
     roi_bot = int(0.60 * sh)
     min_len = max(14, int(0.04 * sw))
+    sx, sy = img_w / float(sw), img_h / float(sh)
+    lines: list[tuple[np.ndarray, np.ndarray, float]] = []
 
-    for idx in indices:
-        if int(idx) in seen:
-            continue
-        seen.add(int(idx))
-        if total > 0:
-            cap.set(cv2.CAP_PROP_POS_FRAMES, int(idx))
-        ok, frame = cap.read()
-        if not ok or frame is None:
-            continue
-        if active_area is not None:
-            ax0, ay0, ax1, ay1 = active_area
-            frame = frame[ay0:ay1, ax0:ax1]
-            if frame.size == 0:
-                continue
-        if frame.shape[1] != sw or frame.shape[0] != sh:
-            small = cv2.resize(frame, (sw, sh), interpolation=cv2.INTER_AREA)
-        else:
-            small = frame
-        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+    for gray in sampled["frames_gray"]:
         roi = gray[roi_top:roi_bot, :]
         blur = cv2.GaussianBlur(roi, (5, 5), 0)
         edges = cv2.Canny(blur, 45, 135)
         segs = cv2.HoughLinesP(edges, 1, np.pi / 180.0, threshold=28, minLineLength=min_len, maxLineGap=18)
         if segs is None:
             continue
-        sx, sy = img_w / float(sw), img_h / float(sh)
         for seg in segs.reshape(-1, 4):
             x1, y1, x2, y2 = float(seg[0]) * sx, (float(seg[1]) + roi_top) * sy, float(seg[2]) * sx, (float(seg[3]) + roi_top) * sy
             dx, dy = x2 - x1, y2 - y1
@@ -264,7 +450,6 @@ def _vp_from_video(
                 continue
             lines.append((mid, d, float(d[0] / d[1])))
 
-    cap.release()
     if len(lines) < 2:
         return None
 
@@ -512,7 +697,8 @@ def calibrate_camera_from_tracks(
                         refined_vp_y = 0.5 * refined_vp_y + 0.5 * vh_fit
 
     # Prefer well-resolved mid/near motor vehicles so tiny noisy horizon boxes don't inflate h_cam;
-    # use lower-quartile/median blend on dashcams to avoid tall vans/SUVs labeled 'car' stretching speed
+    # use lower-quartile/median blend on dashcams to avoid tall vans/SUVs labeled 'car' stretching speed,
+    # while allowing elevated intersection CCTV cameras (median(sel) >= 2.2 m) up to 12.0 m.
     motor_mask = df["cls"].isin({"car", "truck", "bus"}).to_numpy()
     clean_v = (v2 > refined_vp_y + max(18.0, 0.045 * img_h)) & (v2 < 0.84 * img_h)
     near_bh = bh >= max(18.0, 0.04 * img_h)
@@ -521,12 +707,14 @@ def calibrate_camera_from_tracks(
     for m_sel in (motor_mask & clean_v & near_bh, motor_mask & clean_v, motor_mask, np.ones(len(df), dtype=bool)):
         if int(m_sel.sum()) >= 5:
             sel = h_cam_est[m_sel]
-            if refined_vp_y >= 0.20 * img_h:
+            med_raw = float(np.median(sel))
+            if med_raw >= 2.2:
+                h_cam = float(np.clip(med_raw, 1.20, 12.0))
+            elif refined_vp_y >= 0.20 * img_h:
                 med_h = float(np.percentile(sel, 40))
-                h_cam = float(np.clip(med_h, 1.20, 1.75))
+                h_cam = float(np.clip(med_h, 1.20, 1.85))
             else:
-                med_h = float(np.median(sel))
-                h_cam = float(np.clip(med_h, 1.20, 8.0))
+                h_cam = float(np.clip(med_raw, 1.20, 8.0))
             break
 
     return focal_px, h_cam, refined_vp_y
@@ -543,42 +731,19 @@ def _vp_from_foe(
     img_h: int,
     n_samples: int = 8,
     active_area: tuple[int, int, int, int] | None = None,
+    sampled: dict[str, Any] | None = None,
 ) -> tuple[float, float, int] | None:
     """Estimate road vanishing point (Focus of Expansion) from moving background optical flow rays."""
-    if not video_path:
+    if sampled is None:
+        sampled = _sample_video_frames_gray(video_path, img_w, img_h, n_samples=n_samples, active_area=active_area)
+    if not sampled or not sampled.get("pairs_gray"):
         return None
-    cap = cv2.VideoCapture(str(video_path))
-    if not cap.isOpened():
-        return None
-    fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
-    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 0
-    step = max(1, int(round(fps / 12.0)))
-    if total < step + 2:
-        cap.release()
-        return None
-    scale = min(1.0, 640.0 / max(img_w, 1))
-    sw, sh = max(64, int(round(img_w * scale))), max(64, int(round(img_h * scale)))
+    sw, sh = int(sampled["sw"]), int(sampled["sh"])
+    scale = float(sampled["scale"])
     sx, sy = img_w / float(sw), img_h / float(sh)
 
     lines: list[tuple[np.ndarray, np.ndarray, float]] = []
-    idxs = np.linspace(0, max(0, total - 1 - step), max(2, min(n_samples, 10))).astype(int)
-    for fi in idxs:
-        cap.set(cv2.CAP_PROP_POS_FRAMES, int(fi))
-        ok0, f0 = cap.read()
-        ok1 = False
-        f1 = None
-        for _ in range(step):
-            ok1, f1 = cap.read()
-        if not ok0 or not ok1 or f0 is None or f1 is None:
-            continue
-        if active_area is not None:
-            ax0, ay0, ax1, ay1 = active_area
-            f0 = f0[ay0:ay1, ax0:ax1]
-            f1 = f1[ay0:ay1, ax0:ax1]
-        if f0.size == 0 or f1.size == 0:
-            continue
-        g0 = cv2.cvtColor(cv2.resize(f0, (sw, sh), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
-        g1 = cv2.cvtColor(cv2.resize(f1, (sw, sh), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+    for g0, g1 in sampled["pairs_gray"]:
         p0 = cv2.goodFeaturesToTrack(g0, maxCorners=180, qualityLevel=0.006, minDistance=max(5, int(6 * scale)))
         if p0 is None or len(p0) < 12:
             continue
@@ -599,7 +764,6 @@ def _vp_from_foe(
             d_full /= max(float(np.linalg.norm(d_full)), 1e-6)
             slope = float(d_full[0] / d_full[1]) if abs(d_full[1]) > 1e-3 else 99.0
             lines.append((pt_full, d_full, slope))
-    cap.release()
     if len(lines) < 12:
         return None
     if len(lines) > 80:
@@ -633,9 +797,14 @@ def auto_estimate_homography(
     vehicle trajectory line intersections, optical-flow Focus-of-Expansion on moving cameras,
     and pinhole vehicle-height camera scaling when available. Falls back to default_homography().
     """
+    sampled = (
+        _sample_video_frames_gray(video_path, img_w, img_h, n_samples=n_samples, active_area=active_area)
+        if video_path
+        else None
+    )
     vp_trk = _vp_from_tracks(tracks, img_w, img_h)
-    vp_vid = _vp_from_video(video_path, img_w, img_h, n_samples=n_samples, active_area=active_area)
-    vp_foe = _vp_from_foe(video_path, img_w, img_h, n_samples=n_samples, active_area=active_area) if video_path else None
+    vp_vid = _vp_from_video(video_path, img_w, img_h, n_samples=n_samples, active_area=active_area, sampled=sampled)
+    vp_foe = _vp_from_foe(video_path, img_w, img_h, n_samples=n_samples, active_area=active_area, sampled=sampled) if video_path else None
 
     has_strong_foe = vp_foe is not None and int(vp_foe[2]) >= 4
     vps: list[tuple[float, float, float]] = []

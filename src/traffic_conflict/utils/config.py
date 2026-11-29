@@ -30,7 +30,9 @@ def get(name: str, *keys, default=None):
 
 
 def scenes_for(split: str) -> list[str]:
-    """Scene names for 'train' | 'val' | 'test' | 'demo' from configs/splits.yaml."""
+    """Scene names for 'train' | 'val' | 'test' from configs/splits.yaml."""
+    if split not in ("train", "val", "test"):
+        raise ValueError(f"Unsupported split {split!r}; expected one of 'train', 'val', 'test'.")
     s = cfg("splits")
     return [f"{sc}_s{seed}" for sc in s["scenarios"] for seed in s[f"{split}_seeds"]]
 

@@ -1,4 +1,6 @@
-"""Modifies a trajectory (slow down, delay) and re-scores risk."""
+"""Modifies trajectories (slow down, delay), models follower waves, and re-scores counterfactual risk."""
+from __future__ import annotations
+
 import numpy as np
 import pandas as pd
 
@@ -21,12 +23,66 @@ def _retime(traj, track_id, t0, tau_of_t):
     return traj, m, tr, after
 
 
-def slow_down(traj: pd.DataFrame, track_id: int, t0: float, factor: float = 0.9) -> pd.DataFrame:
-    """'What if vehicle A had driven at `factor` x its speed from time t0?'"""
-    traj, m, tr, after = _retime(traj, track_id, t0, lambda t: t0 + factor * (t - t0))
-    tr.loc[after, ["vx", "vy"]] *= factor
+def slow_down(
+    traj: pd.DataFrame,
+    track_id: int,
+    t0: float,
+    factor: float = 0.9,
+    *,
+    ramp_s: float = 1.0,
+    max_decel_mps2: float = 6.0,
+) -> pd.DataFrame:
+    """'What if vehicle A had smoothly slowed to `factor` x its speed for time t0?'
+
+    Smoothly ramps the velocity reduction factor from 1.0 down to `factor` across a `1.0 s`
+    pre-transition window `[t0 - T_ramp, t0]` (clamped to the track's start time `t_min`, with
+    physical deceleration capped by `max_decel_mps2 = 6.0 m/s^2`), so the target speed reduction
+    factor `factor` (`1 - pct`) is fully achieved by `t0` without an unphysical instantaneous
+    velocity step drop.
+    """
+    f_tar = float(np.clip(factor, 0.05, 1.0))
+    tr_init = traj[traj.track_id == track_id].sort_values("t")
+    if tr_init.empty or f_tar >= 1.0 - 1e-6:
+        return traj.copy()
+
+    t_min = float(tr_init["t"].min())
+    after_init = tr_init[tr_init.t >= t0]
+    v0 = float(after_init["speed"].iloc[0]) if ("speed" in after_init and len(after_init)) else float(tr_init["speed"].iloc[0])
+    dv = max(0.0, v0 * (1.0 - f_tar))
+    req_ramp = max(float(ramp_s), dv / max(float(max_decel_mps2), 0.5)) if ramp_s > 0 else 0.0
+    t_start_ramp = max(t_min, float(t0) - min(float(ramp_s), req_ramp))
+    t_ramp = float(t0) - t_start_ramp
+    if t_ramp <= 1e-6:
+        traj, m, tr, after = _retime(traj, track_id, t0, lambda t: t0 + f_tar * (t - t0))
+        tr.loc[after, ["vx", "vy"]] *= f_tar
+        tr["speed"] = np.hypot(tr.vx, tr.vy)
+        tr["accel"] = np.clip(np.gradient(tr.speed, tr.t), -float(max_decel_mps2), 8.0) if len(tr) > 1 else 0.0
+        traj.loc[tr.index, tr.columns] = tr
+        return traj
+    t_end_ramp = float(t0)
+
+    def _scale_of_t(t_arr: np.ndarray) -> np.ndarray:
+        u = np.clip((t_arr - t_start_ramp) / max(t_ramp, 1e-6), 0.0, 1.0)
+        return 1.0 - (1.0 - f_tar) * u
+
+    def tau_of_t(t_arr: np.ndarray) -> np.ndarray:
+        dt = np.maximum(t_arr - t_start_ramp, 0.0)
+        in_ramp = dt <= t_ramp
+        tau_ramp = t_start_ramp + dt - 0.5 * (1.0 - f_tar) * (dt ** 2) / max(t_ramp, 1e-6)
+        tau_end = t_start_ramp + t_ramp * 0.5 * (1.0 + f_tar)
+        tau_post = tau_end + f_tar * (dt - t_ramp)
+        # Re-anchor post-ramp position so x(t0) == x_orig(t0) when ramping over [t0 - T_ramp, t0]
+        if t_end_ramp == float(t0) and t_ramp > 1e-6:
+            shift = float(t0) - tau_end
+            return np.where(in_ramp, tau_ramp + shift * (dt / t_ramp), float(t0) + f_tar * (t_arr - float(t0)))
+        return np.where(in_ramp, tau_ramp, tau_post)
+
+    traj, m, tr, after = _retime(traj, track_id, t_start_ramp, tau_of_t)
+    t_after = tr.t[after].to_numpy(dtype=float)
+    scales = _scale_of_t(t_after)
+    tr.loc[after, ["vx", "vy"]] = tr.loc[after, ["vx", "vy"]].to_numpy(dtype=float) * scales[:, None]
     tr["speed"] = np.hypot(tr.vx, tr.vy)
-    tr["accel"] = np.gradient(tr.speed, tr.t)
+    tr["accel"] = np.clip(np.gradient(tr.speed, tr.t), -float(max_decel_mps2), 8.0) if len(tr) > 1 else 0.0
     traj.loc[tr.index, tr.columns] = tr
     return traj
 
@@ -45,11 +101,75 @@ def delay(traj: pd.DataFrame, track_id: int, t0: float, seconds: float = 1.0, ra
     traj, m, tr, after = _retime(traj, track_id, t0, tau_of_t)
     t_after = tr.t[after].to_numpy()
     slope = np.gradient(tau_of_t(t_after), t_after) if len(t_after) > 1 else np.ones(len(t_after))
-    tr.loc[after, ["vx", "vy"]] = tr.loc[after, ["vx", "vy"]].to_numpy() * slope[:, None]   # speed follows the time warp
+    tr.loc[after, ["vx", "vy"]] = tr.loc[after, ["vx", "vy"]].to_numpy() * slope[:, None]
     tr["speed"] = np.hypot(tr.vx, tr.vy)
-    tr["accel"] = np.gradient(tr.speed, tr.t)
+    tr["accel"] = np.gradient(tr.speed, tr.t) if len(tr) > 1 else 0.0
     traj.loc[tr.index, tr.columns] = tr
     return traj
+
+
+def simulate_follower_wave(
+    traj: pd.DataFrame,
+    leader_id: int,
+    t0: float,
+    *,
+    desired_headway_s: float = 1.4,
+    min_gap_m: float = 2.5,
+    max_decel_mps2: float = 5.5,
+) -> tuple[pd.DataFrame, dict]:
+    """Propagate IDM-style safe-headway longitudinal braking to aligned behind-corridor followers.
+
+    Only followers directly behind `leader_id` (within +-2.2 m lateral lane offset and <= 45 m lon gap,
+    aligned within <= 30 deg heading) adjust speed longitudinally. Cross-traffic / independent lanes remain
+    unmodified — and output explicitly discloses its simplified 1D wave assumption.
+    """
+    out = traj.copy()
+    float_cols = [c for c in ["x", "y", "vx", "vy", "speed", "accel"] if c in out.columns]
+    out[float_cols] = out[float_cols].astype(float)
+
+    lead = out[(out.track_id == leader_id) & (out.t >= t0)].sort_values("t")
+    if lead.empty:
+        return out, {"affected_followers": [], "shockwave_max_decel_mps2": 0.0, "simulation_fidelity": "idm_follower_wave"}
+
+    l_t0 = lead.iloc[0]
+    lx, ly, lspd = float(l_t0.x), float(l_t0.y), float(l_t0.speed)
+    lh = float(getattr(l_t0, "heading", np.arctan2(l_t0.vy, l_t0.vx)))
+    ux, uy = float(np.cos(lh)), float(np.sin(lh))
+    nx, ny = -uy, ux
+
+    # Identify aligned followers near t0 behind leader
+    win0 = out[(out.track_id != leader_id) & ((out.t - t0).abs() <= 0.15)]
+    affected: list[int] = []
+    max_shock_decel = 0.0
+
+    for tid, f0_grp in win0.groupby("track_id"):
+        f0 = f0_grp.iloc[0]
+        fh = float(getattr(f0, "heading", np.arctan2(f0.vy, f0.vx)))
+        hdiff = abs((fh - lh + np.pi) % (2 * np.pi) - np.pi)
+        if np.degrees(hdiff) > 30.0:
+            continue
+        dx, dy = float(f0.x) - lx, float(f0.y) - ly
+        lon = dx * ux + dy * uy
+        lat = abs(dx * nx + dy * ny)
+        # Behind leader (lon < -2m, >= -45m) in same corridor lane (lat <= 2.2m)
+        if -45.0 <= lon <= -2.0 and lat <= 2.2 and float(f0.speed) > max(lspd + 0.5, 1.5):
+            gap = abs(lon) - 4.5
+            req_gap = min_gap_m + float(f0.speed) * desired_headway_s
+            if gap < req_gap:
+                # Apply smooth proportional speed reduction matching IDM desired gap
+                ratio = max(0.45, min(1.0, gap / max(req_gap, 1.0)))
+                decel_req = min(max_decel_mps2, ((float(f0.speed) * (1.0 - ratio)) / 1.5))
+                max_shock_decel = max(max_shock_decel, decel_req)
+                out = slow_down(out, int(tid), t0, factor=round(ratio, 3))
+                affected.append(int(tid))
+
+    meta = {
+        "affected_followers": affected,
+        "shockwave_max_decel_mps2": round(float(max_shock_decel), 2),
+        "simulation_fidelity": "idm_follower_wave",
+        "assumptions": "1D longitudinal headway reaction along aligned lane; downstream signal queues not re-simulated.",
+    }
+    return out, meta
 
 
 def _other_pair_risks(pairs: pd.DataFrame, actor_id: int, event_pair_id: str) -> pd.Series:
@@ -69,22 +189,16 @@ def _other_pair_risks(pairs: pd.DataFrame, actor_id: int, event_pair_id: str) ->
     return other.groupby("pair_id")["risk"].max().astype(float)
 
 
-def compare(traj, event, intervention, score_fn, **kw) -> dict:
-    """Apply an intervention to the optimal candidate vehicle of an event, re-score ALL pairs involving that actor.
-
-    Preserves surrounding vehicles within 50 m so traffic `density` and closed-loop secondary rear-end
-    interactions remain accurate.
-    score_fn(traj) -> per-pair-timestep dataframe with pair_id and risk (the normal pipeline).
-    """
+def compare(traj, event, intervention, score_fn, *, model_follower_wave: bool = True, **kw) -> dict:
+    """Apply an intervention to the optimal candidate vehicle, optionally model IDM follower wave, and re-score."""
     a, b = int(event.track_id_a), int(event.track_id_b)
-    primary = a if event.speed_a >= event.speed_b else b   # the faster closing vehicle
+    primary = a if event.speed_a >= event.speed_b else b
     secondary = b if primary == a else a
-    t0 = max(event.t_start - 2.0, 0.0)              # intervene 2 s before the conflict starts
+    t0 = max(event.t_start - 2.0, 0.0)
     t_lo = max(t0 - 2.0, 0.0)
     win_mask = (traj.scene_id == event.scene_id) & (traj.t >= t_lo) & (traj.t <= event.t_end + 3.0)
     win = traj[win_mask]
 
-    # Keep [a, b] plus surrounding vehicles within 50 m so `density` and secondary collisions stay true to the scene
     focus = win[win.track_id.isin([a, b])]
     if len(focus) and len(win) > len(focus):
         cx, cy = float(focus.x.mean()), float(focus.y.mean())
@@ -96,30 +210,33 @@ def compare(traj, event, intervention, score_fn, **kw) -> dict:
     r0_val = before.loc[before.pair_id == event.pair_id, "risk"].max()
     r0 = 0.0 if np.isnan(r0_val) else float(r0_val)
 
-    def eval_actor(actor_id: int) -> tuple[float, bool, float]:
+    def eval_actor(actor_id: int) -> tuple[float, bool, float, dict]:
         if actor_id not in set(win.track_id):
-            return r0, False, 0.0
-        after = score_fn(intervention(win, actor_id, t0, **kw))
+            return r0, False, 0.0, {"affected_followers": [], "simulation_fidelity": "single_agent_replay"}
+        mod_traj = intervention(win, actor_id, t0, **kw)
+        wave_meta = {"affected_followers": [], "simulation_fidelity": "single_agent_replay"}
+        if model_follower_wave:
+            mod_traj, wave_meta = simulate_follower_wave(mod_traj, actor_id, t0)
+        after = score_fn(mod_traj)
         val = after.loc[after.pair_id == event.pair_id, "risk"].max()
         r_after = 0.0 if np.isnan(val) else float(val)
 
-        # Closed-loop check: did slowing/delaying `actor_id` create a new >=30 conflict on any other pair?
         other_after = _other_pair_risks(after, actor_id, str(event.pair_id))
         if other_after.empty:
-            return r_after, False, 0.0
+            return r_after, False, 0.0, wave_meta
         other_before = _other_pair_risks(before, actor_id, str(event.pair_id))
         max_sec = float(np.nanmax(other_after.to_numpy(dtype=float)))
         if not np.isfinite(max_sec):
             max_sec = 0.0
         crossed = (other_after >= 30.0) & (other_before.reindex(other_after.index, fill_value=0.0) < 30.0)
-        return r_after, bool(crossed.any()), max_sec
+        return r_after, bool(crossed.any()), max_sec, wave_meta
 
     actor = primary
-    r1, sec_created, max_sec = eval_actor(primary)
+    r1, sec_created, max_sec, w_meta = eval_actor(primary)
     if (r1 >= r0 or sec_created) and secondary in set(win.track_id):
-        r1_alt, sec_alt, max_sec_alt = eval_actor(secondary)
+        r1_alt, sec_alt, max_sec_alt, w_meta_alt = eval_actor(secondary)
         if (sec_created and not sec_alt and r1_alt < r0) or (not sec_alt and r1 >= r0 and r1_alt < r1) or (sec_created and sec_alt and r1_alt < r1):
-            actor, r1, sec_created, max_sec = secondary, r1_alt, sec_alt, max_sec_alt
+            actor, r1, sec_created, max_sec, w_meta = secondary, r1_alt, sec_alt, max_sec_alt, w_meta_alt
 
     return {
         "event_id": event.event_id,
@@ -132,22 +249,57 @@ def compare(traj, event, intervention, score_fn, **kw) -> dict:
         "reduction_pct": round(100 * (r0 - r1) / max(r0, 1e-9), 1),
         "secondary_risk_created": bool(sec_created),
         "max_secondary_risk": round(float(max_sec), 1),
+        "affected_followers": w_meta.get("affected_followers", []),
+        "simulation_fidelity": w_meta.get("simulation_fidelity", "single_agent_replay"),
+        "assumptions": w_meta.get("assumptions", "Trajectory replay estimates causal sensitivity, not full closed-loop field proof."),
     }
 
 
 def minimum_slowdown(traj, event, score_fn, target: float, max_cut: float = 0.5, step: float = 0.05) -> dict:
-    """Smallest speed reduction (in `step` increments, up to `max_cut`) that brings the event's peak risk under `target`.
-
-    'Slowing vehicle #139 by 15% from 2 s earlier would have defused this conflict.' min_slowdown_pct is NaN when
-    even the biggest cut tried does not get under the target (slowing alone cannot fix it, e.g. the other
-    vehicle is the one that violates priority).
-    """
+    """Smallest speed reduction (in `step` increments, up to `max_cut`) that brings peak risk under `target`."""
     first = None
     for cut in np.arange(step, max_cut + 1e-9, step):
         r = compare(traj, event, slow_down, score_fn, factor=round(1 - cut, 3))
         first = first or r
         if r["risk_after"] < target:
-            return {"event_id": r["event_id"], "vehicle": r["vehicle"], "risk_before": r["risk_before"],
-                    "target": target, "min_slowdown_pct": round(100 * cut), "risk_after": r["risk_after"]}
-    return {"event_id": first["event_id"], "vehicle": first["vehicle"], "risk_before": first["risk_before"],
-            "target": target, "min_slowdown_pct": float("nan"), "risk_after": r["risk_after"]}
+            return {
+                "event_id": r["event_id"], "vehicle": r["vehicle"], "risk_before": r["risk_before"],
+                "target": target, "min_slowdown_pct": round(100 * cut), "risk_after": r["risk_after"],
+                "simulation_fidelity": r.get("simulation_fidelity", "idm_follower_wave"),
+            }
+    return {
+        "event_id": first["event_id"], "vehicle": first["vehicle"], "risk_before": first["risk_before"],
+        "target": target, "min_slowdown_pct": float("nan"), "risk_after": r["risk_after"],
+        "simulation_fidelity": first.get("simulation_fidelity", "idm_follower_wave"),
+    }
+
+
+def evaluate_signal_intervention(
+    traj: pd.DataFrame,
+    events: pd.DataFrame,
+    score_fn,
+    *,
+    affected_track_ids: list[int] | None = None,
+    delay_s: float = 2.5,
+) -> dict:
+    """Counterfactual estimate for adding a Leading Pedestrian Interval / All-Red clearance delay."""
+    if events is None or events.empty:
+        return {"events_tested": 0, "mean_risk_reduction_pts": 0.0, "simulation_fidelity": "signal_phase_offset_proxy", "assumptions": "Applies uniform phase delay to crossing conflicting vehicles; real signal queue dynamics require SUMO."}
+    sub = events.copy()
+    if affected_track_ids:
+        tset = set(map(int, affected_track_ids))
+        sub = sub[sub["track_id_a"].isin(tset) | sub["track_id_b"].isin(tset)]
+    if sub.empty:
+        sub = events.head(3)
+
+    deltas = []
+    for row in sub.head(5).itertuples():
+        res = compare(traj, row, delay, score_fn, seconds=float(delay_s))
+        deltas.append(res["reduction_pts"])
+    return {
+        "intervention": f"all_red_or_lpi_delay_{delay_s}s",
+        "events_tested": len(deltas),
+        "mean_risk_reduction_pts": round(float(np.mean(deltas)), 1) if deltas else 0.0,
+        "simulation_fidelity": "signal_phase_offset_proxy",
+        "assumptions": "Applies arrival phase offset to active conflict pairs; does not re-simulate multi-cycle platoon progression.",
+    }

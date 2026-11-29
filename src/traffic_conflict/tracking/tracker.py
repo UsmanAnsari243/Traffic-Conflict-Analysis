@@ -139,8 +139,14 @@ def _densify_strided_tracks(df: pd.DataFrame, stride: int, total_frames: int) ->
     """Linearly fill skipped frames when vid_stride > 1 so rendering & optical-flow sampling stay smooth."""
     if stride <= 1 or df.empty:
         return df
+    has_scene = "scene_id" in df.columns
+    has_raw = "raw_track_id" in df.columns
+    has_disp = "display_id" in df.columns
+    group_cols = ["scene_id", "track_id"] if has_scene else ["track_id"]
+
     out_frames: list[dict] = df.to_dict("records")
-    for tid, grp in df.groupby("track_id", sort=False):
+    for key, grp in df.groupby(group_cols, sort=False):
+        sc, tid = (key[0], int(key[1])) if has_scene else ("", int(key))
         grp = grp.sort_values("frame")
         fr = grp["frame"].to_numpy(dtype=int)
         x1 = grp["x1"].to_numpy(dtype=float)
@@ -149,7 +155,19 @@ def _densify_strided_tracks(df: pd.DataFrame, stride: int, total_frames: int) ->
         y2 = grp["y2"].to_numpy(dtype=float)
         conf = grp["conf"].to_numpy(dtype=float)
         cls_vals = grp["cls"].tolist()
-        scene_id = grp["scene_id"].iloc[0]
+        raw_tid = int(grp["raw_track_id"].iloc[0]) if has_raw and pd.notna(grp["raw_track_id"].iloc[0]) else int(tid)
+        disp_tid = int(grp["display_id"].iloc[0]) if has_disp and pd.notna(grp["display_id"].iloc[0]) else int(tid)
+
+        def _extra_fields() -> dict[str, Any]:
+            ex: dict[str, Any] = {}
+            if has_scene:
+                ex["scene_id"] = sc
+            if has_raw:
+                ex["raw_track_id"] = raw_tid
+            if has_disp:
+                ex["display_id"] = disp_tid
+            return ex
+
         for idx in range(len(fr) - 1):
             f0, f1 = int(fr[idx]), int(fr[idx + 1])
             gap = f1 - f0
@@ -157,7 +175,7 @@ def _densify_strided_tracks(df: pd.DataFrame, stride: int, total_frames: int) ->
                 for step_f in range(f0 + 1, f1):
                     alpha = (step_f - f0) / float(gap)
                     out_frames.append({
-                        "scene_id": scene_id,
+                        **_extra_fields(),
                         "frame": step_f,
                         "track_id": int(tid),
                         "cls": cls_vals[idx],
@@ -172,7 +190,7 @@ def _densify_strided_tracks(df: pd.DataFrame, stride: int, total_frames: int) ->
         tail_end = min(last_f + stride, total_frames) if total_frames > 0 else last_f + stride
         for step_f in range(last_f + 1, tail_end):
             out_frames.append({
-                "scene_id": scene_id,
+                **_extra_fields(),
                 "frame": step_f,
                 "track_id": int(tid),
                 "cls": cls_vals[-1],
@@ -180,7 +198,12 @@ def _densify_strided_tracks(df: pd.DataFrame, stride: int, total_frames: int) ->
                 "x1": x1[-1], "y1": y1[-1], "x2": x2[-1], "y2": y2[-1],
             })
     res = pd.DataFrame(out_frames, columns=df.columns)
-    return res.sort_values(["frame", "track_id"], ignore_index=True)
+    if has_raw:
+        res["raw_track_id"] = res["raw_track_id"].fillna(res["track_id"]).astype(int)
+    if has_disp:
+        res["display_id"] = res["display_id"].fillna(res["track_id"]).astype(int)
+    sort_cols = ["scene_id", "frame", "track_id"] if has_scene else ["frame", "track_id"]
+    return res.sort_values(sort_cols, ignore_index=True)
 
 
 def get_device_spec(weights: str | None = None) -> dict[str, Any]:
@@ -281,12 +304,11 @@ def resolve_weights(
             if local_w.exists():
                 resolved = local_w
             else:
-                # Fallback from YOLO26 -> YOLO11 locally if offline and YOLO26 checkpoint isn't cached yet
+                # Local offline fallback to cached YOLO26 checkpoints inside models/detector/
                 alt_map = {
-                    "yolo26n.pt": "yolo11n.pt",
-                    "yolo26s.pt": "yolo11s.pt",
-                    "yolo26m.pt": "yolo11m.pt",
-                    "yolo26l.pt": "yolo11l.pt",
+                    "yolo26l.pt": "yolo26s.pt",
+                    "yolo26m.pt": "yolo26s.pt",
+                    "yolo26s.pt": "yolo26n.pt",
                 }
                 alt_name = alt_map.get(p.name.lower())
                 if name is None and alt_name and (det_dir / alt_name).is_file():
@@ -321,48 +343,59 @@ def resolve_profile_spec(profile: str = "balanced", prefer_finetuned: bool | Non
     finetuned_path = ROOT / finetuned_rel if not Path(finetuned_rel).is_absolute() else Path(finetuned_rel)
     using_finetuned = prefer_finetuned and finetuned_path.is_file()
 
+    profiles_cfg = get("detection", "profiles", default={}) or {}
+    p_cfg = profiles_cfg.get(prof, {}) if isinstance(profiles_cfg, dict) else {}
+
+    cfg_w = str(p_cfg.get("weights", "") or "").strip()
+    cfg_w_gpu = str(p_cfg.get("weights_gpu", "") or "").strip()
+    cfg_w_fb = str(p_cfg.get("weights_fallback", "") or "").strip()
+    cfg_tracker = str(p_cfg.get("tracker", "") or "").strip()
+
     if prof == "fast":
-        if cuda_ok:
-            fallback = _pick_local_detector_weight(det_dir, ["yolo26s.pt", "yolo11s.pt", "yolo26n.pt", "yolo11n.pt"], "yolo26n.pt")
-        else:
-            fallback = _pick_local_detector_weight(det_dir, ["yolo26n.pt", "yolo11n.pt"], "yolo11n.pt")
+        cands = [c for c in ([cfg_w_gpu if cuda_ok else cfg_w, cfg_w, "yolo26s.pt" if cuda_ok else "yolo26n.pt", cfg_w_fb, "yolo26n.pt"]) if c]
+        fallback = _pick_local_detector_weight(det_dir, cands, cfg_w_fb or cfg_w or "yolo26n.pt")
         weight_name = str(finetuned_path) if using_finetuned else fallback
-        imgsz = 640
-        tracker = resolve_tracker_config(profile="fast")
-        multiscale = False
-        conf = 0.18
+        imgsz = int(p_cfg.get("imgsz_gpu", 640) if cuda_ok else p_cfg.get("imgsz_cpu", 640))
+        tracker = resolve_tracker_config(cfg_tracker or None, profile="fast")
+        multiscale = bool(p_cfg.get("multiscale", False))
+        conf = float(p_cfg.get("conf", 0.18))
         model_label = "traffic_sota" if using_finetuned else Path(fallback).stem
     elif prof == "balanced":
         if using_finetuned:
             weight_name = str(finetuned_path)
             model_label = "traffic_sota"
         elif cuda_ok:
-            weight_name = _pick_local_detector_weight(det_dir, ["yolo26s.pt", "yolo11m.pt", "yolo11s.pt"], "yolo26s.pt")
+            cands = [c for c in ([cfg_w_gpu, "yolo26m.pt", cfg_w, "yolo26s.pt", cfg_w_fb]) if c]
+            weight_name = _pick_local_detector_weight(det_dir, cands, cfg_w_gpu or cfg_w or "yolo26s.pt")
             model_label = Path(weight_name).stem
         else:
-            weight_name = _pick_local_detector_weight(det_dir, ["yolo26s.pt", "yolo11s.pt", "yolo26n.pt", "yolo11n.pt"], "yolo11s.pt")
+            cands = [c for c in ([cfg_w, "yolo26s.pt", cfg_w_fb, "yolo26n.pt"]) if c]
+            weight_name = _pick_local_detector_weight(det_dir, cands, cfg_w or "yolo26s.pt")
             model_label = Path(weight_name).stem
-        imgsz = 960 if cuda_ok else 832
-        tracker = resolve_tracker_config(profile="balanced")
-        multiscale = bool(cuda_ok)
-        conf = 0.16
+        imgsz = int(p_cfg.get("imgsz_gpu", 960) if cuda_ok else p_cfg.get("imgsz_cpu", 832))
+        tracker = resolve_tracker_config(cfg_tracker or None, profile="balanced")
+        multiscale = bool(p_cfg.get("multiscale", True)) if cuda_ok else False
+        conf = float(p_cfg.get("conf", 0.16))
     else:  # accurate / sota
         if using_finetuned:
             weight_name = str(finetuned_path)
             model_label = "traffic_sota"
         elif cuda_ok and vram_gb >= 12.0:
-            weight_name = _pick_local_detector_weight(det_dir, ["yolo26l.pt", "yolo11l.pt", "yolo26s.pt"], "yolo26s.pt")
+            cands = [c for c in (["yolo26l.pt", cfg_w_gpu, cfg_w, "yolo26s.pt", cfg_w_fb]) if c]
+            weight_name = _pick_local_detector_weight(det_dir, cands, cfg_w_gpu or cfg_w or "yolo26s.pt")
             model_label = Path(weight_name).stem
         elif cuda_ok:
-            weight_name = _pick_local_detector_weight(det_dir, ["yolo26m.pt", "yolo11m.pt", "yolo26s.pt"], "yolo26s.pt")
+            cands = [c for c in (["yolo26m.pt", cfg_w_gpu, cfg_w, "yolo26s.pt", cfg_w_fb]) if c]
+            weight_name = _pick_local_detector_weight(det_dir, cands, cfg_w_gpu or cfg_w or "yolo26s.pt")
             model_label = Path(weight_name).stem
         else:
-            weight_name = _pick_local_detector_weight(det_dir, ["yolo26s.pt", "yolo11s.pt", "yolo26n.pt", "yolo11n.pt"], "yolo11s.pt")
+            cands = [c for c in ([cfg_w, "yolo26s.pt", cfg_w_fb, "yolo26n.pt"]) if c]
+            weight_name = _pick_local_detector_weight(det_dir, cands, cfg_w or "yolo26s.pt")
             model_label = Path(weight_name).stem
-        imgsz = 1280 if cuda_ok else 960
-        tracker = resolve_tracker_config(profile=prof)
-        multiscale = True
-        conf = 0.15
+        imgsz = int(p_cfg.get("imgsz_gpu", 1280) if cuda_ok else p_cfg.get("imgsz_cpu", 960))
+        tracker = resolve_tracker_config(cfg_tracker or None, profile=prof)
+        multiscale = bool(p_cfg.get("multiscale", True))
+        conf = float(p_cfg.get("conf", 0.15))
 
     resolved_w = resolve_weights(weight_name, prefer_finetuned=False)
     return {
@@ -388,7 +421,7 @@ def _load_yolo_into_detector_dir(weights: str) -> YOLO:
     try:
         model = YOLO(weights)
     except Exception:
-        fallback_name = "yolo11s.pt" if (det_dir / "yolo11s.pt").is_file() else "yolo11n.pt"
+        fallback_name = "yolo26s.pt" if (det_dir / "yolo26s.pt").is_file() else "yolo26n.pt"
         fallback_path = det_dir / fallback_name
         model = YOLO(str(fallback_path if fallback_path.is_file() else fallback_name))
         w_path = Path(fallback_name)
@@ -1144,7 +1177,8 @@ def track_video(
     if not df.empty and filter_ego_mount and frame_w > 0 and frame_h > 0:
         df = filter_ego_and_static_clutter_tracks(df, frame_w, frame_h)
     if not df.empty and min_track_conf > 0:
-        peak = df.groupby("track_id")["conf"].transform("max")
+        grp_key = ["scene_id", "track_id"] if "scene_id" in df.columns else "track_id"
+        peak = df.groupby(grp_key)["conf"].transform("max")
         df = df[peak >= min_track_conf].reset_index(drop=True)
     if not df.empty:
         df = deduplicate_overlapping_tracks(df)
@@ -1159,6 +1193,8 @@ def track_video(
             df = assign_sequential_display_ids(df, replace_track_id=True, preserve_raw_col=True)
     if stride > 1 and densify and not df.empty:
         df = _densify_strided_tracks(df, stride, total_frames)
+        if assign_display_ids:
+            df = assign_sequential_display_ids(df, replace_track_id=True, preserve_raw_col=True)
     return df, fps
 
 
@@ -1181,10 +1217,24 @@ def deduplicate_overlapping_tracks(
     yield co-occurring duplicate boxes on the same object; merging only when
     co-occurring median overlap stays high preserves genuine passing vehicles.
     """
-    if df.empty or df["track_id"].nunique() < 2:
+    if df.empty or "track_id" not in df.columns:
         return df
 
     has_scene = "scene_id" in df.columns
+    if has_scene and df["scene_id"].nunique() > 1:
+        parts = [
+            deduplicate_overlapping_tracks(
+                grp,
+                min_shared=min_shared,
+                iou_thresh=iou_thresh,
+                ios_thresh=ios_thresh,
+            )
+            for _, grp in df.groupby("scene_id", sort=False)
+        ]
+        return pd.concat(parts, ignore_index=True)
+
+    if df["track_id"].nunique() < 2:
+        return df
     has_conf = "conf" in df.columns
     n_rows = len(df)
     frame_groups: dict[tuple, list[tuple]] = {}

@@ -36,6 +36,16 @@ VEHICLE_HEIGHT_PRIOR_M: dict[str, tuple[float, float]] = {
     "ego_vehicle": (1.30, 0.15),
 }
 
+VEHICLE_LENGTH_PRIOR_M: dict[str, float] = {
+    "car": 4.5,
+    "truck": 9.5,
+    "bus": 11.5,
+    "motorcycle": 2.1,
+    "bicycle": 1.75,
+    "person": 0.55,
+    "ego_vehicle": 4.5,
+}
+
 UNCERTAINTY_COLUMNS: list[str] = [
     "pos_sigma_m",
     "x_sigma_m",
@@ -114,39 +124,54 @@ def apparent_size_depth_and_sigma(
     box_h_px: np.ndarray | float | None = None,
     sigma_du_px: np.ndarray | float = 2.0,
     clipped: np.ndarray | bool = False,
+    heading_rad: np.ndarray | float | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Apparent physical size depth Y_size = f * W_class / Delta_u_px and its analytical uncertainty.
+    """Apparent physical size depth Y_size = f * span_m / Delta_u_px and its analytical uncertainty.
 
-    Formula:
-        Y_size = (f * W_class) / Delta_u_px
-        sigma_{Y,size} = Y_size * sqrt((sigma_{Delta_u} / Delta_u_px)^2 + (sigma_{W,class} / W_class)^2)
-    Grows linearly/quadratically with 1/Delta_u_px and remains bounded near the vanishing point v ~ v_vp.
+    Blends the effective physical horizontal span `span_m` between class width `W_class`
+    (for frontal/rear aspect ratios `ar = box_w_px / box_h_px <= 1.25`) and class length `L_class`
+    (for side-profile aspect ratios `ar >= 2.1`), with optional heading orientation blending,
+    and widens relative depth uncertainty on wide/oblique aspect ratios (`ar > 1.45`) so
+    side-profile vehicles at intersections are not falsely flagged as `geometrically_inconsistent`.
     """
     du = np.maximum(np.asarray(box_w_px, dtype=float), 2.0)
     f = max(float(focal_px), 50.0)
 
     if isinstance(cls_name, str):
-        w_cls_val, sig_w_val = VEHICLE_WIDTH_PRIOR_M.get(cls_name.lower(), (1.80, 0.20))
+        c_key = cls_name.lower()
+        w_cls_val, sig_w_val = VEHICLE_WIDTH_PRIOR_M.get(c_key, (1.80, 0.20))
+        l_cls_val = VEHICLE_LENGTH_PRIOR_M.get(c_key, 4.5)
         w_cls = np.full_like(du, w_cls_val, dtype=float)
         sig_w = np.full_like(du, sig_w_val, dtype=float)
+        l_cls = np.full_like(du, l_cls_val, dtype=float)
     else:
         cls_ser = pd.Series(cls_name).astype(str).str.lower()
         w_cls = cls_ser.map(lambda c: VEHICLE_WIDTH_PRIOR_M.get(c, (1.80, 0.20))[0]).to_numpy(dtype=float)
         sig_w = cls_ser.map(lambda c: VEHICLE_WIDTH_PRIOR_M.get(c, (1.80, 0.20))[1]).to_numpy(dtype=float)
+        l_cls = cls_ser.map(lambda c: VEHICLE_LENGTH_PRIOR_M.get(c, 4.5)).to_numpy(dtype=float)
 
-    # Oblique viewing angle check: when box aspect ratio (h/w) is very small (<0.62 for cars),
-    # apparent width mixes vehicle length + width; widen class prior uncertainty accordingly.
+    span_m = w_cls.copy()
     ar_mult = np.ones_like(du, dtype=float)
     if box_h_px is not None:
-        bh = np.maximum(np.asarray(box_h_px, dtype=float), 2.0)
-        ar = bh / du
-        oblique = (ar < 0.62) | (ar > 1.85)
-        ar_mult = np.where(oblique, 2.2, 1.0)
+        bh = np.maximum(np.asarray(box_h_px, dtype=float), 1.0)
+        ar = du / bh  # width-to-height aspect ratio (<= 1.25 frontal/rear, >= 2.1 side profile)
+        alpha = np.clip((ar - 1.25) / (2.1 - 1.25), 0.0, 1.0)
+        span_m = (1.0 - alpha) * w_cls + alpha * l_cls
+        if heading_rad is not None:
+            th = np.asarray(heading_rad, dtype=float)
+            proj_span = w_cls * np.abs(np.cos(th)) + l_cls * np.abs(np.sin(th))
+            span_m = 0.5 * span_m + 0.5 * np.clip(proj_span, np.minimum(w_cls, l_cls), np.maximum(w_cls, l_cls))
+        oblique_or_wide = (ar > 1.45) | (ar < 0.54)
+        ar_mult = np.where(oblique_or_wide, 2.2 + 0.6 * alpha, 1.0)
+    elif heading_rad is not None:
+        th = np.asarray(heading_rad, dtype=float)
+        span_m = w_cls * np.abs(np.cos(th)) + l_cls * np.abs(np.sin(th))
+        ar_mult = np.full_like(du, 1.5, dtype=float)
 
     clip_mask = np.asarray(clipped, dtype=bool)
     clip_mult = np.where(clip_mask, 2.75, 1.0)
 
-    y_size = (f * w_cls) / du
+    y_size = (f * span_m) / du
     s_du = np.asarray(sigma_du_px, dtype=float) * clip_mult
     rel_du = s_du / du
     rel_w = (sig_w * ar_mult) / np.maximum(w_cls, 0.25)

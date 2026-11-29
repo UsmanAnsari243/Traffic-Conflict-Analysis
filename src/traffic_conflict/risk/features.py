@@ -158,17 +158,24 @@ def add_features(pairs: pd.DataFrame, zone_polygon=None) -> pd.DataFrame:
     f["ttc_capped"] = f["ttc"].clip(upper=10.0)          # inf -> 10 s so models can use it
     f["abs_lat"] = f["lat"].abs()
     f["speed_max"] = np.maximum(f.speed_a, f.speed_b)
-    if zone_polygon:
+    if zone_polygon is not None and len(zone_polygon) > 0:
         mid = np.c_[(f.x_a + f.x_b) / 2, (f.y_a + f.y_b) / 2]
         f["in_zone"] = _in_zone(mid, zone_polygon).astype(int)
     elif {"heading_diff", "closing_speed"} <= set(f.columns):
-        # Infer crossing conflict zone dynamically on unmapped videos / benchmarks without SUMO XML
-        miss = f["miss_distance"] if "miss_distance" in f else np.zeros(len(f))
+        # Infer genuine intersecting-trajectory crossing conflict zone dynamically when no polygon is supplied:
+        # requires crossing angle 35° <= heading_diff <= 145°, converging approach paths, and ttc_2d < 4.5s
+        miss = f["miss_distance"].to_numpy(dtype=float) if "miss_distance" in f.columns else np.zeros(len(f), dtype=float)
+        ttc_ref = (
+            f["ttc_2d"].to_numpy(dtype=float)
+            if "ttc_2d" in f.columns
+            else (f["ttc"].to_numpy(dtype=float) if "ttc" in f.columns else np.full(len(f), np.inf, dtype=float))
+        )
         f["in_zone"] = (
             (f["heading_diff"] >= 35.0)
             & (f["heading_diff"] <= 145.0)
             & (f["closing_speed"] > 1.0)
             & (miss < 4.5)
+            & (ttc_ref < 4.5)
         ).astype(int)
     else:
         f["in_zone"] = 0

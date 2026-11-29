@@ -307,6 +307,21 @@ def kinematic_adjust(f: pd.DataFrame, risk) -> np.ndarray:
     floor_high = (~invalid_pair) & ((t_eff < g("ttc_high_s", 1.5)) | (vru & (t_eff < 2.0))) & (closing > 0.5)
     floor_med = (~invalid_pair) & ((t_eff < g("ttc_medium_s", 2.5)) | (vru & (t_eff < 3.0))) & (closing > 0.5)
     squeeze = (~invalid_pair) & (psd_v < 1.05) & (drac_v >= 4.0) & (closing > 2.5) & (np.isfinite(t_eff) | (miss < 3.2))
+
+    # Topology-aware floors for highway lateral cut-in merges and high-speed rural opposing closure
+    lat_c = f["lateral_closing"].to_numpy(dtype=float) if "lateral_closing" in f else np.zeros(len(f))
+    hd_v = f["heading_diff"].to_numpy(dtype=float) if "heading_diff" in f else np.zeros(len(f))
+    cutin_med = (
+        (~invalid_pair)
+        & (lat_c >= 0.45)
+        & (dist < 14.0)
+        & (closing > 0.25)
+        & ((t_eff < 3.0) | ((t_obb_clean < 2.4) & (miss < 2.2)))
+    )
+    cutin_high = (~invalid_pair) & (lat_c >= 0.70) & (dist < 9.5) & (closing > 0.5) & ((t_eff < 1.8) | ((t_obb_clean < 1.45) & (miss < 1.8)))
+    opposing_med = (~invalid_pair) & (hd_v >= 150.0) & (closing >= 8.0) & (t_eff < 3.5) & (miss < 2.8)
+    opposing_high = (~invalid_pair) & (hd_v >= 150.0) & (closing >= 11.0) & (t_eff < 2.2) & (miss < 2.2)
+
     # Close pass at speed: tight pass (<3.1 m, or <3.6 m for VRU) or extreme high-speed pass (<4.0 m at >16 m/s closing)
     t_close = f["t_closest"].to_numpy() if "t_closest" in f else np.full(len(f), np.inf)
     base_close_m = float(g("close_pass_m", 4.0))
@@ -317,8 +332,8 @@ def kinematic_adjust(f: pd.DataFrame, risk) -> np.ndarray:
     )
     close_pass = ((~invalid_pair) & (miss < close_m_thr) & (t_close < g("close_pass_s", 1.5))
                   & (closing > g("close_pass_closing_mps", 8.0)))
-    r = np.where(floor_med | close_pass | squeeze, np.maximum(r, th["medium"] * conf_scale), r)
-    r = np.where(floor_high, np.maximum(r, th["high"] * conf_scale), r)
+    r = np.where(floor_med | close_pass | squeeze | cutin_med | opposing_med, np.maximum(r, th["medium"] * conf_scale), r)
+    r = np.where(floor_high | cutin_high | opposing_high, np.maximum(r, th["high"] * conf_scale), r)
     # Invalid / separated / horizon-compressed pairs are strictly capped below the low alert threshold (<= 15.0)
     r = np.where(invalid_pair, np.minimum(r, min(15.0, th["low"] + 5.0)), r)
     return np.where(both_static, 0.0, r)

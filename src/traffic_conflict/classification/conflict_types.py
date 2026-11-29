@@ -57,7 +57,7 @@ def _is_stationary_or_lead_ahead(f: pd.DataFrame) -> np.ndarray:
     return lead_mask
 
 
-def _is_invalid_or_diverging(f: pd.DataFrame) -> np.ndarray:
+def _is_invalid_or_diverging(f: pd.DataFrame, *, strict_event: bool = False) -> np.ndarray:
     """Detect pairs on separated opposing carriageways, horizon-compressed artifacts, or diverging trajectories."""
     n = len(f)
     invalid = np.zeros(n, dtype=bool)
@@ -77,7 +77,7 @@ def _is_invalid_or_diverging(f: pd.DataFrame) -> np.ndarray:
             ],
         )
 
-    if "closing_speed" in f.columns:
+    if not strict_event and "closing_speed" in f.columns:
         cs = f["closing_speed"].to_numpy(dtype=float)
         dist = f["distance"].to_numpy(dtype=float) if "distance" in f.columns else np.full(n, 10.0)
         rad = f["collision_radius"].to_numpy(dtype=float) if "collision_radius" in f.columns else np.full(n, 2.5)
@@ -95,7 +95,8 @@ def _base_kind(f: pd.DataFrame, risk_col: str, risk_threshold: float) -> np.ndar
     risk_vals = f[risk_col].to_numpy(dtype=float) if risk_col in f.columns else np.zeros(len(f))
 
     lead_or_stat = _is_stationary_or_lead_ahead(f)
-    invalid_or_div = _is_invalid_or_diverging(f)
+    is_event_context = risk_vals >= risk_threshold
+    invalid_or_div = _is_invalid_or_diverging(f, strict_event=bool(len(f) and is_event_context.all()))
 
     same_dir = (hd < 45) | lead_or_stat
     has_lc = (f["lane_change"].to_numpy(dtype=float) > 0) if "lane_change" in f.columns else False

@@ -12,7 +12,18 @@ def extract_events(f: pd.DataFrame, risk_col: str = "risk", threshold: float | N
     keep_if_peak: ...unless the event's peak reaches this risk (a fast head-on pass lasts only 0.1-0.2 s)."""
     threshold = float(get("risk", "events", "risk_threshold", default=30)) if threshold is None else float(threshold)
     max_gap_s = float(get("risk", "events", "max_gap_s", default=0.5)) if max_gap_s is None else float(max_gap_s)
-    hot = f[f[risk_col] >= threshold].sort_values(["scene_id", "pair_id", "t"]).copy()
+    hot = f[f[risk_col] >= threshold].copy()
+    if "carriageway_separated" in hot.columns:
+        hot = hot[~hot["carriageway_separated"].astype(bool)]
+    if "pair_validity" in hot.columns:
+        bad_pv = {
+            "opposing_carriageway_separated",
+            "horizon_compressed",
+            "parked_non_collision",
+            "geometrically_inconsistent",
+        }
+        hot = hot[~hot["pair_validity"].astype(str).isin(bad_pv)]
+    hot = hot.sort_values(["scene_id", "pair_id", "t"])
     if hot.empty:
         return hot
     new = (hot.groupby(["scene_id", "pair_id"])["t"].diff().fillna(1e9) > max_gap_s)

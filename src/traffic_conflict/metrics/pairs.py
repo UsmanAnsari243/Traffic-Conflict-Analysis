@@ -345,9 +345,16 @@ def build_pairs(traj: pd.DataFrame, max_dist: float = 30.0, radius: float = 2.5)
         | (p["measurement_validity_b"].astype(str).to_numpy() == "out_of_range")
     ) if has_mv else np.zeros(len(p), dtype=bool)
     non_touching = (box_iou < 0.02) if has_boxes else np.ones(len(p), dtype=bool)
+    unreliable_ego_target = (
+        is_ego_pair
+        & track_geom_inc
+        & non_touching
+        & ((pair_conf < 0.58) | (dist_sigma >= 1.5))
+    )
     geom_inconsistent = (
         ((box_iou == 0.0) & (dist_arr < pair_radius * 0.9) & (dist_sigma > 1.5) if has_boxes else np.zeros(len(p), dtype=bool))
         | (track_geom_inc & (~is_ego_pair) & non_touching)
+        | unreliable_ego_target
     )
     low_conf = (pair_conf < 0.38) | (near_hor & (dist_sigma > 3.2))
 

@@ -1,0 +1,426 @@
+"""Traffic Signal Intelligence: ROI signal-head detection, phase timelines & cautious violation screening."""
+from __future__ import annotations
+
+import math
+from typing import Any
+
+import cv2
+import numpy as np
+import pandas as pd
+
+from ..storage.db import transaction
+
+
+def classify_signal_roi_hsv(
+    frame: np.ndarray,
+    bbox_xyxy: list[float] | tuple[float, float, float, float],
+    *,
+    orientation: str = "vertical",
+    min_value: int = 110,
+    min_saturation: int = 75,
+) -> dict[str, Any]:
+    """Classify R/Y/G state strictly inside a configured signal-head bounding box.
+
+    Divides the ROI into 3 housing lamps (Red / Yellow / Green for vertical top-to-bottom or
+    horizontal left-to-right) and requires strong brightness & color dominance over dark/unlit
+    sections so headlights, billboards, or reflections do not produce fake high-confidence states.
+    """
+    if frame is None or getattr(frame, "size", 0) == 0 or len(bbox_xyxy) < 4:
+        return {"state": "unknown", "confidence": 0.0, "occluded": True, "reason": "invalid_frame_or_roi"}
+
+    h, w = frame.shape[:2]
+    x1 = int(np.clip(round(float(bbox_xyxy[0])), 0, w - 1))
+    y1 = int(np.clip(round(float(bbox_xyxy[1])), 0, h - 1))
+    x2 = int(np.clip(round(float(bbox_xyxy[2])), x1 + 1, w))
+    y2 = int(np.clip(round(float(bbox_xyxy[3])), y1 + 1, h))
+    roi = frame[y1:y2, x1:x2]
+    if roi.shape[0] < 9 or roi.shape[1] < 9:
+        return {"state": "unknown", "confidence": 0.0, "occluded": True, "reason": "roi_too_small"}
+
+    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+    H, S, V = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
+
+    # Split ROI into 3 housing zones
+    lamps: list[np.ndarray] = []
+    rh, rw = roi.shape[:2]
+    if str(orientation).lower() == "horizontal":
+        t = rw // 3
+        slices = [(0, rh, 0, t), (0, rh, t, 2 * t), (0, rh, 2 * t, rw)]
+    else:
+        t = rh // 3
+        slices = [(0, t, 0, rw), (t, 2 * t, 0, rw), (2 * t, rh, 0, rw)]
+
+    lit_scores: list[float] = []
+    # Color masks inside each housing position: Red (0..12 | 162..179), Yellow (13..34), Green (38..95)
+    for idx, (r0, r1, c0, c1) in enumerate(slices):
+        vh = V[r0:r1, c0:c1].astype(np.float32)
+        sh = S[r0:r1, c0:c1].astype(np.float32)
+        hh = H[r0:r1, c0:c1]
+        if idx == 0:
+            col_mask = (hh <= 12) | (hh >= 162)
+        elif idx == 1:
+            col_mask = (hh >= 13) & (hh <= 35)
+        else:
+            col_mask = (hh >= 38) & (hh <= 98)
+        bright_sat = (vh >= min_value) & (sh >= min_saturation)
+        lit_frac = float(np.mean(bright_sat & col_mask))
+        # High-percentile luminance bonus when LED lamp spots are bright
+        v_p90 = float(np.percentile(vh, 90)) / 255.0
+        lit_scores.append(0.65 * lit_frac + 0.35 * max(0.0, v_p90 - 0.35) * float(np.mean(col_mask)))
+
+    names = ("red", "yellow", "green")
+    best_i = int(np.argmax(lit_scores))
+    sorted_s = sorted(lit_scores, reverse=True)
+    margin = sorted_s[0] - sorted_s[1]
+
+    if sorted_s[0] < 0.08 or margin < 0.04:
+        return {
+            "state": "unknown",
+            "confidence": round(min(0.4, sorted_s[0] * 2.0), 3),
+            "occluded": True,
+            "scores": {n: round(s, 3) for n, s in zip(names, lit_scores)},
+            "reason": "insufficient_lamp_contrast",
+        }
+
+    conf = float(np.clip(0.45 + 3.0 * margin + 0.8 * sorted_s[0], 0.0, 0.99))
+    return {
+        "state": names[best_i],
+        "confidence": round(conf, 3),
+        "occluded": False,
+        "scores": {n: round(s, 3) for n, s in zip(names, lit_scores)},
+        "reason": "hsv_housing_dominant",
+    }
+
+
+def extract_signal_timeline_from_video_rois(
+    video_path: str,
+    signal_rois: list[dict[str, Any]] | dict[str, Any],
+    *,
+    sample_hz: float = 2.0,
+) -> list[dict[str, Any]]:
+    """Sample a video at `sample_hz` and classify user-defined signal-head ROIs via `classify_signal_roi_hsv`.
+
+    Each ROI entry may be a dict `{"signal_group": "SG1", "bbox": [x1, y1, x2, y2], "orientation": "vertical"}`
+    or a mapping `{signal_group: [x1, y1, x2, y2]}`. All returned observations are explicitly tagged with
+    `source_mode="visual_roi_heuristic"` and `advisory_only=True`.
+    """
+    if not video_path or not signal_rois:
+        return []
+
+    norm_rois: list[dict[str, Any]] = []
+    if isinstance(signal_rois, dict):
+        if "bbox" in signal_rois or "xyxy" in signal_rois:
+            norm_rois.append({
+                "signal_group": str(signal_rois.get("signal_group") or signal_rois.get("id") or "SG1"),
+                "bbox": signal_rois.get("bbox") or signal_rois.get("xyxy"),
+                "orientation": str(signal_rois.get("orientation") or "vertical"),
+            })
+        else:
+            for sg_key, val in signal_rois.items():
+                if isinstance(val, dict):
+                    norm_rois.append({
+                        "signal_group": str(val.get("signal_group") or sg_key),
+                        "bbox": val.get("bbox") or val.get("xyxy"),
+                        "orientation": str(val.get("orientation") or "vertical"),
+                    })
+                else:
+                    norm_rois.append({
+                        "signal_group": str(sg_key),
+                        "bbox": val,
+                        "orientation": "vertical",
+                    })
+    else:
+        for idx, item in enumerate(signal_rois):
+            if isinstance(item, dict):
+                norm_rois.append({
+                    "signal_group": str(item.get("signal_group") or item.get("name") or item.get("id") or f"SG{idx + 1}"),
+                    "bbox": item.get("bbox") or item.get("xyxy") or item.get("roi"),
+                    "orientation": str(item.get("orientation") or "vertical"),
+                })
+            elif isinstance(item, (list, tuple)) and len(item) >= 4:
+                norm_rois.append({
+                    "signal_group": f"SG{idx + 1}",
+                    "bbox": list(item[:4]),
+                    "orientation": "vertical",
+                })
+
+    norm_rois = [r for r in norm_rois if r.get("bbox") is not None and len(r["bbox"]) >= 4]
+    if not norm_rois:
+        return []
+
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        return []
+
+    fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
+    if not math.isfinite(fps) or fps <= 1.0:
+        fps = 30.0
+    step = max(1, int(round(fps / max(float(sample_hz), 0.2))))
+    dt_s = step / fps
+
+    observations: list[dict[str, Any]] = []
+    frame_idx = 0
+    while True:
+        ok, frame = cap.read()
+        if not ok or frame is None:
+            break
+        if frame_idx % step == 0:
+            t_s = round(frame_idx / fps, 3)
+            for roi_cfg in norm_rois:
+                res = classify_signal_roi_hsv(
+                    frame,
+                    roi_cfg["bbox"],
+                    orientation=roi_cfg["orientation"],
+                )
+                observations.append({
+                    "signal_group": roi_cfg["signal_group"],
+                    "timestamp_s": t_s,
+                    "duration_s": round(dt_s, 3),
+                    "state": res["state"],
+                    "confidence": res["confidence"],
+                    "occluded": res["occluded"],
+                    "scores": res.get("scores", {}),
+                    "reason": res.get("reason", ""),
+                    "source_mode": "visual_roi_heuristic",
+                    "advisory_only": True,
+                })
+        frame_idx += 1
+    cap.release()
+    return observations
+
+
+def _crosses_segment(p0: tuple[float, float], p1: tuple[float, float], s1: tuple[float, float], s2: tuple[float, float]) -> bool:
+    def ccw(a, b, c):
+        return (c[1] - a[1]) * (b[0] - a[0]) - (b[1] - a[1]) * (c[0] - a[0])
+
+    a1 = ccw(s1, s2, p0)
+    a2 = ccw(s1, s2, p1)
+    b1 = ccw(p0, p1, s1)
+    b2 = ccw(p0, p1, s2)
+    return ((a1 > 0 and a2 < 0) or (a1 < 0 and a2 > 0)) and ((b1 > 0 and b2 < 0) or (b1 < 0 and b2 > 0))
+
+
+def summarize_signal_timeline(
+    observations: list[dict[str, Any]],
+    *,
+    source_mode: str = "visual_roi_detector",
+) -> dict[str, Any]:
+    """Compress raw signal observations into phase intervals, transitions, and cycle estimates."""
+    if not observations:
+        return {
+            "source_mode": source_mode,
+            "signal_groups": {},
+            "transitions": [],
+            "anomalies": [],
+            "provenance_note": "No signal-head observations or configured phase timings available.",
+        }
+
+    df = pd.DataFrame(observations).sort_values(["signal_group", "timestamp_s"], kind="mergesort")
+    groups_summary: dict[str, Any] = {}
+    all_transitions: list[dict[str, Any]] = []
+    anomalies: list[dict[str, Any]] = []
+
+    for sg, grp in df.groupby("signal_group", sort=False):
+        states = grp["state"].astype(str).tolist()
+        times = grp["timestamp_s"].astype(float).tolist()
+        confs = grp["confidence"].astype(float).tolist()
+
+        durations = {"red": 0.0, "yellow": 0.0, "green": 0.0, "unknown": 0.0}
+        trans: list[dict[str, Any]] = []
+        red_starts: list[float] = []
+        prev_st = states[0]
+        seg_t0 = times[0]
+
+        for i in range(1, len(states)):
+            dt = max(0.0, times[i] - times[i - 1])
+            durations[prev_st if prev_st in durations else "unknown"] += dt
+            if states[i] != prev_st:
+                if states[i] == "red":
+                    red_starts.append(times[i])
+                # Flag irregular R -> Y jump (skipping Green)
+                if prev_st == "red" and states[i] == "yellow":
+                    anomalies.append({
+                        "signal_group": sg,
+                        "t": round(times[i], 2),
+                        "type": "irregular_phase_sequence",
+                        "detail": "Observed red->yellow without intermediate green observation.",
+                    })
+                trans.append({
+                    "signal_group": sg,
+                    "t": round(times[i], 2),
+                    "from": prev_st,
+                    "to": states[i],
+                    "duration_prev_s": round(times[i] - seg_t0, 2),
+                    "confidence": round(confs[i], 3),
+                })
+                prev_st = states[i]
+                seg_t0 = times[i]
+
+        all_transitions.extend(trans)
+        cycle_est = None
+        if len(red_starts) >= 2:
+            diffs = [red_starts[k] - red_starts[k - 1] for k in range(1, len(red_starts))]
+            valid_diffs = [d for d in diffs if d >= 10.0]
+            if valid_diffs:
+                cycle_est = round(float(np.median(valid_diffs)), 1)
+
+        known_frac = float(np.mean([1.0 if s != "unknown" else 0.0 for s in states]))
+        groups_summary[str(sg)] = {
+            "observations": len(states),
+            "known_state_fraction": round(known_frac, 3),
+            "mean_confidence": round(float(np.mean(confs)), 3),
+            "durations_s": {k: round(v, 2) for k, v in durations.items()},
+            "estimated_cycle_s": cycle_est,
+            "transition_count": len(trans),
+        }
+
+    note = (
+        "Observed visually from configured camera ROI — timings are visual estimates, NOT authoritative controller logs."
+        if source_mode == "visual_roi_detector"
+        else f"Signal state timeline sourced from {source_mode}."
+    )
+    return {
+        "source_mode": source_mode,
+        "signal_groups": groups_summary,
+        "transitions": all_transitions,
+        "anomalies": anomalies,
+        "provenance_note": note,
+    }
+
+
+def analyze_signal_safety(
+    traj: pd.DataFrame,
+    signal_timeline: list[dict[str, Any]],
+    stop_lines: list[dict[str, Any]],
+    *,
+    events: pd.DataFrame | None = None,
+    min_signal_confidence: float = 0.55,
+    source_mode: str = "visual_roi_detector",
+) -> dict[str, Any]:
+    """Screen trajectories crossing configured stop lines against active signal state timelines."""
+    summary = summarize_signal_timeline(signal_timeline, source_mode=source_mode)
+    if traj is None or traj.empty or not signal_timeline or not stop_lines:
+        return {
+            **summary,
+            "potential_red_light_entries": 0,
+            "yellow_phase_entries": 0,
+            "events": [],
+            "recommendations": [],
+        }
+
+    sig_df = pd.DataFrame(signal_timeline).sort_values("timestamp_s", kind="mergesort")
+    findings: list[dict[str, Any]] = []
+    red_n = 0
+    yellow_n = 0
+
+    work = traj.sort_values(["track_id", "t"], kind="mergesort")
+    for tid, grp in work.groupby("track_id", sort=False):
+        if len(grp) < 2:
+            continue
+        cls_name = str(grp["cls"].iloc[0]).lower() if "cls" in grp.columns else "car"
+        if cls_name in ("person", "ego_vehicle") or int(tid) == 0:
+            continue
+        xs = grp["x"].to_numpy(dtype=float)
+        ys = grp["y"].to_numpy(dtype=float)
+        ts = grp["t"].to_numpy(dtype=float)
+        spds = grp["speed"].to_numpy(dtype=float) if "speed" in grp.columns else np.zeros(len(grp))
+
+        for sl in stop_lines:
+            p1 = tuple(map(float, sl.get("p1", [0, 0])))
+            p2 = tuple(map(float, sl.get("p2", [0, 0])))
+            sg = str(sl.get("signal_group") or "SG1")
+            sg_rows = sig_df[sig_df["signal_group"].astype(str) == sg] if "signal_group" in sig_df.columns else sig_df
+            if sg_rows.empty:
+                continue
+            sg_ts = sg_rows["timestamp_s"].to_numpy(dtype=float)
+            sg_st = sg_rows["state"].astype(str).to_numpy()
+            sg_cf = sg_rows["confidence"].to_numpy(dtype=float)
+
+            for i in range(1, len(xs)):
+                if float(spds[i]) < 1.5:
+                    continue
+                if _crosses_segment((xs[i - 1], ys[i - 1]), (xs[i], ys[i]), p1, p2):
+                    idx = int(np.argmin(np.abs(sg_ts - ts[i])))
+                    if abs(float(sg_ts[idx]) - float(ts[i])) > 1.5:
+                        continue
+                    st = str(sg_st[idx])
+                    cf = float(sg_cf[idx])
+                    if cf < min_signal_confidence or st == "unknown":
+                        continue
+                    if st == "red":
+                        red_n += 1
+                        findings.append({
+                            "type": "potential_red_light_entry",
+                            "legal_disclaimer": "Analytical screening indicator only — not certified automated enforcement.",
+                            "signal_group": sg,
+                            "stop_line": str(sl.get("name") or sg),
+                            "track_id": int(tid),
+                            "cls": cls_name,
+                            "t": round(float(ts[i]), 2),
+                            "speed_kmh": round(float(spds[i]) * 3.6, 1),
+                            "signal_confidence": round(cf, 3),
+                            "source_mode": source_mode,
+                        })
+                    elif st == "yellow":
+                        yellow_n += 1
+                        findings.append({
+                            "type": "yellow_phase_entry",
+                            "signal_group": sg,
+                            "stop_line": str(sl.get("name") or sg),
+                            "track_id": int(tid),
+                            "cls": cls_name,
+                            "t": round(float(ts[i]), 2),
+                            "speed_kmh": round(float(spds[i]) * 3.6, 1),
+                            "signal_confidence": round(cf, 3),
+                            "source_mode": source_mode,
+                        })
+                    break
+
+    recs = []
+    if red_n > 0:
+        recs.append("Review stop-line positioning, signal visibility, and all-red clearance intervals (potential red-phase crossings observed).")
+    if yellow_n >= 2:
+        recs.append("Evaluate approach speeds and yellow dilemma-zone duration due to multiple late yellow entries.")
+
+    return {
+        **summary,
+        "potential_red_light_entries": red_n,
+        "yellow_phase_entries": yellow_n,
+        "events": findings,
+        "recommendations": recs,
+    }
+
+
+def persist_signal_observations(
+    camera_id: str,
+    intersection_id: str,
+    observations: list[dict[str, Any]],
+) -> int:
+    """Persist signal timeline rows into SQLite signal_observations."""
+    if not observations:
+        return 0
+    saved = 0
+    with transaction() as conn:
+        for i, obs in enumerate(observations):
+            oid = f"sig_{camera_id}_{obs.get('signal_group','SG1')}_{int(float(obs.get('timestamp_s', i)) * 10)}"
+            conn.execute(
+                """
+                INSERT INTO signal_observations (obs_id, camera_id, intersection_id, signal_group, state, timestamp_s, duration_s, confidence, source_mode, anomalies_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+                ON CONFLICT(obs_id) DO UPDATE SET state=excluded.state, confidence=excluded.confidence
+                """,
+                (
+                    oid,
+                    camera_id,
+                    intersection_id,
+                    str(obs.get("signal_group", "SG1")),
+                    str(obs.get("state", "unknown")),
+                    float(obs.get("timestamp_s", 0.0)),
+                    float(obs.get("duration_s", 0.0)),
+                    float(obs.get("confidence", 0.0)),
+                    str(obs.get("source_mode", "visual_roi_detector")),
+                    "[]",
+                ),
+            )
+            saved += 1
+    return saved

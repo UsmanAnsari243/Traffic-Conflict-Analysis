@@ -25,7 +25,8 @@ CLASS_MASS_KG: dict[str, float] = {
     "ego_vehicle": 1500.0,
 }
 VRU_CLASSES = frozenset({"person", "bicycle", "motorcycle"})
-EMERGENCY_DECEL_MPS2 = 3.4   # AASHTO comfortable emergency braking threshold
+COMFORTABLE_DECEL_MPS2 = 3.4  # AASHTO standard comfortable design braking threshold (Allen et al., 1978)
+EMERGENCY_DECEL_MPS2 = 6.0    # Dry-pavement emergency crash-avoidance braking threshold
 
 
 def _mass_of(cls_name: Any) -> float:
@@ -33,22 +34,27 @@ def _mass_of(cls_name: Any) -> float:
 
 
 def enrich_safety_indicators(pairs: pd.DataFrame) -> pd.DataFrame:
-    """Attach PSD, Delta-V (km/h), VRU involvement flag, and Severity Score to pair rows."""
+    """Attach PSD, emergency PSD, Delta-V (km/h), VRU involvement flag, and Severity Score to pair rows."""
     if pairs.empty:
         return pairs
     out = pairs.copy()
 
-    # Proportion of Stopping Distance (PSD): remaining gap vs braking distance at 3.4 m/s^2
-    # Values < 1.0 imply insufficient space to stop under standard emergency braking alone.
+    # Proportion of Stopping Distance (PSD, Allen et al. 1978):
+    # - psd: remaining gap vs AASHTO comfortable design stopping distance (3.4 m/s^2, preserved for 18-feature schema)
+    # - psd_emergency: remaining gap vs dry-pavement emergency stopping distance (6.0 m/s^2)
     if {"closing_speed", "distance"} <= set(out.columns):
         closing = np.maximum(out["closing_speed"].to_numpy(dtype=float), 0.0)
         rad = out["collision_radius"].to_numpy(dtype=float) if "collision_radius" in out.columns else 2.5
         dist = np.maximum(out["distance"].to_numpy(dtype=float) - rad, 0.1)
-        stopping_dist = (closing ** 2) / (2.0 * EMERGENCY_DECEL_MPS2)
-        psd = np.where(closing > 0.5, dist / np.maximum(stopping_dist, 0.2), 99.0)
+        stopping_dist_comf = (closing ** 2) / (2.0 * COMFORTABLE_DECEL_MPS2)
+        stopping_dist_emerg = (closing ** 2) / (2.0 * EMERGENCY_DECEL_MPS2)
+        psd = np.where(closing > 0.5, dist / np.maximum(stopping_dist_comf, 0.2), 99.0)
+        psd_emerg = np.where(closing > 0.5, dist / np.maximum(stopping_dist_emerg, 0.2), 99.0)
         out["psd"] = np.round(np.clip(psd, 0.0, 99.0), 3)
+        out["psd_emergency"] = np.round(np.clip(psd_emerg, 0.0, 99.0), 3)
     else:
         out["psd"] = 99.0
+        out["psd_emergency"] = 99.0
 
     # Kinetic Delta-V experienced by the lighter / more vulnerable road user on hypothetical impact
     if {"vx_a", "vx_b", "vy_a", "vy_b"} <= set(out.columns):
@@ -180,8 +186,32 @@ def evt_safety_summary(pairs: pd.DataFrame, events: pd.DataFrame | None = None) 
     p = enrich_safety_indicators(pairs) if "psd" not in pairs.columns else pairs
     if "carriageway_separated" in p.columns:
         p = p[~p["carriageway_separated"].astype(bool)]
-        if p.empty:
-            p = enrich_safety_indicators(pairs) if "psd" not in pairs.columns else pairs
+    if "pair_validity" in p.columns:
+        p = p[~p["pair_validity"].astype(str).isin({
+            "opposing_carriageway_separated",
+            "horizon_compressed",
+            "out_of_range",
+            "geometrically_inconsistent",
+        })]
+    if p.empty:
+        return {
+            "evt_method": "no_eligible_pairs",
+            "severe_tail_rate_per_hr": 0.0,
+            "high_risk_rate_per_hr": 0.0,
+            "max_drac_ms2": 0.0,
+            "min_mttc_s": None,
+            "min_psd": None,
+            "peak_delta_v_kmh": 0.0,
+            "vru_events": 0,
+            "gpd_samples": 0,
+            "declustered_exceedances": 0,
+            "crash_prob_gpd": 0.0,
+            "physical_severe_rate_per_hr": 0.0,
+            "ks_p_value": None,
+            "extrapolation_valid": False,
+            "annualized_crash_valid": False,
+            "evt_warning": "No eligible non-separated conflict pairs for EVT analysis.",
+        }
 
     t_span_s = max(float(p["t"].max() - p["t"].min()), 1.0)
     hr_scale = 3600.0 / t_span_s

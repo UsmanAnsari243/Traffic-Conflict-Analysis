@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from ..risk.evt import CLASS_MASS_KG, EMERGENCY_DECEL_MPS2
+from ..risk.evt import CLASS_MASS_KG, COMFORTABLE_DECEL_MPS2, EMERGENCY_DECEL_MPS2
 
 
 def time_to_collision(rel_distance: float, closing_speed: float) -> float:
@@ -293,19 +293,21 @@ def drac_2d(distance, closing_speed, ttc_2d_val, miss_distance, radius=2.5):
     return np.where(on_corridor & (v_close > 0.2), raw, 0.0)
 
 
-def psd_2d(distance, closing_speed, radius=2.5, acceptable_decel: float = EMERGENCY_DECEL_MPS2):
+def psd_2d(distance, closing_speed, radius=2.5, acceptable_decel: float = COMFORTABLE_DECEL_MPS2):
     """Proportion of Stopping Distance (PSD, Allen et al. 1978).
 
     Mathematical Definition
     -----------------------
-    Ratio of remaining available clearance :math:`d_{\\text{avail}} = \\max(d - R, 0.1)` to the minimum
-    stopping distance :math:`d_{\\text{stop}} = \\frac{\\max(v_{\\text{close}}, 0)^2}{2 a_{\\text{max}}}` at the
-    AASHTO standard emergency deceleration rate :math:`a_{\\text{max}} = 3.4\\text{ m/s}^2`:
+    Ratio of remaining available clearance :math:`d_{\\text{avail}} = \\max(d - R, 0.1)` to the required
+    stopping distance :math:`d_{\\text{stop}} = \\frac{\\max(v_{\\text{close}}, 0)^2}{2 a_{\\text{acc}}}` at the
+    acceptable design deceleration rate :math:`a_{\\text{acc}}` (defaulting to the AASHTO standard
+    comfortable braking rate :math:`3.4\\text{ m/s}^2` for compatibility with the 18-feature risk schema;
+    use :func:`psd_emergency_2d` with :math:`6.0\\text{ m/s}^2` for dry-pavement emergency braking):
 
     .. math::
         \\text{PSD} = \\text{clip}\\left(\\frac{d_{\\text{avail}}}{\\max(d_{\\text{stop}}, 0.2)},\\; 0.0,\\; 99.0\\right)
 
-    Values :math:`\\text{PSD} < 1.0` indicate that standard braking alone cannot prevent encroachment.
+    Values :math:`\\text{PSD} < 1.0` indicate that braking at :math:`a_{\\text{acc}}` cannot prevent encroachment.
     """
     dist, v_close, rad = map(np.asarray, (distance, closing_speed, radius))
     closing = np.maximum(v_close.astype(float), 0.0)
@@ -313,6 +315,15 @@ def psd_2d(distance, closing_speed, radius=2.5, acceptable_decel: float = EMERGE
     d_stop = (closing**2) / (2.0 * max(float(acceptable_decel), 0.5))
     raw = np.where(closing > 0.5, d_avail / np.maximum(d_stop, 0.2), 99.0)
     return np.round(np.clip(raw, 0.0, 99.0), 3)
+
+
+def psd_emergency_2d(distance, closing_speed, radius=2.5, emergency_decel: float = EMERGENCY_DECEL_MPS2):
+    """Emergency-Braking Proportion of Stopping Distance using dry-pavement emergency limit (6.0 m/s^2).
+
+    Values :math:`\\text{PSD}_{\\text{emerg}} < 1.0` indicate that even full dry-pavement emergency
+    deceleration (:math:`6.0\\text{ m/s}^2`) cannot avoid reaching the conflict zone without evasive steering.
+    """
+    return psd_2d(distance, closing_speed, radius=radius, acceptable_decel=emergency_decel)
 
 
 def delta_v_2d(rel_speed, mass_a=1500.0, mass_b=1500.0):
