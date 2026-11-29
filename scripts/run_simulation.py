@@ -11,6 +11,12 @@ from traffic_conflict.simulation.sumo_runner import (fcd_to_trajectories, juncti
                                                      parse_ground_truth, run_sumo)
 from traffic_conflict.utils.config import get
 
+SCENARIO_NETWORKS = {
+    "highway_cutin": "simulation/sumo/networks/highway.net.xml",
+    "rural_opposing": "simulation/sumo/networks/rural.net.xml",
+    "arterial_cross": "simulation/sumo/networks/arterial.net.xml",
+}
+
 ap = argparse.ArgumentParser()
 ap.add_argument("--scenario", required=True)
 ap.add_argument("--seed", type=int, default=42)
@@ -40,5 +46,11 @@ print(f"{scene}: {len(traj)} rows, {traj.track_id.nunique()} vehicles, "
 if not args.no_analyse:
     from traffic_conflict.pipeline.run_pipeline import analyse   # stages 04-08
 
-    pairs, events = analyse(traj, args.model, f"outputs/{scene}", zone=junction_zones(), ground_truth=gt)
+    net_xml = SCENARIO_NETWORKS.get(
+        args.scenario,
+        get("simulation", "network", default="simulation/sumo/networks/grid.net.xml"),
+    )
+    half = 15.0 if args.scenario in SCENARIO_NETWORKS else None
+    zones = junction_zones(net_xml, half=half) if Path(net_xml).exists() else None
+    pairs, events = analyse(traj, args.model, f"outputs/{scene}", zone=zones, ground_truth=gt)
     print("events:", len(events))

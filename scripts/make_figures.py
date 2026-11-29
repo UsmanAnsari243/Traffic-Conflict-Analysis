@@ -1,8 +1,9 @@
 """CLI: tables and figures for the report and dashboard, from the evaluation results and the trained model.
 
 python scripts/make_figures.py
-Writes evaluation/results/shap_global.csv and PNG figures into outputs/figures/ (and report/figures/).
+Writes evaluation/results/shap_global.csv and PNG figures into report/figures/.
 """
+import inspect
 import sys
 from pathlib import Path
 
@@ -16,9 +17,9 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from traffic_conflict.explainability.explainer import PHRASES, global_importance
-from traffic_conflict.risk.dataset import load_features
+from traffic_conflict.risk.dataset import FEATURE_DIR, load_features
 from traffic_conflict.risk.scorer import MLScorer
-from traffic_conflict.utils.config import scenes_for
+from traffic_conflict.utils.config import cfg, scenes_for
 
 RES, FIG = ROOT / "evaluation" / "results", ROOT / "report" / "figures"
 FIG.mkdir(parents=True, exist_ok=True)
@@ -31,13 +32,27 @@ def style(ax):
     ax.grid(axis="x", alpha=0.25)
 
 
+def _test_scenes_with_extra() -> list[str]:
+    if "include_extra" in inspect.signature(scenes_for).parameters:
+        cand = list(scenes_for("test", include_extra=True))
+    else:
+        cand = list(scenes_for("test"))
+        s_cfg = cfg("splits")
+        for sc in s_cfg.get("extra_train_scenarios") or []:
+            for sd in s_cfg.get("extra_test_seeds") or []:
+                cand.append(f"{sc}_s{sd}")
+        cand = list(dict.fromkeys(cand))
+    avail = [s for s in cand if (FEATURE_DIR / f"{s}.parquet").exists()]
+    return avail or list(scenes_for("test"))
+
+
 # 1. global SHAP: which features drive the score (sample of test moments near a conflict plus random safe ones)
-te = load_features(scenes_for("test"))
-model = MLScorer.load(ROOT / "models/risk/gbm.joblib").model
+te = load_features(_test_scenes_with_extra())
+scorer = MLScorer.load(ROOT / "models/risk/gbm.joblib")
 rng = np.random.default_rng(0)
 pos, neg = te[te.label_ssm == 1], te[te.label_ssm == 0]
-sample = pd.concat([pos.sample(min(len(pos), 1500), random_state=0), neg.sample(1500, random_state=0)])
-imp = global_importance(model, sample)
+sample = pd.concat([pos.sample(min(len(pos), 1500), random_state=0), neg.sample(min(len(neg), 1500), random_state=0)])
+imp = global_importance(scorer.model, sample)
 imp.rename("mean_abs_shap").round(4).to_csv(RES / "shap_global.csv")
 names = [PHRASES[k].split(" (")[0].capitalize() for k in imp.index]
 fig, ax = plt.subplots(figsize=(7, 4))

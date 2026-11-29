@@ -1,8 +1,7 @@
 """CLI: turn each training / validation / test scene into a labelled feature table (one small file per scene).
 
-Demo scenes (configs/splits.yaml) are left out on purpose: the dashboard shows them, the model never sees them.
 Supports --include-extra (multi-topology SUMO scenes from FCD/trajectories), --ind-dir (inD/highD CSV ingestion),
-and --real-benchmark.
+--roco-dir (ROCO roundabout ingestion), and --real-benchmark.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor

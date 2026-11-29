@@ -42,17 +42,22 @@ def _topology_group(scene_series: pd.Series) -> pd.Series:
     return base.where(~base.isin(grid_set), "urban_grid")
 
 
-def _stratified_weights(df: pd.DataFrame, max_boost: float = 6.0) -> np.ndarray:
-    """Balance validation calibration & threshold selection across road topologies."""
+def _stratified_weights(df: pd.DataFrame, max_boost: float = 6.0, vru_boost: float = 2.0) -> np.ndarray:
+    """Balance supervision & calibration across road topologies and vulnerable road users (VRUs)."""
     if df.empty or "scene_id" not in df.columns:
         return np.ones(len(df), dtype=float)
     topo = _topology_group(df["scene_id"])
     counts = topo.value_counts()
     if len(counts) <= 1:
-        return np.ones(len(df), dtype=float)
-    ref = float(counts.max())
-    w_map = {k: min(max_boost, float(np.sqrt(ref / max(float(v), 1.0)))) for k, v in counts.items()}
-    return topo.map(w_map).to_numpy(dtype=float)
+        w = np.ones(len(df), dtype=float)
+    else:
+        ref = float(counts.max())
+        w_map = {k: min(max_boost, float(np.sqrt(ref / max(float(v), 1.0)))) for k, v in counts.items()}
+        w = topo.map(w_map).to_numpy(dtype=float)
+    if "vru_involved" in df.columns and vru_boost > 1.0:
+        vru_m = pd.to_numeric(df["vru_involved"], errors="coerce").fillna(0).to_numpy() > 0.5
+        w = np.where(vru_m, w * float(vru_boost), w)
+    return w
 
 
 def _load_real_directory(dir_path: Path, adapter_fn, prefix: str, default_fps: float = 25.0) -> tuple[list[pd.DataFrame], list[pd.DataFrame]]:
@@ -138,8 +143,9 @@ def main() -> None:
     validate_scene_splits(all_train_scenes, all_val_scenes, all_test_scenes)
 
     feature_cols = EXTENDED_FEATURES if args.features == "extended" else FEATURES
-    val_weights = _stratified_weights(val)
-    scorer = MLScorer(backend=args.backend, feature_cols=feature_cols).fit(train)
+    train_weights = _stratified_weights(train, max_boost=4.0, vru_boost=2.2)
+    val_weights = _stratified_weights(val, max_boost=5.0, vru_boost=1.8)
+    scorer = MLScorer(backend=args.backend, feature_cols=feature_cols).fit(train, sample_weight=train_weights)
     scorer.calibrate(val, sample_weight=val_weights)
 
     val_scores = scorer.score(val)

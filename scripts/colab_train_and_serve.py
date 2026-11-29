@@ -3,7 +3,7 @@
 Supports read-only hardware/path diagnostics (--check), optional GPU/cloud
 dependency installation (--install-extras), Google Drive persistence symlinks
 (--drive-dir), multi-topology + mixed-VRU SUMO simulation and LightGBM
-retraining (--retrain), YOLO11 ONNX/TensorRT FP16 export (--export-detector),
+retraining (--retrain), YOLO26 ONNX/TensorRT FP16 export (--export-detector),
 headless batch video analysis (--batch-dir), and launching the interactive Web
 Studio on Colab GPU (--serve --tunnel {colab,cloudflared,none}).
 
@@ -394,8 +394,8 @@ def install_extras(allow_windows: bool = False, with_tensorrt: bool = False) -> 
     importlib.invalidate_caches()
 
 
-def ensure_detector_weights(names: tuple[str, ...] = ("yolo11n.pt", "yolo11s.pt")) -> list[Path]:
-    """Download YOLO11 detector weights into models/detector/ if missing."""
+def ensure_detector_weights(names: tuple[str, ...] = ("yolo26n.pt", "yolo26s.pt")) -> list[Path]:
+    """Download YOLO26 detector weights into models/detector/ if missing."""
     from ultralytics import YOLO
 
     det_dir = ROOT / "models" / "detector"
@@ -432,7 +432,7 @@ def retrain_pipeline(
     if force_sim or not grid_net.is_file():
         _run_cmd([py, "scripts/build_scenarios.py"], "build base SUMO scenarios")
 
-    sim_cmd: list[str | Path] = [py, "scripts/run_all_scenarios.py", "--split", "train", "val", "test", "demo"]
+    sim_cmd: list[str | Path] = [py, "scripts/run_all_scenarios.py", "--split", "train", "val", "test"]
     if force_sim:
         sim_cmd.append("--force")
     _run_cmd(sim_cmd, "simulate base grid scenarios")
@@ -488,14 +488,9 @@ def retrain_pipeline(
         train_ttc.append("--real-benchmark")
     _run_cmd(train_ttc, "train comparison TTC risk model", check=False)
 
-    _run_cmd(
-        [py, "scripts/run_all_scenarios.py", "--split", "demo", "--analyse", "--force"],
-        "analyse demo scenes",
-    )
     _run_cmd([py, "scripts/evaluate.py", "--include-extra"], "evaluate risk models", check=False)
-    _run_cmd([py, "scripts/evaluate_benchmark.py"], "evaluate academic trajectory benchmark", check=False)
+    _run_cmd([py, "scripts/evaluate_benchmark.py"], "evaluate synthetic verification suite", check=False)
     _run_cmd([py, "scripts/export_dashboard_data.py"], "export frontend dashboard JSON")
-    _run_cmd([py, "scripts/export_simulation_data.py"], "export frontend simulation JSON", check=False)
 
 
 def train_traffic_detector(
@@ -505,7 +500,7 @@ def train_traffic_detector(
     imgsz: int = 960,
     fraction: float = 1.0,
 ) -> Path:
-    """Fine-tune YOLO11 on real road datasets (KITTI + VisDrone + COCO-traffic) -> models/detector/traffic_sota.pt."""
+    """Fine-tune YOLO26 on real road datasets (KITTI + VisDrone + COCO-traffic) -> models/detector/traffic_sota.pt."""
     py = sys.executable
     out_pt = ROOT / "models" / "detector" / "traffic_sota.pt"
     cmd: list[str | Path] = [
@@ -529,8 +524,8 @@ def train_traffic_detector(
 
 
 def export_detectors(fmt: str = "both", imgsz: int = 640, half: bool = True) -> list[Path]:
-    """Export traffic_sota.pt and yolo11n/s/m/l weights to ONNX and/or TensorRT FP16 via scripts/export_detector.py."""
-    ensure_detector_weights(("yolo11n.pt", "yolo11s.pt"))
+    """Export traffic_sota.pt and yolo26n/s/m/l weights to ONNX and/or TensorRT FP16 via scripts/export_detector.py."""
+    ensure_detector_weights(("yolo26n.pt", "yolo26s.pt"))
     py = sys.executable
     cuda_ok = gpu_info()["cuda_available"]
     use_half = bool(half and cuda_ok)
@@ -551,8 +546,8 @@ def export_detectors(fmt: str = "both", imgsz: int = 640, half: bool = True) -> 
         ]
         if use_half:
             cmd.append("--half")
-        _run_cmd(cmd, "export YOLO11 ONNX weights")
-        exported.extend(sorted(list(det_dir.glob("traffic_sota*.onnx")) + list(det_dir.glob("yolo11*.onnx"))))
+        _run_cmd(cmd, "export YOLO26 ONNX weights")
+        exported.extend(sorted(list(det_dir.glob("traffic_sota*.onnx")) + list(det_dir.glob("yolo26*.onnx"))))
 
     if fmt in ("engine", "both"):
         if not cuda_ok:
@@ -574,9 +569,9 @@ def export_detectors(fmt: str = "both", imgsz: int = 640, half: bool = True) -> 
             ]
             if use_half:
                 cmd_eng.append("--half")
-            rc = _run_cmd(cmd_eng, "export YOLO11 TensorRT engine", check=(fmt == "engine"))
+            rc = _run_cmd(cmd_eng, "export YOLO26 TensorRT engine", check=(fmt == "engine"))
             if rc == 0:
-                exported.extend(sorted(list(det_dir.glob("traffic_sota*.engine")) + list(det_dir.glob("yolo11*.engine"))))
+                exported.extend(sorted(list(det_dir.glob("traffic_sota*.engine")) + list(det_dir.glob("yolo26*.engine"))))
 
     if fmt == "openvino":
         cmd_ov: list[str | Path] = [
@@ -590,7 +585,7 @@ def export_detectors(fmt: str = "both", imgsz: int = 640, half: bool = True) -> 
         ]
         if half:
             cmd_ov.append("--half")
-        _run_cmd(cmd_ov, "export YOLO11 OpenVINO weights")
+        _run_cmd(cmd_ov, "export YOLO26 OpenVINO weights")
 
     return exported
 
@@ -691,10 +686,10 @@ def _try_colab_proxy_url(port: int) -> str | None:
 def serve_with_tunnel(port: int = 8000, tunnel: str = "colab") -> int:
     """Launch api_server.py on Colab/local GPU with optional Colab proxy or cloudflared HTTPS tunnel."""
     try:
-        weights_needed = ("yolo11n.pt", "yolo11s.pt", "yolo11m.pt") if gpu_info()["cuda_available"] else ("yolo11n.pt", "yolo11s.pt")
+        weights_needed = ("yolo26n.pt", "yolo26s.pt", "yolo26m.pt") if gpu_info()["cuda_available"] else ("yolo26n.pt", "yolo26s.pt")
         ensure_detector_weights(weights_needed)
     except Exception as exc:
-        print(f"[Weights] Note: could not pre-fetch YOLO11 weights ({exc}); server will fallback if needed.")
+        print(f"[Weights] Note: could not pre-fetch YOLO26 weights ({exc}); server will fallback if needed.")
     server_proc = start_api_server_background(port=port)
     tunnel_proc: subprocess.Popen[str] | None = None
 
@@ -744,10 +739,10 @@ def batch_analyze_videos(
     from traffic_conflict.server import api_server
 
     try:
-        weights_needed = ("yolo11n.pt", "yolo11s.pt", "yolo11m.pt") if gpu_info()["cuda_available"] else ("yolo11n.pt", "yolo11s.pt")
+        weights_needed = ("yolo26n.pt", "yolo26s.pt", "yolo26m.pt") if gpu_info()["cuda_available"] else ("yolo26n.pt", "yolo26s.pt")
         ensure_detector_weights(weights_needed)
     except Exception as exc:
-        print(f"[Weights] Note: could not pre-fetch YOLO11 weights ({exc}); using existing/fallback weights.")
+        print(f"[Weights] Note: could not pre-fetch YOLO26 weights ({exc}); using existing/fallback weights.")
 
     src_dir = Path(video_dir)
     if not src_dir.is_dir():
@@ -810,11 +805,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--force-sim", action="store_true", help="Force regeneration of base SUMO simulations during --retrain")
     ap.add_argument("--train-detector", action="store_true", help="Fine-tune traffic YOLO detector on KITTI/VisDrone/COCO-traffic -> models/detector/traffic_sota.pt")
     ap.add_argument("--detector-dataset", default="all", choices=["kitti", "visdrone", "coco_traffic", "hybrid", "all"], help="Dataset for --train-detector")
-    ap.add_argument("--detector-arch", default="auto", help="Backbone for --train-detector (auto, yolo11m.pt, yolo11l.pt, yolo11x.pt)")
+    ap.add_argument("--detector-arch", default="auto", help="Backbone for --train-detector (auto, yolo26m.pt, yolo26l.pt, yolo26x.pt)")
     ap.add_argument("--detector-epochs", type=int, default=35, help="Epochs for --train-detector")
     ap.add_argument("--detector-imgsz", type=int, default=960, help="Training image size for --train-detector")
     ap.add_argument("--detector-fraction", type=float, default=1.0, help="Dataset fraction for --train-detector")
-    ap.add_argument("--export-detector", action="store_true", help="Export traffic_sota/yolo11 weights to FP16 ONNX/TensorRT via scripts/export_detector.py")
+    ap.add_argument("--export-detector", action="store_true", help="Export traffic_sota/yolo26 weights to FP16 ONNX/TensorRT via scripts/export_detector.py")
     ap.add_argument("--export-format", default="both", choices=["onnx", "engine", "both", "openvino"], help="Detector export target (default: both)")
     ap.add_argument("--imgsz", type=int, default=640, help="Input size for --export-detector (default: 640)")
     ap.add_argument("--batch-dir", default=None, help="Batch-analyze all videos in a folder and save reports + annotated MP4s")
@@ -824,12 +819,35 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--serve", action="store_true", help="Start interactive Web Studio api_server.py on GPU/local host")
     ap.add_argument("--port", type=int, default=8000, help="Web server port for --serve (default: 8000)")
     ap.add_argument("--tunnel", default="colab", choices=["colab", "cloudflared", "none"], help="Public/Colab tunnel mode for --serve (default: colab)")
+    ap.add_argument("--job-manifest", default=None, help="Optional JSON job manifest generated by /api/v1/compute/colab-bundle")
     return ap.parse_args(argv)
+
+
+def _apply_job_manifest(args: argparse.Namespace) -> None:
+    if not getattr(args, "job_manifest", None):
+        return
+    mpath = Path(args.job_manifest)
+    if not mpath.is_file():
+        raise SystemExit(f"--job-manifest file not found: {mpath}")
+    spec = json.loads(mpath.read_text(encoding="utf-8"))
+    jtype = str(spec.get("job_type") or "retrain_and_export").lower()
+    if "retrain" in jtype or jtype == "all":
+        args.retrain = True
+    if "train_detector" in jtype or jtype == "all":
+        args.train_detector = True
+    if "export" in jtype or bool(spec.get("export_detector", False)):
+        args.export_detector = True
+    if spec.get("backend") in ("auto", "lightgbm", "hist_gbm", "gbm"):
+        args.backend = str(spec["backend"])
+    if spec.get("dataset") in ("kitti", "visdrone", "coco_traffic", "hybrid", "all"):
+        args.detector_dataset = str(spec["dataset"])
+    print(f"[Manifest] Applied {mpath.name}: job_id={spec.get('job_id')}, job_type={jtype}, backend={args.backend}, dataset={args.detector_dataset}")
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     os.chdir(ROOT)
+    _apply_job_manifest(args)
 
     did_action = any([
         args.install_extras,

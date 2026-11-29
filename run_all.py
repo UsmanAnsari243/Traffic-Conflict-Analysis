@@ -4,21 +4,22 @@ Works from a fresh clone with any Python 3.10+ on PATH. By default it rebuilds t
 
   setup     1. creates .venv (if missing) and re-launches itself inside it
             2. installs requirements.txt (first run, and again whenever requirements.txt changes)
-            3. downloads the YOLO11 weights                -> models/detector/yolo11n.pt
-  pipeline  4. SUMO scenarios -> simulations (all splits)  -> data/processed/{trajectories,ground_truth}
-            5. training dataset                            -> data/processed/features
-            6. risk models: primary (SUMO label) + TTC     -> models/risk/gbm*.joblib
-            7. demo scenes analysed with the new model     -> outputs/<scene>/
-            8. evaluation, model comparison, benchmark, figures -> evaluation/results, report figures
-            9. dashboard + simulation-viewer data          -> frontend/data/
-  serve        the web/API server + browser start FIRST (port 8000 or the next free one) on the previous
-               results; the rebuild runs underneath, then refresh the browser. The test suite runs last.
+            3. downloads the YOLO26 detector weights       -> models/detector/yolo26{n,s}.pt
+  pipeline  4. SUMO scenarios (urban grid + multi-topology highway/rural/arterial with VRUs)
+               -> data/processed/{trajectories,ground_truth}
+            5. 18-feature training dataset                 -> data/processed/features/scenes/*.parquet
+            6. risk models: primary (SUMO SSM label) + TTC -> models/risk/gbm.joblib (+ optional gbm_ttc.joblib)
+            7. evaluation, model comparison, benchmark, SHAP figures -> evaluation/results, report/figures
+            8. Studio evidence & real-video workspace JSON -> frontend/data/dashboard.json
+  serve        the unified Web Studio + REST API server (src/traffic_conflict/server/api_server.py) starts on
+               port 8000 (or the next free port); in full mode it opens immediately on previous data while the
+               rebuild runs underneath, then runs the pytest suite last.
 
-  Main dashboard + video upload: http://localhost:8000      (optional legacy Streamlit: --streamlit, :8501)
+  Main Web Studio + video upload: http://localhost:8000
 
 Usage:  python run_all.py              full rebuild + serve (slow: simulation and training)
-        python run_all.py --quick      only build what is missing, then serve (seconds when up to date)
-Other:  --skip-tests --streamlit --port N --no-browser --setup-only --retrain
+        python run_all.py --quick      only build what is missing (requires only gbm.joblib), then serve
+Other:  --skip-tests --port N --no-browser --setup-only --retrain
 Press Ctrl+C to stop.
 """
 from __future__ import annotations
@@ -41,7 +42,7 @@ VENV = ROOT / ".venv"
 VENV_PY = VENV / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
 REQS = ROOT / "requirements.txt"
 STAMP = VENV / ".requirements.sha256"
-WEIGHTS = ROOT / "models/detector/yolo11n.pt"
+WEIGHTS = ROOT / "models/detector/yolo26s.pt"
 MODEL = ROOT / "models/risk/gbm.joblib"
 FEATURES = ROOT / "data/processed/features/scenes"
 TRAJ = ROOT / "data/processed/trajectories"
@@ -127,12 +128,12 @@ def ensure_requirements() -> None:
 
 # --------------------------------------------------------------------------- 3. detector weights
 def ensure_weights() -> None:
-    if WEIGHTS.exists():
-        print("YOLO weights: present")
+    if WEIGHTS.exists() and (ROOT / "models/detector/yolo26n.pt").exists():
+        print("YOLO26 weights: present")
         return
-    step("Downloading YOLO weights (internet needed, ~6 MB)")
-    if not run([sys.executable, "scripts/download_weights.py"], "downloading YOLO weights", check=False):
-        print("[WARNING] Could not download the weights. Video analysis will fall back to motion-based boxes.")
+    step("Downloading YOLO26 weights (internet needed)")
+    if not run([sys.executable, "scripts/download_weights.py", "--all"], "downloading YOLO26 weights", check=False):
+        print("[WARNING] Could not download YOLO26 weights; live/offline video inference requires cached weights.")
 
 
 # --------------------------------------------------------------------------- 4. risk model (+ simulation data)
@@ -152,22 +153,27 @@ def model_loads() -> bool:
 
 def ensure_model(retrain: bool) -> None:
     if not retrain and model_loads():
-        print("risk model: OK")
+        print("risk model: OK (models/risk/gbm.joblib)")
         return
     if not any(FEATURES.glob("*.parquet")):
         if not any(TRAJ.glob("*.csv")):
             step("Running the SUMO simulation scenarios (first time only, this takes a while)")
             run([sys.executable, "scripts/build_scenarios.py"], "building SUMO scenarios")
-            run([sys.executable, "scripts/run_all_scenarios.py", "--split", "train", "val", "test", "demo"],
+            run([sys.executable, "scripts/run_all_scenarios.py", "--split", "train", "val", "test"],
                 "running SUMO scenarios")
+        if not any(TRAJ.glob("highway_cutin_*.csv")) or not any(TRAJ.glob("arterial_cross_*.csv")):
+            step("Building multi-topology extra scenarios (highway, rural, mixed-VRU arterial)")
+            run([sys.executable, "scripts/build_extra_scenarios.py", "--simulate", "--with-vru", "--end", "300"],
+                "building multi-topology extra scenarios", check=False)
         step("Building the training dataset")
-        run([sys.executable, "scripts/build_dataset.py"], "building the dataset")
-    step("Training the risk model (about 3 minutes)")
+        run([sys.executable, "scripts/build_dataset.py", "--include-extra"], "building the dataset")
+    step("Training the primary risk model (models/risk/gbm.joblib)")
     if MODEL.exists():
         backup = MODEL.with_name("gbm_previous.joblib")
         MODEL.replace(backup)
         print(f"previous model kept as {backup.relative_to(ROOT)}")
-    run([sys.executable, "scripts/train_risk.py", "--label", "label_ssm"], "training the risk model")
+    run([sys.executable, "scripts/train_risk.py", "--label", "label_ssm", "--include-extra", "--out", str(MODEL)],
+        "training the risk model")
 
 
 # --------------------------------------------------------------------------- 5. dashboard data
@@ -175,12 +181,8 @@ def ensure_dashboard() -> None:
     if DASHBOARD.exists():
         print("dashboard data: present")
         return
-    if not any((p / "events.csv").exists() for p in OUTPUTS.glob("*_s7")):
-        step("Analysing the demo simulation scenes")
-        run([sys.executable, "scripts/run_all_scenarios.py", "--split", "demo", "--analyse"], "analysing demo scenes")
-    step("Exporting dashboard data")
+    step("Exporting Studio configuration and evaluation evidence")
     run([sys.executable, "scripts/export_dashboard_data.py"], "exporting dashboard data")
-    run([sys.executable, "scripts/export_simulation_data.py"], "exporting simulation data", check=False)
 
 
 # --------------------------------------------------------------------------- full pipeline
@@ -189,19 +191,18 @@ def full_pipeline() -> list[tuple[str, float, bool]]:
     py = sys.executable
     steps = [  # (title, command, fatal)
         ("Build SUMO scenarios", [py, "scripts/build_scenarios.py"], True),
-        ("Run all simulations (train/val/test/demo)",
-         [py, "scripts/run_all_scenarios.py", "--split", "train", "val", "test", "demo", "--force"], True),
-        ("Build training dataset", [py, "scripts/build_dataset.py"], True),
-        ("Train primary risk model (SUMO label)", [py, "scripts/train_risk.py", "--label", "label_ssm"], True),
+        ("Run all simulations (train/val/test)",
+         [py, "scripts/run_all_scenarios.py", "--split", "train", "val", "test", "--force"], True),
+        ("Build multi-topology extra scenarios", [py, "scripts/build_extra_scenarios.py", "--simulate", "--with-vru"], False),
+        ("Build training dataset", [py, "scripts/build_dataset.py", "--include-extra"], True),
+        ("Train primary risk model (SUMO label)", [py, "scripts/train_risk.py", "--label", "label_ssm", "--include-extra"], True),
         ("Train TTC comparison model",
-         [py, "scripts/train_risk.py", "--label", "label", "--out", "models/risk/gbm_ttc.joblib"], False),
-        ("Analyse demo scenes", [py, "scripts/run_all_scenarios.py", "--split", "demo", "--analyse", "--force"], True),
-        ("Evaluate", [py, "scripts/evaluate.py"], False),
+         [py, "scripts/train_risk.py", "--label", "label", "--include-extra", "--out", "models/risk/gbm_ttc.joblib"], False),
+        ("Evaluate", [py, "scripts/evaluate.py", "--include-extra"], False),
         ("Compare models", [py, "scripts/compare_models.py"], False),
         ("Evaluate benchmark", [py, "scripts/evaluate_benchmark.py"], False),
         ("Make figures", [py, "scripts/make_figures.py"], False),
         ("Export dashboard data", [py, "scripts/export_dashboard_data.py"], True),
-        ("Export simulation-viewer data", [py, "scripts/export_simulation_data.py"], False),
     ]
     done = []
     for i, (title, cmd, fatal) in enumerate(steps, 1):
@@ -259,13 +260,11 @@ def open_when_ready(url: str, health: str, name: str, browser: bool) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--skip-tests", action="store_true", help="do not run pytest")
-    ap.add_argument("--streamlit", action="store_true", help="also launch the legacy Streamlit dashboard (:8501)")
     ap.add_argument("--port", type=int, default=8000, help="preferred web port (default 8000)")
     ap.add_argument("--no-browser", action="store_true", help="do not open a browser tab")
     ap.add_argument("--setup-only", action="store_true", help="do the setup steps and exit")
     ap.add_argument("--retrain", action="store_true", help="(with --quick) retrain the risk model even if it loads")
     ap.add_argument("--quick", action="store_true", help="skip the full rebuild: only build what is missing")
-    ap.add_argument("--no-streamlit", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
 
     ensure_venv_and_relaunch()          # from here on we run inside .venv
@@ -297,12 +296,6 @@ def main() -> int:
                                       cwd=ROOT))
         threading.Thread(target=open_when_ready, args=(url, f"{url}/health", "Dashboard", not args.no_browser),
                          daemon=True).start()
-        if args.streamlit and not args.no_streamlit:
-            procs.append(subprocess.Popen([sys.executable, "-m", "streamlit", "run", "dashboard/app.py",
-                                           "--server.port", "8501", "--server.headless", "true"], cwd=ROOT))
-            threading.Thread(target=open_when_ready, args=("http://localhost:8501", "http://localhost:8501",
-                                                           "Streamlit dashboard", not args.no_browser),
-                             daemon=True).start()
         wait_until_up(f"{url}/health", timeout=30)
 
     try:

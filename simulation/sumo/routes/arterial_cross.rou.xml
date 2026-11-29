@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 
-<!-- generated on 2026-11-21 19:42:02.028345 by Eclipse SUMO randomTrips.py v1.28.0
+<!-- generated on 2026-11-27 22:56:44.549539 by Eclipse SUMO randomTrips.py v1.28.0
 <configuration>
     <net-file value="D:\NUST\Third Semester\AI\Project\Traffic-Conflict-Analysis\simulation\sumo\networks\arterial.net.xml"/>
     <additional-files value="D:\NUST\Third Semester\AI\Project\Traffic-Conflict-Analysis\simulation\sumo\routes\arterial_cross.vtypes.xml"/>
@@ -14,7 +14,7 @@
 </configuration>
 -->
 
-<!-- generated on 2026-11-21T19:42:01.937409+05:00 by Eclipse SUMO duarouter 1.28.0
+<!-- generated on 2026-11-27T22:56:44.440249+05:00 by Eclipse SUMO duarouter 1.28.0
 <duarouterConfiguration xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/duarouterConfiguration.xsd">
 
     <input>
@@ -42,10 +42,11 @@
 -->
 
 <routes xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/routes_file.xsd">
-    <vType id="cutin_agg" minGap="0.40" speedFactor="normc(1.28,0.12,0.20,2.00)" lcCooperative="0.05" lcSpeedGain="10.0" lcKeepRight="0.0" lcOpposite="1.0" lcPushy="1.0" lcAssertive="8.0" lcOvertakeRight="1.0" jmIgnoreFoeSpeed="32" jmIgnoreFoeProb="0.65" jmTimegapMinor="0.25" accel="3.8" decel="6.5" sigma="0.65" tau="0.30"/>
-    <vehicle id="0" type="cutin_agg" depart="0.00" departLane="best" departPos="free" departSpeed="max">
+    <vType id="bicycle_vru" length="1.80" minGap="1.00" maxSpeed="6.50" speedFactor="normc(1.00,0.12,0.20,2.00)" vClass="bicycle" width="0.65" accel="1.4" decel="3.5" sigma="0.3" tau="1.0"/>
+    <vehicle id="0" type="bicycle_vru" depart="0.00" departLane="best" departPos="free" departSpeed="max">
         <route edges="S_C C_E"/>
     </vehicle>
+    <vType id="cutin_agg" minGap="0.40" speedFactor="normc(1.28,0.12,0.20,2.00)" lcCooperative="0.05" lcSpeedGain="10.0" lcKeepRight="0.0" lcOpposite="1.0" lcPushy="1.0" lcAssertive="8.0" lcOvertakeRight="1.0" jmIgnoreFoeSpeed="32" jmIgnoreFoeProb="0.65" jmTimegapMinor="0.25" accel="3.8" decel="6.5" sigma="0.65" tau="0.30"/>
     <vehicle id="1" type="cutin_agg" depart="2.60" departLane="best" departPos="free" departSpeed="max">
         <route edges="W_C C_E"/>
     </vehicle>
@@ -62,16 +63,17 @@
     <vehicle id="5" type="fast_safe" depart="13.00" departLane="best" departPos="free" departSpeed="max">
         <route edges="W_C C_E"/>
     </vehicle>
-    <vehicle id="6" type="cutin_agg" depart="15.60" departLane="best" departPos="free" departSpeed="max">
+    <vType id="slow_truck" length="9.00" minGap="3.00" speedFactor="normc(0.45,0.05,0.20,2.00)" vClass="truck" accel="1.5" decel="3.5" sigma="0.2" tau="1.4"/>
+    <vehicle id="6" type="slow_truck" depart="15.60" departLane="best" departPos="free" departSpeed="max">
         <route edges="W_C C_S"/>
     </vehicle>
-    <vehicle id="7" type="fast_safe" depart="18.20" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="7" type="cutin_agg" depart="18.20" departLane="best" departPos="free" departSpeed="max">
         <route edges="N_C C_E"/>
     </vehicle>
     <vehicle id="8" type="cutin_agg" depart="20.80" departLane="best" departPos="free" departSpeed="max">
         <route edges="W_C C_N"/>
     </vehicle>
-    <vehicle id="9" type="cutin_agg" depart="23.40" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="9" type="slow_truck" depart="23.40" departLane="best" departPos="free" departSpeed="max">
         <route edges="W_C C_S"/>
     </vehicle>
     <vehicle id="10" type="fast_safe" depart="26.00" departLane="best" departPos="free" departSpeed="max">
@@ -95,7 +97,7 @@
     <vehicle id="16" type="fast_safe" depart="41.60" departLane="best" departPos="free" departSpeed="max">
         <route edges="S_C C_N"/>
     </vehicle>
-    <vehicle id="17" type="cutin_agg" depart="44.20" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="17" type="bicycle_vru" depart="44.20" departLane="best" departPos="free" departSpeed="max">
         <route edges="N_C C_E"/>
     </vehicle>
     <vehicle id="18" type="cutin_agg" depart="46.80" departLane="best" departPos="free" departSpeed="max">
@@ -116,14 +118,14 @@
     <vehicle id="23" type="cutin_agg" depart="59.80" departLane="best" departPos="free" departSpeed="max">
         <route edges="W_C C_N"/>
     </vehicle>
-    <vType id="slow_truck" length="9.00" minGap="3.00" speedFactor="normc(0.45,0.05,0.20,2.00)" vClass="truck" accel="1.5" decel="3.5" sigma="0.2" tau="1.4"/>
-    <vehicle id="24" type="slow_truck" depart="62.40" departLane="best" departPos="free" departSpeed="max">
+    <vType id="moto_vru" length="2.10" minGap="1.00" speedFactor="normc(1.15,0.15,0.20,2.00)" vClass="motorcycle" width="0.80" accel="3.5" decel="5.5" sigma="0.4" tau="0.6"/>
+    <vehicle id="24" type="moto_vru" depart="62.40" departLane="best" departPos="free" departSpeed="max">
         <route edges="S_C C_N"/>
     </vehicle>
-    <vehicle id="25" type="cutin_agg" depart="65.00" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="25" type="bicycle_vru" depart="65.00" departLane="best" departPos="free" departSpeed="max">
         <route edges="W_C C_N"/>
     </vehicle>
-    <vehicle id="26" type="cutin_agg" depart="67.60" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="26" type="bicycle_vru" depart="67.60" departLane="best" departPos="free" departSpeed="max">
         <route edges="E_C C_N"/>
     </vehicle>
     <vehicle id="27" type="cutin_agg" depart="70.20" departLane="best" departPos="free" departSpeed="max">
@@ -132,7 +134,7 @@
     <vehicle id="28" type="cutin_agg" depart="72.80" departLane="best" departPos="free" departSpeed="max">
         <route edges="S_C C_W"/>
     </vehicle>
-    <vehicle id="29" type="fast_safe" depart="75.40" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="29" type="cutin_agg" depart="75.40" departLane="best" departPos="free" departSpeed="max">
         <route edges="N_C C_E"/>
     </vehicle>
     <vehicle id="30" type="fast_safe" depart="78.00" departLane="best" departPos="free" departSpeed="max">
@@ -141,13 +143,13 @@
     <vehicle id="31" type="cutin_agg" depart="80.60" departLane="best" departPos="free" departSpeed="max">
         <route edges="E_C C_S"/>
     </vehicle>
-    <vehicle id="32" type="cutin_agg" depart="83.20" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="32" type="slow_truck" depart="83.20" departLane="best" departPos="free" departSpeed="max">
         <route edges="W_C C_N"/>
     </vehicle>
     <vehicle id="33" type="fast_safe" depart="85.80" departLane="best" departPos="free" departSpeed="max">
         <route edges="E_C C_N"/>
     </vehicle>
-    <vehicle id="34" type="slow_truck" depart="88.40" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="34" type="moto_vru" depart="88.40" departLane="best" departPos="free" departSpeed="max">
         <route edges="W_C C_S"/>
     </vehicle>
     <vehicle id="35" type="fast_safe" depart="91.00" departLane="best" departPos="free" departSpeed="max">
@@ -168,13 +170,13 @@
     <vehicle id="40" type="cutin_agg" depart="104.00" departLane="best" departPos="free" departSpeed="max">
         <route edges="N_C C_S"/>
     </vehicle>
-    <vehicle id="41" type="slow_truck" depart="106.60" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="41" type="moto_vru" depart="106.60" departLane="best" departPos="free" departSpeed="max">
         <route edges="S_C C_E"/>
     </vehicle>
     <vehicle id="42" type="cutin_agg" depart="109.20" departLane="best" departPos="free" departSpeed="max">
         <route edges="W_C C_S"/>
     </vehicle>
-    <vehicle id="43" type="fast_safe" depart="111.80" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="43" type="cutin_agg" depart="111.80" departLane="best" departPos="free" departSpeed="max">
         <route edges="W_C C_S"/>
     </vehicle>
     <vehicle id="44" type="fast_safe" depart="114.40" departLane="best" departPos="free" departSpeed="max">
@@ -183,10 +185,10 @@
     <vehicle id="45" type="cutin_agg" depart="117.00" departLane="best" departPos="free" departSpeed="max">
         <route edges="E_C C_S"/>
     </vehicle>
-    <vehicle id="46" type="fast_safe" depart="119.60" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="46" type="cutin_agg" depart="119.60" departLane="best" departPos="free" departSpeed="max">
         <route edges="E_C C_W"/>
     </vehicle>
-    <vehicle id="47" type="cutin_agg" depart="122.20" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="47" type="bicycle_vru" depart="122.20" departLane="best" departPos="free" departSpeed="max">
         <route edges="W_C C_E"/>
     </vehicle>
     <vehicle id="48" type="fast_safe" depart="124.80" departLane="best" departPos="free" departSpeed="max">
@@ -204,10 +206,10 @@
     <vehicle id="52" type="cutin_agg" depart="135.20" departLane="best" departPos="free" departSpeed="max">
         <route edges="E_C C_N"/>
     </vehicle>
-    <vehicle id="53" type="slow_truck" depart="137.80" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="53" type="moto_vru" depart="137.80" departLane="best" departPos="free" departSpeed="max">
         <route edges="W_C C_S"/>
     </vehicle>
-    <vehicle id="54" type="slow_truck" depart="140.40" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="54" type="moto_vru" depart="140.40" departLane="best" departPos="free" departSpeed="max">
         <route edges="N_C C_S"/>
     </vehicle>
     <vehicle id="55" type="cutin_agg" depart="143.00" departLane="best" departPos="free" departSpeed="max">
@@ -222,7 +224,7 @@
     <vehicle id="58" type="fast_safe" depart="150.80" departLane="best" departPos="free" departSpeed="max">
         <route edges="W_C C_E"/>
     </vehicle>
-    <vehicle id="59" type="slow_truck" depart="153.40" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="59" type="moto_vru" depart="153.40" departLane="best" departPos="free" departSpeed="max">
         <route edges="E_C C_S"/>
     </vehicle>
     <vehicle id="60" type="fast_safe" depart="156.00" departLane="best" departPos="free" departSpeed="max">
@@ -243,7 +245,7 @@
     <vehicle id="65" type="cutin_agg" depart="169.00" departLane="best" departPos="free" departSpeed="max">
         <route edges="W_C C_N"/>
     </vehicle>
-    <vehicle id="66" type="slow_truck" depart="171.60" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="66" type="moto_vru" depart="171.60" departLane="best" departPos="free" departSpeed="max">
         <route edges="E_C C_N"/>
     </vehicle>
     <vehicle id="67" type="fast_safe" depart="174.20" departLane="best" departPos="free" departSpeed="max">
@@ -252,7 +254,7 @@
     <vehicle id="68" type="fast_safe" depart="176.80" departLane="best" departPos="free" departSpeed="max">
         <route edges="N_C C_W"/>
     </vehicle>
-    <vehicle id="69" type="slow_truck" depart="179.40" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="69" type="moto_vru" depart="179.40" departLane="best" departPos="free" departSpeed="max">
         <route edges="S_C C_E"/>
     </vehicle>
     <vehicle id="70" type="cutin_agg" depart="182.00" departLane="best" departPos="free" departSpeed="max">
@@ -267,7 +269,7 @@
     <vehicle id="73" type="cutin_agg" depart="189.80" departLane="best" departPos="free" departSpeed="max">
         <route edges="E_C C_W"/>
     </vehicle>
-    <vehicle id="74" type="fast_safe" depart="192.40" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="74" type="cutin_agg" depart="192.40" departLane="best" departPos="free" departSpeed="max">
         <route edges="W_C"/>
     </vehicle>
     <vehicle id="75" type="fast_safe" depart="195.00" departLane="best" departPos="free" departSpeed="max">
@@ -279,7 +281,7 @@
     <vehicle id="77" type="fast_safe" depart="200.20" departLane="best" departPos="free" departSpeed="max">
         <route edges="S_C C_W"/>
     </vehicle>
-    <vehicle id="78" type="cutin_agg" depart="202.80" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="78" type="slow_truck" depart="202.80" departLane="best" departPos="free" departSpeed="max">
         <route edges="E_C C_S"/>
     </vehicle>
     <vehicle id="79" type="cutin_agg" depart="205.40" departLane="best" departPos="free" departSpeed="max">
@@ -288,7 +290,7 @@
     <vehicle id="80" type="cutin_agg" depart="208.00" departLane="best" departPos="free" departSpeed="max">
         <route edges="E_C C_W"/>
     </vehicle>
-    <vehicle id="81" type="fast_safe" depart="210.60" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="81" type="cutin_agg" depart="210.60" departLane="best" departPos="free" departSpeed="max">
         <route edges="W_C C_N"/>
     </vehicle>
     <vehicle id="82" type="cutin_agg" depart="213.20" departLane="best" departPos="free" departSpeed="max">
@@ -306,7 +308,7 @@
     <vehicle id="86" type="cutin_agg" depart="223.60" departLane="best" departPos="free" departSpeed="max">
         <route edges="S_C C_N"/>
     </vehicle>
-    <vehicle id="87" type="cutin_agg" depart="226.20" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="87" type="bicycle_vru" depart="226.20" departLane="best" departPos="free" departSpeed="max">
         <route edges="N_C C_W"/>
     </vehicle>
     <vehicle id="88" type="cutin_agg" depart="228.80" departLane="best" departPos="free" departSpeed="max">
@@ -318,7 +320,7 @@
     <vehicle id="90" type="cutin_agg" depart="234.00" departLane="best" departPos="free" departSpeed="max">
         <route edges="E_C C_W"/>
     </vehicle>
-    <vehicle id="91" type="slow_truck" depart="236.60" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="91" type="moto_vru" depart="236.60" departLane="best" departPos="free" departSpeed="max">
         <route edges="N_C C_E"/>
     </vehicle>
     <vehicle id="92" type="fast_safe" depart="239.20" departLane="best" departPos="free" departSpeed="max">
@@ -330,13 +332,13 @@
     <vehicle id="94" type="fast_safe" depart="244.40" departLane="best" departPos="free" departSpeed="max">
         <route edges="S_C C_E"/>
     </vehicle>
-    <vehicle id="95" type="cutin_agg" depart="247.00" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="95" type="bicycle_vru" depart="247.00" departLane="best" departPos="free" departSpeed="max">
         <route edges="W_C C_N"/>
     </vehicle>
     <vehicle id="96" type="cutin_agg" depart="249.60" departLane="best" departPos="free" departSpeed="max">
         <route edges="S_C C_W"/>
     </vehicle>
-    <vehicle id="97" type="slow_truck" depart="252.20" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="97" type="moto_vru" depart="252.20" departLane="best" departPos="free" departSpeed="max">
         <route edges="E_C C_S"/>
     </vehicle>
     <vehicle id="98" type="cutin_agg" depart="254.80" departLane="best" departPos="free" departSpeed="max">
@@ -351,13 +353,13 @@
     <vehicle id="101" type="cutin_agg" depart="262.60" departLane="best" departPos="free" departSpeed="max">
         <route edges="N_C C_W"/>
     </vehicle>
-    <vehicle id="102" type="cutin_agg" depart="265.20" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="102" type="bicycle_vru" depart="265.20" departLane="best" departPos="free" departSpeed="max">
         <route edges="W_C C_E"/>
     </vehicle>
     <vehicle id="103" type="cutin_agg" depart="267.80" departLane="best" departPos="free" departSpeed="max">
         <route edges="S_C C_N"/>
     </vehicle>
-    <vehicle id="104" type="slow_truck" depart="270.40" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="104" type="moto_vru" depart="270.40" departLane="best" departPos="free" departSpeed="max">
         <route edges="N_C C_E"/>
     </vehicle>
     <vehicle id="105" type="cutin_agg" depart="273.00" departLane="best" departPos="free" departSpeed="max">
@@ -381,7 +383,7 @@
     <vehicle id="111" type="cutin_agg" depart="288.60" departLane="best" departPos="free" departSpeed="max">
         <route edges="E_C C_W"/>
     </vehicle>
-    <vehicle id="112" type="cutin_agg" depart="291.20" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="112" type="slow_truck" depart="291.20" departLane="best" departPos="free" departSpeed="max">
         <route edges="N_C C_W"/>
     </vehicle>
     <vehicle id="113" type="cutin_agg" depart="293.80" departLane="best" departPos="free" departSpeed="max">
@@ -399,7 +401,7 @@
     <vehicle id="117" type="fast_safe" depart="304.20" departLane="best" departPos="free" departSpeed="max">
         <route edges="N_C C_W"/>
     </vehicle>
-    <vehicle id="118" type="cutin_agg" depart="306.80" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="118" type="bicycle_vru" depart="306.80" departLane="best" departPos="free" departSpeed="max">
         <route edges="W_C C_N"/>
     </vehicle>
     <vehicle id="119" type="cutin_agg" depart="309.40" departLane="best" departPos="free" departSpeed="max">
@@ -417,16 +419,16 @@
     <vehicle id="123" type="cutin_agg" depart="319.80" departLane="best" departPos="free" departSpeed="max">
         <route edges="W_C C_N"/>
     </vehicle>
-    <vehicle id="124" type="slow_truck" depart="322.40" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="124" type="moto_vru" depart="322.40" departLane="best" departPos="free" departSpeed="max">
         <route edges="E_C C_N"/>
     </vehicle>
-    <vehicle id="125" type="cutin_agg" depart="325.00" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="125" type="bicycle_vru" depart="325.00" departLane="best" departPos="free" departSpeed="max">
         <route edges="S_C C_N"/>
     </vehicle>
     <vehicle id="126" type="fast_safe" depart="327.60" departLane="best" departPos="free" departSpeed="max">
         <route edges="N_C C_S"/>
     </vehicle>
-    <vehicle id="127" type="slow_truck" depart="330.20" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="127" type="bicycle_vru" depart="330.20" departLane="best" departPos="free" departSpeed="max">
         <route edges="E_C C_S"/>
     </vehicle>
     <vehicle id="128" type="cutin_agg" depart="332.80" departLane="best" departPos="free" departSpeed="max">
@@ -459,16 +461,16 @@
     <vehicle id="137" type="fast_safe" depart="356.20" departLane="best" departPos="free" departSpeed="max">
         <route edges="S_C C_N"/>
     </vehicle>
-    <vehicle id="138" type="cutin_agg" depart="358.80" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="138" type="bicycle_vru" depart="358.80" departLane="best" departPos="free" departSpeed="max">
         <route edges="N_C C_E"/>
     </vehicle>
     <vehicle id="139" type="cutin_agg" depart="361.40" departLane="best" departPos="free" departSpeed="max">
         <route edges="N_C C_W"/>
     </vehicle>
-    <vehicle id="140" type="cutin_agg" depart="364.00" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="140" type="bicycle_vru" depart="364.00" departLane="best" departPos="free" departSpeed="max">
         <route edges="W_C C_E"/>
     </vehicle>
-    <vehicle id="141" type="slow_truck" depart="366.60" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="141" type="moto_vru" depart="366.60" departLane="best" departPos="free" departSpeed="max">
         <route edges="E_C C_S"/>
     </vehicle>
     <vehicle id="142" type="cutin_agg" depart="369.20" departLane="best" departPos="free" departSpeed="max">
@@ -477,16 +479,16 @@
     <vehicle id="143" type="fast_safe" depart="371.80" departLane="best" departPos="free" departSpeed="max">
         <route edges="S_C C_E"/>
     </vehicle>
-    <vehicle id="144" type="slow_truck" depart="374.40" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="144" type="moto_vru" depart="374.40" departLane="best" departPos="free" departSpeed="max">
         <route edges="E_C C_N"/>
     </vehicle>
-    <vehicle id="145" type="cutin_agg" depart="377.00" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="145" type="bicycle_vru" depart="377.00" departLane="best" departPos="free" departSpeed="max">
         <route edges="W_C C_E"/>
     </vehicle>
     <vehicle id="146" type="cutin_agg" depart="379.60" departLane="best" departPos="free" departSpeed="max">
         <route edges="N_C C_S"/>
     </vehicle>
-    <vehicle id="147" type="slow_truck" depart="382.20" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="147" type="bicycle_vru" depart="382.20" departLane="best" departPos="free" departSpeed="max">
         <route edges="E_C C_S"/>
     </vehicle>
     <vehicle id="148" type="fast_safe" depart="384.80" departLane="best" departPos="free" departSpeed="max">
@@ -495,7 +497,7 @@
     <vehicle id="149" type="cutin_agg" depart="387.40" departLane="best" departPos="free" departSpeed="max">
         <route edges="S_C C_W"/>
     </vehicle>
-    <vehicle id="150" type="cutin_agg" depart="390.00" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="150" type="slow_truck" depart="390.00" departLane="best" departPos="free" departSpeed="max">
         <route edges="E_C C_N"/>
     </vehicle>
     <vehicle id="151" type="cutin_agg" depart="392.60" departLane="best" departPos="free" departSpeed="max">
@@ -510,7 +512,7 @@
     <vehicle id="154" type="cutin_agg" depart="400.40" departLane="best" departPos="free" departSpeed="max">
         <route edges="N_C C_W"/>
     </vehicle>
-    <vehicle id="155" type="slow_truck" depart="403.00" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="155" type="bicycle_vru" depart="403.00" departLane="best" departPos="free" departSpeed="max">
         <route edges="S_C"/>
     </vehicle>
     <vehicle id="156" type="fast_safe" depart="405.60" departLane="best" departPos="free" departSpeed="max">
@@ -519,7 +521,7 @@
     <vehicle id="157" type="cutin_agg" depart="408.20" departLane="best" departPos="free" departSpeed="max">
         <route edges="W_C C_S"/>
     </vehicle>
-    <vehicle id="158" type="slow_truck" depart="410.80" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="158" type="bicycle_vru" depart="410.80" departLane="best" departPos="free" departSpeed="max">
         <route edges="W_C C_S"/>
     </vehicle>
     <vehicle id="159" type="cutin_agg" depart="413.40" departLane="best" departPos="free" departSpeed="max">
@@ -528,37 +530,37 @@
     <vehicle id="160" type="fast_safe" depart="416.00" departLane="best" departPos="free" departSpeed="max">
         <route edges="W_C C_S"/>
     </vehicle>
-    <vehicle id="161" type="cutin_agg" depart="418.60" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="161" type="bicycle_vru" depart="418.60" departLane="best" departPos="free" departSpeed="max">
         <route edges="S_C C_N"/>
     </vehicle>
-    <vehicle id="162" type="cutin_agg" depart="421.20" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="162" type="bicycle_vru" depart="421.20" departLane="best" departPos="free" departSpeed="max">
         <route edges="E_C C_N"/>
     </vehicle>
     <vehicle id="163" type="cutin_agg" depart="423.80" departLane="best" departPos="free" departSpeed="max">
         <route edges="E_C C_N"/>
     </vehicle>
-    <vehicle id="164" type="slow_truck" depart="426.40" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="164" type="moto_vru" depart="426.40" departLane="best" departPos="free" departSpeed="max">
         <route edges="S_C C_E"/>
     </vehicle>
     <vehicle id="165" type="cutin_agg" depart="429.00" departLane="best" departPos="free" departSpeed="max">
         <route edges="E_C C_S"/>
     </vehicle>
-    <vehicle id="166" type="slow_truck" depart="431.60" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="166" type="moto_vru" depart="431.60" departLane="best" departPos="free" departSpeed="max">
         <route edges="S_C C_E"/>
     </vehicle>
-    <vehicle id="167" type="cutin_agg" depart="434.20" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="167" type="slow_truck" depart="434.20" departLane="best" departPos="free" departSpeed="max">
         <route edges="N_C C_S"/>
     </vehicle>
     <vehicle id="168" type="cutin_agg" depart="436.80" departLane="best" departPos="free" departSpeed="max">
         <route edges="N_C C_E"/>
     </vehicle>
-    <vehicle id="169" type="cutin_agg" depart="439.40" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="169" type="bicycle_vru" depart="439.40" departLane="best" departPos="free" departSpeed="max">
         <route edges="N_C C_W"/>
     </vehicle>
     <vehicle id="170" type="cutin_agg" depart="442.00" departLane="best" departPos="free" departSpeed="max">
         <route edges="N_C C_E"/>
     </vehicle>
-    <vehicle id="171" type="fast_safe" depart="444.60" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="171" type="cutin_agg" depart="444.60" departLane="best" departPos="free" departSpeed="max">
         <route edges="N_C C_W"/>
     </vehicle>
     <vehicle id="172" type="fast_safe" depart="447.20" departLane="best" departPos="free" departSpeed="max">
@@ -570,7 +572,7 @@
     <vehicle id="174" type="cutin_agg" depart="452.40" departLane="best" departPos="free" departSpeed="max">
         <route edges="N_C C_S"/>
     </vehicle>
-    <vehicle id="175" type="cutin_agg" depart="455.00" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="175" type="slow_truck" depart="455.00" departLane="best" departPos="free" departSpeed="max">
         <route edges="N_C C_E"/>
     </vehicle>
     <vehicle id="176" type="cutin_agg" depart="457.60" departLane="best" departPos="free" departSpeed="max">
@@ -579,7 +581,7 @@
     <vehicle id="177" type="cutin_agg" depart="460.20" departLane="best" departPos="free" departSpeed="max">
         <route edges="S_C C_E"/>
     </vehicle>
-    <vehicle id="178" type="cutin_agg" depart="462.80" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="178" type="bicycle_vru" depart="462.80" departLane="best" departPos="free" departSpeed="max">
         <route edges="N_C C_S"/>
     </vehicle>
     <vehicle id="179" type="fast_safe" depart="465.40" departLane="best" departPos="free" departSpeed="max">
@@ -591,7 +593,7 @@
     <vehicle id="181" type="fast_safe" depart="470.60" departLane="best" departPos="free" departSpeed="max">
         <route edges="E_C C_N"/>
     </vehicle>
-    <vehicle id="182" type="cutin_agg" depart="473.20" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="182" type="slow_truck" depart="473.20" departLane="best" departPos="free" departSpeed="max">
         <route edges="E_C C_N"/>
     </vehicle>
     <vehicle id="183" type="fast_safe" depart="475.80" departLane="best" departPos="free" departSpeed="max">
@@ -600,16 +602,16 @@
     <vehicle id="184" type="fast_safe" depart="478.40" departLane="best" departPos="free" departSpeed="max">
         <route edges="S_C C_W"/>
     </vehicle>
-    <vehicle id="185" type="fast_safe" depart="481.00" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="185" type="cutin_agg" depart="481.00" departLane="best" departPos="free" departSpeed="max">
         <route edges="C_S"/>
     </vehicle>
-    <vehicle id="186" type="fast_safe" depart="483.60" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="186" type="cutin_agg" depart="483.60" departLane="best" departPos="free" departSpeed="max">
         <route edges="W_C C_N"/>
     </vehicle>
     <vehicle id="187" type="fast_safe" depart="486.20" departLane="best" departPos="free" departSpeed="max">
         <route edges="S_C C_W"/>
     </vehicle>
-    <vehicle id="188" type="slow_truck" depart="488.80" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="188" type="bicycle_vru" depart="488.80" departLane="best" departPos="free" departSpeed="max">
         <route edges="S_C C_W"/>
     </vehicle>
     <vehicle id="189" type="cutin_agg" depart="491.40" departLane="best" departPos="free" departSpeed="max">
@@ -618,7 +620,7 @@
     <vehicle id="190" type="cutin_agg" depart="494.00" departLane="best" departPos="free" departSpeed="max">
         <route edges="E_C C_S"/>
     </vehicle>
-    <vehicle id="191" type="cutin_agg" depart="496.60" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="191" type="bicycle_vru" depart="496.60" departLane="best" departPos="free" departSpeed="max">
         <route edges="S_C C_E"/>
     </vehicle>
     <vehicle id="192" type="cutin_agg" depart="499.20" departLane="best" departPos="free" departSpeed="max">
@@ -627,22 +629,22 @@
     <vehicle id="193" type="fast_safe" depart="501.80" departLane="best" departPos="free" departSpeed="max">
         <route edges="E_C C_S"/>
     </vehicle>
-    <vehicle id="194" type="fast_safe" depart="504.40" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="194" type="cutin_agg" depart="504.40" departLane="best" departPos="free" departSpeed="max">
         <route edges="S_C C_E"/>
     </vehicle>
-    <vehicle id="195" type="slow_truck" depart="507.00" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="195" type="moto_vru" depart="507.00" departLane="best" departPos="free" departSpeed="max">
         <route edges="N_C C_S"/>
     </vehicle>
-    <vehicle id="196" type="fast_safe" depart="509.60" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="196" type="cutin_agg" depart="509.60" departLane="best" departPos="free" departSpeed="max">
         <route edges="W_C C_N"/>
     </vehicle>
-    <vehicle id="197" type="slow_truck" depart="512.20" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="197" type="bicycle_vru" depart="512.20" departLane="best" departPos="free" departSpeed="max">
         <route edges="S_C C_E"/>
     </vehicle>
     <vehicle id="198" type="cutin_agg" depart="514.80" departLane="best" departPos="free" departSpeed="max">
         <route edges="E_C C_W"/>
     </vehicle>
-    <vehicle id="199" type="cutin_agg" depart="517.40" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="199" type="slow_truck" depart="517.40" departLane="best" departPos="free" departSpeed="max">
         <route edges="W_C C_S"/>
     </vehicle>
     <vehicle id="200" type="cutin_agg" depart="520.00" departLane="best" departPos="free" departSpeed="max">
@@ -657,10 +659,10 @@
     <vehicle id="203" type="fast_safe" depart="527.80" departLane="best" departPos="free" departSpeed="max">
         <route edges="S_C C_N"/>
     </vehicle>
-    <vehicle id="204" type="cutin_agg" depart="530.40" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="204" type="slow_truck" depart="530.40" departLane="best" departPos="free" departSpeed="max">
         <route edges="E_C C_W"/>
     </vehicle>
-    <vehicle id="205" type="cutin_agg" depart="533.00" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="205" type="slow_truck" depart="533.00" departLane="best" departPos="free" departSpeed="max">
         <route edges="N_C C_W"/>
     </vehicle>
     <vehicle id="206" type="cutin_agg" depart="535.60" departLane="best" departPos="free" departSpeed="max">
@@ -684,10 +686,10 @@
     <vehicle id="212" type="cutin_agg" depart="551.20" departLane="best" departPos="free" departSpeed="max">
         <route edges="E_C C_W"/>
     </vehicle>
-    <vehicle id="213" type="cutin_agg" depart="553.80" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="213" type="slow_truck" depart="553.80" departLane="best" departPos="free" departSpeed="max">
         <route edges="N_C C_W"/>
     </vehicle>
-    <vehicle id="214" type="cutin_agg" depart="556.40" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="214" type="slow_truck" depart="556.40" departLane="best" departPos="free" departSpeed="max">
         <route edges="S_C C_N"/>
     </vehicle>
     <vehicle id="215" type="cutin_agg" depart="559.00" departLane="best" departPos="free" departSpeed="max">
@@ -696,7 +698,7 @@
     <vehicle id="216" type="fast_safe" depart="561.60" departLane="best" departPos="free" departSpeed="max">
         <route edges="N_C C_W"/>
     </vehicle>
-    <vehicle id="217" type="slow_truck" depart="564.20" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="217" type="moto_vru" depart="564.20" departLane="best" departPos="free" departSpeed="max">
         <route edges="N_C C_W"/>
     </vehicle>
     <vehicle id="218" type="cutin_agg" depart="566.80" departLane="best" departPos="free" departSpeed="max">
@@ -714,25 +716,25 @@
     <vehicle id="222" type="cutin_agg" depart="577.20" departLane="best" departPos="free" departSpeed="max">
         <route edges="S_C C_N"/>
     </vehicle>
-    <vehicle id="223" type="fast_safe" depart="579.80" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="223" type="cutin_agg" depart="579.80" departLane="best" departPos="free" departSpeed="max">
         <route edges="S_C C_W"/>
     </vehicle>
     <vehicle id="224" type="cutin_agg" depart="582.40" departLane="best" departPos="free" departSpeed="max">
         <route edges="N_C C_W"/>
     </vehicle>
-    <vehicle id="225" type="slow_truck" depart="585.00" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="225" type="moto_vru" depart="585.00" departLane="best" departPos="free" departSpeed="max">
         <route edges="W_C C_S"/>
     </vehicle>
-    <vehicle id="226" type="slow_truck" depart="587.60" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="226" type="bicycle_vru" depart="587.60" departLane="best" departPos="free" departSpeed="max">
         <route edges="N_C C_E"/>
     </vehicle>
-    <vehicle id="227" type="fast_safe" depart="590.20" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="227" type="cutin_agg" depart="590.20" departLane="best" departPos="free" departSpeed="max">
         <route edges="S_C C_N"/>
     </vehicle>
-    <vehicle id="228" type="slow_truck" depart="592.80" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="228" type="bicycle_vru" depart="592.80" departLane="best" departPos="free" departSpeed="max">
         <route edges="W_C C_S"/>
     </vehicle>
-    <vehicle id="229" type="fast_safe" depart="595.40" departLane="best" departPos="free" departSpeed="max">
+    <vehicle id="229" type="cutin_agg" depart="595.40" departLane="best" departPos="free" departSpeed="max">
         <route edges="S_C C_E"/>
     </vehicle>
     <vehicle id="230" type="fast_safe" depart="598.00" departLane="best" departPos="free" departSpeed="max">

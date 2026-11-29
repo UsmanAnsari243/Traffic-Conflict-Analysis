@@ -1,4 +1,4 @@
-"""CLI: (re)generate the SUMO network, routes and .sumocfg for the four demo scenarios.
+"""CLI: (re)generate the SUMO network, routes and .sumocfg for the four core 3x3 scenarios.
 
 python scripts/build_scenarios.py
 Scenarios differ only in driver behaviour on the same 3x3 junction grid:

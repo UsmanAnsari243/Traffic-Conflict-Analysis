@@ -1,4 +1,4 @@
-"""Fine-tune a SOTA YOLO detector (YOLO26 / YOLO11 / RT-DETR) on real road datasets (KITTI, VisDrone, or merged Hybrid).
+"""Fine-tune a SOTA YOLO detector (YOLO26 / RT-DETR) on real road datasets (KITTI, VisDrone, or merged Hybrid).
 
 Unifies annotations into the canonical 6-class road-user schema:
   0: person | 1: bicycle | 2: car | 3: motorcycle | 4: bus | 5: truck
@@ -217,7 +217,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description="Fine-tune a SOTA YOLO traffic detector on real road datasets.")
     ap.add_argument("--dataset", default="all", choices=["kitti", "visdrone", "coco_traffic", "hybrid", "all", "custom"])
     ap.add_argument("--custom-yaml", type=str, default=None, help="Path to custom YOLO data.yaml when --dataset custom")
-    ap.add_argument("--arch", default="auto", help="Model backbone: auto, yolo26s.pt, yolo26m.pt, yolo26l.pt, yolo11s.pt, yolo11m.pt, rtdetr-l.pt")
+    ap.add_argument("--arch", default="auto", help="Model backbone: auto, yolo26s.pt, yolo26m.pt, yolo26l.pt, rtdetr-l.pt")
     ap.add_argument("--epochs", type=int, default=40)
     ap.add_argument("--imgsz", type=int, default=960)
     ap.add_argument("--batch", type=int, default=-1, help="Batch size (-1 uses Ultralytics GPU AutoBatch)")

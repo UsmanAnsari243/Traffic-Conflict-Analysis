@@ -22,6 +22,7 @@ from evaluation.baselines.ttc_pet_baseline import ttc_baseline
 from evaluation.metrics import best_threshold, event_eval, scores
 from traffic_conflict.risk.dataset import FEATURE_DIR, load_features
 from traffic_conflict.risk.events import extract_events
+from traffic_conflict.risk.features import EXTENDED_FEATURES
 from traffic_conflict.risk.ground_truth import load_ground_truth
 from traffic_conflict.risk.manifest import build_dataset_manifest, compute_comprehensive_metrics, validate_scene_splits
 from traffic_conflict.risk.scorer import MLScorer, rule_score
@@ -29,14 +30,20 @@ from traffic_conflict.simulation.sumo_runner import parse_ground_truth
 from traffic_conflict.utils.config import cfg, get, scenes_for
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--include-extra", action="store_true", help="also evaluate on extra_val/extra_test multi-topology scenes")
+ap.add_argument("--include-extra", action=argparse.BooleanOptionalAction, default=True,
+                help="Evaluate across all 7 topologies including extra_val/extra_test scenes (default: True)")
+ap.add_argument("--base-only", action="store_true", help="Evaluate only the 4 base urban grid scenes")
 args, _ = ap.parse_known_args()
+if args.base_only:
+    args.include_extra = False
 
 OUT = ROOT / "evaluation" / "results"
 OUT.mkdir(parents=True, exist_ok=True)
 TTC = get("risk", "baseline", "ttc_threshold_s", default=1.5)
 LOOKBACK = get("risk", "ground_truth", "lookback_s", default=5.0)
-MODELS = {"ML risk score (trained on TTC label)": "models/risk/gbm_ttc", "ML risk score (trained on SUMO label)": "models/risk/gbm"}
+PRIMARY_MODEL_NAME = "ML risk score (trained on SUMO label)"
+TTC_MODEL_NAME = "ML risk score (trained on TTC label)"
+MODELS = {TTC_MODEL_NAME: "models/risk/gbm_ttc", PRIMARY_MODEL_NAME: "models/risk/gbm"}
 
 val_scenes = list(scenes_for("val"))
 test_scenes = list(scenes_for("test"))
@@ -47,6 +54,8 @@ if args.include_extra:
                    if (FEATURE_DIR / f"{sc}_s{sd}.parquet").exists()]
     test_scenes += [f"{sc}_s{sd}" for sc in ex_sc for sd in (s_cfg.get("extra_test_seeds") or [])
                     if (FEATURE_DIR / f"{sc}_s{sd}.parquet").exists()]
+    val_scenes = list(dict.fromkeys(val_scenes))
+    test_scenes = list(dict.fromkeys(test_scenes))
 
 
 def _load_gt_any(sc: str) -> pd.DataFrame:
@@ -62,11 +71,22 @@ va, te = load_features(val_scenes), load_features(test_scenes)
 gt = pd.concat([_load_gt_any(s) for s in test_scenes], ignore_index=True)
 minutes = len(test_scenes) * get("simulation", "end_s", default=300) / 60
 
+expected_n_features = len(EXTENDED_FEATURES)
+if (ROOT / "models/risk/gbm.joblib").exists():
+    try:
+        expected_n_features = len(MLScorer.load(ROOT / "models/risk/gbm.joblib").feature_cols)
+    except Exception:
+        pass
+
 # continuous scores for every scored method; higher = more dangerous
 score_cols = {"Rule-based score": rule_score}
 for name, stem in MODELS.items():
-    if (ROOT / f"{stem}.joblib").exists():
-        m = MLScorer.load(ROOT / f"{stem}.joblib")
+    m_path = ROOT / f"{stem}.joblib"
+    if m_path.exists():
+        m = MLScorer.load(m_path)
+        if name == TTC_MODEL_NAME and len(m.feature_cols) != expected_n_features:
+            print(f"[skip] {stem}.joblib has stale feature schema ({len(m.feature_cols)} features vs {expected_n_features}); skipping TTC-label comparison model.")
+            continue
         score_cols[name] = m.score
 for df in (va, te):
     for name, fn in score_cols.items():
@@ -103,7 +123,7 @@ print(f"\n== Per SUMO conflict ({len(gt)} in {len(test_scenes)} test scenes, {mi
 print("   SUMO conflicts by measure:", gt.measure.value_counts().to_dict())
 
 # calibration: does 'risk 80%' mean ~80% of such moments become conflicts?
-for name, label, fname in [(list(MODELS)[0], "label", "calibration.csv"), (list(MODELS)[1], "label_ssm", "calibration_sumo_labels.csv")]:
+for name, label, fname in [(TTC_MODEL_NAME, "label", "calibration.csv"), (PRIMARY_MODEL_NAME, "label_ssm", "calibration_sumo_labels.csv")]:
     if name in score_cols:
         bands = pd.cut(te[name], [0, 10, 30, 60, 80, 100.01], include_lowest=True)
         cal = te.groupby(bands, observed=True)[label].agg(moments="size", conflict_rate="mean").round(3)
@@ -111,15 +131,20 @@ for name, label, fname in [(list(MODELS)[0], "label", "calibration.csv"), (list(
         print(f"\nCalibration of '{name}' vs {label}:\n", cal.to_string())
 
 # early warning: conflicts the TTC baseline cannot see yet (TTC still >= threshold now)
-main = list(score_cols)[-1]
-thr = best_threshold(va["label"], va[list(score_cols)[1] if len(score_cols) > 1 else main])
-early = te[(te.label == 1) & (te.ttc >= TTC)]
-ew = (early[list(score_cols)[1] if len(score_cols) > 1 else main] >= thr).mean() if len(early) else np.nan
-print(f"\nEarly warnings: ML flags {ew:.0%} of {len(early)} future conflicts whose TTC is still >= {TTC} s (baseline: 0%).")
+primary_col = PRIMARY_MODEL_NAME if PRIMARY_MODEL_NAME in score_cols else list(score_cols)[-1]
+thr_primary = best_threshold(va["label_ssm"], va[primary_col])
+early = te[(te.label_ssm == 1) & (te.ttc >= TTC)]
+ew = (early[primary_col] >= thr_primary).mean() if len(early) else np.nan
+primary_rows = [idx for idx in tab_b.index if idx.startswith(primary_col)]
+if primary_rows:
+    p_row = tab_b.loc[primary_rows[0]]
+    print(f"\nPrimary model summary [{primary_rows[0]}]: PR-AUC={p_row['pr_auc']:.3f}, F1={p_row['f1']:.3f}, "
+          f"Precision={p_row['precision']:.3f}, Recall={p_row['recall']:.3f}")
+print(f"Early warnings ({primary_col}): ML flags {ew:.0%} of {len(early)} future conflicts whose TTC is still >= {TTC} s (baseline: 0%).")
 
 # does the 'unsafe lane merge' class match real lane changes? (SUMO knows the lanes, the classifier does not)
-cls_model = list(score_cols)[-1]
-cls_thr = best_threshold(va["label_ssm"], va[cls_model])          # this model's own alert threshold
+cls_model = primary_col
+cls_thr = thr_primary          # this model's own alert threshold
 ev = extract_events(te.assign(risk=te[cls_model]), threshold=cls_thr,
                     min_steps=get("risk", "events", "min_steps", default=3))
 chk = ev.groupby("conflict_type").agg(events=("event_id", "size"), with_lane_change=("lane_change", "mean")).round(3)
@@ -147,5 +172,14 @@ for name in score_cols:
             te["label_ssm"].to_numpy(), te[name].to_numpy(), threshold=thr_ssm, scenes=te["scene_id"]
         ),
     }
+    if "vru_involved" in te.columns:
+        vru_mask = te["vru_involved"].to_numpy() > 0.5
+        if int(vru_mask.sum()) > 0 and int(te.loc[vru_mask, "label_ssm"].sum()) > 0:
+            comp_report["models"][name]["vru_subset_ssm_eval"] = compute_comprehensive_metrics(
+                te.loc[vru_mask, "label_ssm"].to_numpy(),
+                te.loc[vru_mask, name].to_numpy(),
+                threshold=thr_ssm,
+                scenes=te.loc[vru_mask, "scene_id"],
+            )
 (OUT / "comprehensive_metrics.json").write_text(json.dumps(comp_report, indent=2), encoding="utf-8")
 print(f"\nSaved comprehensive evaluation report & provenance summary to {(OUT / 'comprehensive_metrics.json').relative_to(ROOT)}")

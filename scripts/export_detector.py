@@ -1,4 +1,4 @@
-"""CLI: Export YOLO26 / YOLO11 detector weights (yolo26n.pt / yolo26s.pt) to ONNX, OpenVINO, or TensorRT.
+"""CLI: Export YOLO26 detector weights (yolo26n.pt / yolo26s.pt) to ONNX, OpenVINO, or TensorRT.
 
 Usage:
   python scripts/export_detector.py --weights models/detector/yolo26n.pt --format onnx --dynamic
@@ -28,7 +28,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument(
         "--all",
         action="store_true",
-        help="Export all standard detector weights present in models/detector/ (yolo26n.pt, yolo26s.pt, yolo11*)",
+        help="Export all standard detector weights present in models/detector/ (traffic_sota.pt, yolo26n.pt, yolo26s.pt)",
     )
     ap.add_argument(
         "--format",
@@ -93,14 +93,10 @@ def main(argv: list[str] | None = None) -> int:
             "yolo26s.pt",
             "yolo26m.pt",
             "yolo26l.pt",
-            "yolo11n.pt",
-            "yolo11s.pt",
-            "yolo11m.pt",
-            "yolo11l.pt",
         )
         targets = [str(det_dir / name) for name in candidates if (det_dir / name).is_file()]
         if not targets:
-            print(f"No standard yolo26*/yolo11*.pt weights found in {det_dir}", file=sys.stderr)
+            print(f"No standard yolo26*/traffic_sota.pt weights found in {det_dir}", file=sys.stderr)
             return 1
     else:
         targets = [args.weights]

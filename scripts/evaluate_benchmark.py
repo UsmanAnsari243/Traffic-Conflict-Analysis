@@ -28,13 +28,14 @@ def evaluate_benchmark(
     benchmark_dir: str | Path | None = None,
     out_csv: str | Path | None = None,
 ):
-    print("\n" + "=" * 65)
-    print("  ACADEMIC TRAJECTORY BENCHMARK EVALUATION (inD / highD Style)  ")
-    print("=" * 65 + "\n")
+    print("\n" + "=" * 70)
+    print("  CANONICAL SYNTHETIC KINEMATIC VERIFICATION SUITE (BENCHMARK ADAPTER)  ")
+    print("  Provenance: synthetic_analytical_benchmark")
+    print("=" * 70 + "\n")
 
-    # 1. Generate/Load Benchmark Scenarios
+    # 1. Generate/Load Canonical Synthetic Kinematic Verification Scenarios
     suite = generate_benchmark_suite(Path(benchmark_dir) if benchmark_dir is not None else ROOT / "data/processed/benchmark")
-    print(f"Loaded {len(suite)} canonical benchmark scenarios.")
+    print(f"Loaded {len(suite)} canonical synthetic verification scenarios (provenance=synthetic_analytical_benchmark).")
 
     # 2. Load ML Scorer
     ml_scorer = None
@@ -88,6 +89,7 @@ def evaluate_benchmark(
 
             results.append({
                 "scenario": name,
+                "provenance": "synthetic_analytical_benchmark",
                 "conflict_type": g["type"],
                 "t_critical": t_crit,
                 "min_ttc": g["min_ttc"],

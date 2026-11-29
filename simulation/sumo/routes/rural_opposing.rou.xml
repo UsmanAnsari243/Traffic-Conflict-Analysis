@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 
-<!-- generated on 2026-11-21 19:42:00.592636 by Eclipse SUMO randomTrips.py v1.28.0
+<!-- generated on 2026-11-27 22:56:42.436550 by Eclipse SUMO randomTrips.py v1.28.0
 <configuration>
     <net-file value="D:\NUST\Third Semester\AI\Project\Traffic-Conflict-Analysis\simulation\sumo\networks\rural.net.xml"/>
     <additional-files value="D:\NUST\Third Semester\AI\Project\Traffic-Conflict-Analysis\simulation\sumo\routes\rural_opposing.vtypes.xml"/>
@@ -14,7 +14,7 @@
 </configuration>
 -->
 
-<!-- generated on 2026-11-21T19:42:00.509341+05:00 by Eclipse SUMO duarouter 1.28.0
+<!-- generated on 2026-11-27T22:56:42.339921+05:00 by Eclipse SUMO duarouter 1.28.0
 <duarouterConfiguration xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/duarouterConfiguration.xsd">
 
     <input>

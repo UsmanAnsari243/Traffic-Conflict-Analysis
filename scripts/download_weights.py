@@ -1,4 +1,4 @@
-"""Downloads pretrained YOLO26 (and optional legacy YOLO11) detector weights cleanly into models/detector/."""
+"""Downloads pretrained YOLO26 detector weights cleanly into models/detector/."""
 from __future__ import annotations
 
 import argparse
@@ -22,11 +22,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Also download high-capacity GPU backbones (yolo26m.pt, yolo26l.pt)",
     )
-    ap.add_argument(
-        "--legacy-yolo11",
-        action="store_true",
-        help="Also download legacy YOLO11 compatibility weights (yolo11n.pt, yolo11s.pt)",
-    )
     return ap.parse_args(argv)
 
 
@@ -38,8 +33,6 @@ def main(argv: list[str] | None = None) -> int:
     names = ["yolo26n.pt", "yolo26s.pt"] if (args.all or args.sota) else ["yolo26n.pt"]
     if args.sota:
         names.extend(["yolo26m.pt", "yolo26l.pt"])
-    if args.legacy_yolo11:
-        names.extend(["yolo11n.pt", "yolo11s.pt"])
     for name in names:
         dest = DEST_DIR / name
         if dest.exists():

@@ -9,11 +9,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 import cv2
+import numpy as np
 
 from traffic_conflict.analytics.traffic_stats import compute_traffic_analytics
 from traffic_conflict.pipeline.run_pipeline import analyse
 from traffic_conflict.tracking.tracker import resolve_profile_spec, track_video
-from traffic_conflict.trajectory.calibration import auto_estimate_homography, default_homography, load_homography
+from traffic_conflict.trajectory.calibration import auto_estimate_homography, default_homography, fit_homography, load_homography
 from traffic_conflict.trajectory.motion import detect_active_area, filter_ego_tracks, tracks_to_trajectories
 from traffic_conflict.utils.visualization import render_video
 
@@ -31,19 +32,120 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return ap.parse_args(argv)
 
 
+def validate_video_path(video_arg: str) -> tuple[Path, float, int, int, int]:
+    """Validate that --video exists, is a readable video file, and has valid dimensions & frames."""
+    vpath = Path(video_arg)
+    if not vpath.exists():
+        print(f"Error: Video file not found: '{vpath}'. Provide a valid path to an existing video file.", file=sys.stderr)
+        raise SystemExit(2)
+    if not vpath.is_file():
+        print(f"Error: Video path is not a file: '{vpath}'.", file=sys.stderr)
+        raise SystemExit(2)
+
+    cap = cv2.VideoCapture(str(vpath))
+    if not cap.isOpened():
+        cap.release()
+        print(f"Error: Could not open video file with OpenCV: '{vpath}'. Ensure the file is a valid video container.", file=sys.stderr)
+        raise SystemExit(2)
+
+    fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+    w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+    h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+    frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    ok, first_frame = cap.read()
+    cap.release()
+
+    if not ok or first_frame is None or first_frame.size == 0:
+        print(f"Error: Could not decode frames from video: '{vpath}' (frame_count={frame_count}).", file=sys.stderr)
+        raise SystemExit(2)
+    if w <= 0 or h <= 0:
+        h, w = first_frame.shape[:2]
+    if frame_count <= 0:
+        frame_count = 1
+    if w <= 0 or h <= 0:
+        print(f"Error: Invalid video dimensions ({w}x{h}) for '{vpath}'.", file=sys.stderr)
+        raise SystemExit(2)
+    if not np.isfinite(fps) or fps <= 0.0:
+        fps = 25.0
+    return vpath, fps, w, h, frame_count
+
+
+def validate_and_load_calibration(calib_arg: str) -> tuple[dict, np.ndarray]:
+    """Validate that --calib exists and contains either a 3x3 H/homography matrix or >=4 pixel_pts & world_pts."""
+    cpath = Path(calib_arg)
+    if not cpath.exists():
+        print(f"Error: Calibration file not found: '{cpath}'. Check the --calib path or omit --calib for auto-calibration.", file=sys.stderr)
+        raise SystemExit(2)
+    if not cpath.is_file():
+        print(f"Error: Calibration path is not a file: '{cpath}'.", file=sys.stderr)
+        raise SystemExit(2)
+    try:
+        calib = json.loads(cpath.read_text(encoding="utf-8-sig"))
+    except Exception as exc:
+        print(f"Error: Malformed JSON in calibration file '{cpath}': {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
+
+    if not isinstance(calib, dict):
+        print(f"Error: Calibration file '{cpath}' must contain a JSON object.", file=sys.stderr)
+        raise SystemExit(2)
+
+    H_raw = calib.get("H") if "H" in calib else calib.get("homography")
+    if H_raw is not None:
+        try:
+            H = np.asarray(H_raw, dtype=float)
+        except Exception as exc:
+            print(f"Error: Invalid homography matrix in '{cpath}': {exc}", file=sys.stderr)
+            raise SystemExit(2) from exc
+        if H.shape != (3, 3) or not np.isfinite(H).all() or abs(float(np.linalg.det(H))) < 1e-12:
+            print(f"Error: Homography matrix in '{cpath}' must be a finite, non-singular 3x3 matrix.", file=sys.stderr)
+            raise SystemExit(2)
+        return calib, H
+
+    px = calib.get("pixel_pts")
+    wd = calib.get("world_pts")
+    if (
+        isinstance(px, list)
+        and isinstance(wd, list)
+        and len(px) >= 4
+        and len(px) == len(wd)
+    ):
+        try:
+            px_arr = np.asarray(px, dtype=np.float32)
+            wd_arr = np.asarray(wd, dtype=np.float32)
+            if px_arr.ndim != 2 or px_arr.shape[1] != 2 or wd_arr.ndim != 2 or wd_arr.shape[1] != 2:
+                raise ValueError("each point must be a [x, y] pair")
+            H = fit_homography(px_arr, wd_arr)
+        except Exception as exc:
+            print(f"Error: Invalid pixel_pts/world_pts in '{cpath}': {exc}", file=sys.stderr)
+            raise SystemExit(2) from exc
+        if H is None or getattr(H, "shape", None) != (3, 3) or not np.isfinite(H).all():
+            print(f"Error: Could not fit valid 3x3 homography from points in '{cpath}'.", file=sys.stderr)
+            raise SystemExit(2)
+        return calib, H
+
+    print(
+        f"Error: Calibration file '{cpath}' must specify either a 3x3 'H'/'homography' matrix "
+        "or at least 4 matching 'pixel_pts' and 'world_pts' pairs.",
+        file=sys.stderr,
+    )
+    raise SystemExit(2)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    scene = Path(args.video).stem
+    vpath, fps, w, h, _ = validate_video_path(args.video)
+    video_str = str(vpath)
+    scene = vpath.stem
 
-    cap = cv2.VideoCapture(args.video)
-    fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
-    w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 1280
-    h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 720
-    cap.release()
+    calib = None
+    H = None
+    has_calib = args.calib is not None and str(args.calib).strip() != ""
+    if has_calib:
+        calib, H = validate_and_load_calibration(args.calib)
 
     spec = resolve_profile_spec(args.mode)
     tracks, proc_fps = track_video(
-        args.video,
+        video_str,
         scene,
         weights=args.weights or spec["weights"],
         conf=spec["conf"],
@@ -51,39 +153,38 @@ def main(argv: list[str] | None = None) -> int:
         imgsz=spec["imgsz"],
         multiscale=spec["multiscale"],
     )
-    Path("data/interim/tracks").mkdir(parents=True, exist_ok=True)
-    tracks.to_csv(f"data/interim/tracks/{scene}.csv", index=False)
+    tracks_dir = Path("data/interim/tracks")
+    tracks_dir.mkdir(parents=True, exist_ok=True)
+    tracks.to_csv(tracks_dir / f"{scene}.csv", index=False)
     print(f"tracked {tracks.track_id.nunique()} vehicles at {proc_fps:.1f} FPS")
 
     zone = None
     tripwires = None
     active_area = None
     auto_cal = False
-    has_calib = bool(args.calib and Path(args.calib).exists())
-    if has_calib:
-        calib = json.loads(Path(args.calib).read_text(encoding="utf-8"))
+    if has_calib and calib is not None:
         zone = calib.get("zone_world")
         tripwires = calib.get("tripwires")
-        H = load_homography(args.calib)
     else:
-        active_area = detect_active_area(args.video)
+        active_area = detect_active_area(video_str)
         aw, ah = (active_area[2] - active_area[0], active_area[3] - active_area[1]) if active_area else (w, h)
         calib_tracks = tracks.copy()
         if active_area is not None and not calib_tracks.empty:
             calib_tracks[["x1", "x2"]] = (calib_tracks[["x1", "x2"]] - active_area[0]).clip(0, aw)
             calib_tracks[["y1", "y2"]] = (calib_tracks[["y1", "y2"]] - active_area[1]).clip(0, ah)
         calib_clean, _ = filter_ego_tracks(calib_tracks, aw, ah) if not calib_tracks.empty else (calib_tracks, set())
-        H = auto_estimate_homography(args.video, calib_clean, aw, ah, active_area=active_area)
+        H = auto_estimate_homography(video_str, calib_clean, aw, ah, active_area=active_area)
         H_def = default_homography(aw, ah)
         auto_cal = bool(H is not None and H_def is not None and not np.allclose(H, H_def, atol=1e-4))
 
     traj = tracks_to_trajectories(
-        tracks, H, fps, video_path=args.video, frame_dims=(w, h),
+        tracks, H, fps, video_path=video_str, frame_dims=(w, h),
         active_area=active_area, auto_scale=(not has_calib and not auto_cal),
     )
     traj["scene_id"] = scene
-    Path("data/processed/trajectories").mkdir(parents=True, exist_ok=True)
-    traj.to_csv(f"data/processed/trajectories/{scene}.csv", index=False)
+    traj_dir = Path("data/processed/trajectories")
+    traj_dir.mkdir(parents=True, exist_ok=True)
+    traj.to_csv(traj_dir / f"{scene}.csv", index=False)
 
     out_dir = Path("outputs") / scene
     pairs, events = analyse(traj, args.model, str(out_dir), zone=zone)
@@ -109,10 +210,11 @@ def main(argv: list[str] | None = None) -> int:
         "events": int(len(events)),
         "pairs_scored": int(len(pairs)),
     }
-    Path("evaluation/results").mkdir(parents=True, exist_ok=True)
-    Path(f"evaluation/results/video_stats_{scene}.json").write_text(json.dumps(stats, indent=2), encoding="utf-8")
+    eval_dir = Path("evaluation/results")
+    eval_dir.mkdir(parents=True, exist_ok=True)
+    (eval_dir / f"video_stats_{scene}.json").write_text(json.dumps(stats, indent=2), encoding="utf-8")
     if len(events) or len(tracks):
-        render_video(args.video, tracks, events, f"outputs/{scene}/annotated.mp4", traj=traj, pairs=pairs, H=H)
+        render_video(video_str, tracks, events, str(out_dir / "annotated.mp4"), traj=traj, pairs=pairs, H=H)
     return 0
 
 
