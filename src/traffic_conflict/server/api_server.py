@@ -6,6 +6,7 @@ and runs the end-to-end AI conflict analysis pipeline asynchronously.
 from __future__ import annotations
 
 import concurrent.futures
+import hashlib
 import http.server
 import json
 import math
@@ -29,6 +30,8 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "src"))
 
+from traffic_conflict.analytics.history import record_audit_history
+from traffic_conflict.analytics.intersection import diagnose_intersection
 from traffic_conflict.analytics.traffic_stats import compute_traffic_analytics
 from traffic_conflict.classification.conflict_types import classify, classify_subtype
 from traffic_conflict.explainability.explainer import RiskExplainer, _kinematic_override_reason, full_contributions
@@ -38,10 +41,23 @@ from traffic_conflict.pipeline.stream import LiveConflictDetector
 from traffic_conflict.risk.evt import enrich_safety_indicators, evt_safety_summary
 from traffic_conflict.risk.features import FEATURES, add_features, ensure_feature_columns
 from traffic_conflict.risk.scorer import MLScorer, kinematic_adjust, risk_tier, rule_components, rule_score, tier_thresholds
+from traffic_conflict.server.routes_platform import handle_v1_delete, handle_v1_get, handle_v1_post
+from traffic_conflict.server.security import (
+    SlidingWindowRateLimiter,
+    allowed_cors_origin,
+    check_bearer_auth,
+    default_bind_host,
+    safe_error_message,
+    validate_stream_url,
+)
 from traffic_conflict.server.studio_bridge import (
     compute_calibration_diagnostics,
     convert_video_report_to_studio_dashboard,
 )
+from traffic_conflict.storage.db import get_job as db_get_job
+from traffic_conflict.storage.db import get_report as db_get_report
+from traffic_conflict.storage.db import save_report as db_save_report
+from traffic_conflict.storage.db import upsert_job as db_upsert_job
 from traffic_conflict.tracking.tracker import get_device_spec, resolve_profile_spec, resolve_weights, track_video
 from traffic_conflict.trajectory.calibration import (
     auto_estimate_homography,
@@ -57,6 +73,7 @@ from traffic_conflict.utils.io import TRAJ_COLUMNS
 from traffic_conflict.utils.visualization import render_video
 
 MAX_UPLOAD_BYTES = 500 * 1024 * 1024
+MAX_JSON_BODY_BYTES = 10 * 1024 * 1024
 MAX_MEMORY_JOBS = 50
 MAX_RAW_VIDEOS = 15
 STALE_PART_AGE_S = 3600.0
@@ -71,6 +88,9 @@ _SCORER_LOCK = threading.Lock()
 _CACHED_SCORER: tuple[float, MLScorer, RiskExplainer] | None = None
 _YOLO_LOCK = threading.Lock()
 _CACHED_YOLO: dict[str, Any] = {}
+_YOLO_IN_USE: set[str] = set()
+_YOLO_THREAD_LOCAL = threading.local()
+_RATE_LIMITER = SlidingWindowRateLimiter(max_requests=45, window_s=60.0)
 
 _LIVE_LOCK = threading.Lock()
 _LIVE_STOP_EVENT = threading.Event()
@@ -134,6 +154,10 @@ def _store_job(job_id: str, data: dict[str, Any]) -> None:
             if victim is None:
                 break
             JOBS.pop(victim, None)
+    try:
+        db_upsert_job(job_id, data)
+    except Exception:
+        pass
 
 
 def _update_job(job_id: str, **fields: Any) -> None:
@@ -143,6 +167,12 @@ def _update_job(job_id: str, **fields: Any) -> None:
             JOBS[job_id] = {"job_id": job_id, **fields}
         else:
             cur.update(fields)
+        snap = dict(JOBS[job_id])
+    try:
+        if fields.get("status") in ("completed", "failed") or int(fields.get("progress", 0)) in (5, 14, 58, 70, 76, 100):
+            db_upsert_job(job_id, snap)
+    except Exception:
+        pass
 
 
 def _store_report(job_id: str, report: dict[str, Any]) -> None:
@@ -153,6 +183,10 @@ def _store_report(job_id: str, report: dict[str, Any]) -> None:
             if oldest is None:
                 break
             REPORTS.pop(oldest, None)
+    try:
+        db_save_report(report)
+    except Exception:
+        pass
 
 
 def _prune_raw_uploads() -> None:
@@ -186,6 +220,18 @@ def _prune_raw_uploads() -> None:
             pass
 
 
+def _sha256_file(path: Path, chunk_size: int = 1024 * 1024) -> str:
+    """Compute SHA-256 of a file using a bounded 1 MB streaming buffer."""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(chunk_size)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def _new_job_id(prefix: str = "video") -> str:
     """Unique even for two uploads in the same second."""
     return f"{prefix}_{int(time.time())}_{uuid.uuid4().hex[:6]}"
@@ -211,6 +257,8 @@ def run_pipeline_worker(
     mode: str = "fast",
     tripwires: list[dict] | None = None,
     speed_limit_kmh: float = 50.0,
+    camera_id: str = "",
+    intersection_id: str = "",
 ):
     """Background worker that runs the full 8-stage video analysis pipeline."""
     t_start = time.time()
@@ -222,6 +270,8 @@ def run_pipeline_worker(
             "stage": "ingest",
             "elapsed_s": 0.0,
             "job_id": job_id,
+            "camera_id": str(camera_id or ""),
+            "intersection_id": str(intersection_id or ""),
         })
 
         cap = cv2.VideoCapture(video_path)
@@ -395,6 +445,7 @@ def run_pipeline_worker(
             job_id, video_path, events, pairs, traj, fps,
             counterfactuals=cf, warnings=warnings, motion_info=motion_info,
             detector=detector, zone=zone, tripwires=tripwires, speed_limit_kmh=speed_limit_kmh,
+            camera_id=camera_id, intersection_id=intersection_id,
         )
         report["analysis_seconds"] = round(time.time() - t_start, 2)
         (out_dir / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
@@ -423,79 +474,6 @@ def run_pipeline_worker(
         _prune_raw_uploads()
 
 
-def _fallback_motion_tracks(video_path: str, scene_id: str, fps: float, w: int, h: int) -> pd.DataFrame:
-    """Fallback contour tracker with nearest-centroid association for non-COCO test shapes."""
-    cap = cv2.VideoCapture(video_path)
-    rows = []
-    frame_idx = 0
-    fb_scale = min(1.0, 640.0 / max(w, 1))
-    sw = max(64, int(round(w * fb_scale)))
-    sh = max(64, int(round(h * fb_scale)))
-    sx_fb, sy_fb = sw / float(w), sh / float(h)
-
-    bg = cv2.createBackgroundSubtractorMOG2(history=30, varThreshold=16, detectShadows=False)
-    warmup = 5                       # the first frames are all 'foreground' while the model initialises
-    min_area = 600.0 * sx_fb * sy_fb
-    max_area = 0.25 * sw * sh        # a blob this big is a lighting change / camera shake, not a vehicle
-
-    active_tracks: dict[int, tuple[float, float, int]] = {}  # tid -> (cx, cy, last_frame)
-    next_tid = 1
-    max_step_px = max(80.0, 0.12 * max(w, h))
-
-    while True:
-        ok, frame = cap.read()
-        if not ok:
-            break
-        work = cv2.resize(frame, (sw, sh), interpolation=cv2.INTER_AREA) if fb_scale < 1.0 else frame
-        mask = bg.apply(work)
-        if frame_idx < warmup:
-            frame_idx += 1
-            continue
-        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        blobs = []
-        for cnt in contours:
-            rx, ry, rbw, rbh = cv2.boundingRect(cnt)
-            if cv2.contourArea(cnt) > min_area and rbw * rbh < max_area:
-                x = rx / sx_fb
-                y = ry / sy_fb
-                bw = rbw / sx_fb
-                bh = rbh / sy_fb
-                blobs.append((x, y, bw, bh, x + bw / 2.0, y + bh / 2.0))
-
-        # Expire stale tracks unseen for > 15 frames
-        active_tracks = {tid: state for tid, state in active_tracks.items() if frame_idx - state[2] <= 15}
-        used_tids: set[int] = set()
-        candidates = []
-        for b_idx, (_, _, _, _, cx, cy) in enumerate(blobs):
-            for tid, (tx, ty, _) in active_tracks.items():
-                d = float(np.hypot(cx - tx, cy - ty))
-                if d <= max_step_px:
-                    candidates.append((d, b_idx, tid))
-        candidates.sort()
-        assigned: dict[int, int] = {}
-        for _, b_idx, tid in candidates:
-            if b_idx not in assigned and tid not in used_tids:
-                assigned[b_idx] = tid
-                used_tids.add(tid)
-
-        for b_idx, (x, y, bw, bh, cx, cy) in enumerate(blobs):
-            tid = assigned.get(b_idx)
-            if tid is None:
-                tid = next_tid
-                next_tid += 1
-            active_tracks[tid] = (cx, cy, frame_idx)
-            rows.append({
-                "scene_id": scene_id, "frame": frame_idx, "track_id": tid,
-                "cls": "car", "conf": 0.95,
-                "x1": x, "y1": y, "x2": x + bw, "y2": y + bh,
-            })
-        frame_idx += 1
-    cap.release()
-
-    cols = ["scene_id", "frame", "track_id", "cls", "conf", "x1", "y1", "x2", "y2"]
-    return pd.DataFrame(rows, columns=cols)
-
-
 def _label(tid: int) -> str:
     return "Host Vehicle" if tid == EGO_TRACK_ID else f"#{tid}"
 
@@ -507,6 +485,14 @@ def _get_report(job_id: str) -> dict[str, Any] | None:
     safe_id = "".join(c for c in str(job_id) if c.isalnum() or c in "_-")
     if not safe_id:
         return None
+    try:
+        db_rep = db_get_report(safe_id)
+        if db_rep is not None:
+            with _STATE_LOCK:
+                REPORTS[job_id] = db_rep
+            return db_rep
+    except Exception:
+        pass
     cand = _safe_child(ROOT / "outputs", f"{safe_id}/report.json")
     if cand is not None and cand.is_file():
         try:
@@ -539,14 +525,32 @@ def _get_explainer() -> RiskExplainer | None:
 
 
 def _get_yolo(weights_path: str):
+    """Return a thread-isolated YOLO instance so concurrent workers never mutate shared predictor state."""
     key = str(Path(weights_path).resolve())
+    tl_cache: dict[str, Any] | None = getattr(_YOLO_THREAD_LOCAL, "models", None)
+    if tl_cache is None:
+        tl_cache = {}
+        _YOLO_THREAD_LOCAL.models = tl_cache
+    if key in tl_cache:
+        return tl_cache[key]
+
     with _YOLO_LOCK:
-        model = _CACHED_YOLO.get(key)
-        if model is None:
-            from ultralytics import YOLO
-            model = YOLO(weights_path)
+        # First thread claiming a prewarmed/cached model binds it to its own thread-local cache
+        if key in _CACHED_YOLO and key not in _YOLO_IN_USE:
+            model = _CACHED_YOLO[key]
+            _YOLO_IN_USE.add(key)
+            tl_cache[key] = model
+            return model
+
+    from ultralytics import YOLO
+
+    model = YOLO(weights_path)
+    tl_cache[key] = model
+    with _YOLO_LOCK:
+        if key not in _CACHED_YOLO:
             _CACHED_YOLO[key] = model
-        return model
+            _YOLO_IN_USE.add(key)
+    return model
 
 
 def _list_recent_jobs(limit: int = 12) -> list[dict[str, Any]]:
@@ -965,6 +969,8 @@ def _build_report_dict(
     zone: Any = None,
     tripwires: list[dict] | None = None,
     speed_limit_kmh: float = 50.0,
+    camera_id: str = "",
+    intersection_id: str = "",
 ) -> dict[str, Any]:
     """Format analysis outputs into the report the web UI and the exports read."""
     th = tier_thresholds()
@@ -1060,15 +1066,21 @@ def _build_report_dict(
         speed_limit_kmh=speed_limit_kmh,
     )
     traj_attrs = dict(getattr(traj, "attrs", {}) or {}) if traj is not None else {}
+    cam_id_str = str(camera_id or "")
+    int_id_str = str(intersection_id or "")
     base_report = {
         "job_id": job_id,
         "video_filename": Path(video_path).name,
+        "camera_id": cam_id_str,
+        "intersection_id": int_id_str,
         "data_provenance": {
             "source_type": "real_video",
             "is_synthetic": False,
             "job_id": job_id,
         },
         "accident_probability": round(peak_risk, 1),
+        "surrogate_conflict_score": round(peak_risk, 1),
+        "score_semantics": "calibrated_surrogate_conflict_score",
         "overall_rating": level,
         "total_conflicts": n_events,
         "vehicles_analyzed": int(vehicles),
@@ -1098,7 +1110,22 @@ def _build_report_dict(
         "warnings": list(warnings or []),
         "annotated_video_url": f"/outputs/{job_id}/annotated.mp4",
     }
+    base_report["intersection_diagnostics"] = diagnose_intersection(
+        traj,
+        events=events,
+        intersection_cfg={
+            "id": job_id,
+            "name": Path(video_path).stem,
+            "conflict_zones": zone if isinstance(zone, list) else [],
+            "stop_lines": tripwires or [],
+        },
+        speed_limit_kmh=speed_limit_kmh,
+    )
     base_report["calibration_diagnostics"] = compute_calibration_diagnostics(base_report)
+    try:
+        record_audit_history(base_report, camera_id=cam_id_str, intersection_id=int_id_str)
+    except Exception:
+        pass
     return base_report
 
 
@@ -1237,6 +1264,19 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         path = url.path
         query = urllib.parse.parse_qs(url.query)
 
+        # Health check probes (Docker, orchestrators, load balancers)
+        if path in ("/health", "/api/health", "/api/v1/health"):
+            return self._send_json({
+                "status": "ok",
+                "service": "traffic_conflict_ai",
+            })
+
+        # Enforce consistent Bearer auth across all sensitive/data GET routes (/api/* and /outputs/*)
+        if path.startswith("/api/") or path.startswith("/outputs/"):
+            ok_auth, auth_err = check_bearer_auth(self.headers)
+            if not ok_auth:
+                return self._send_json({"error": auth_err or "Unauthorized"}, status=401)
+
         # Serve outputs/ (annotated MP4s) and data/ - never anything outside them
         for top in SERVE_ROOTS:
             if path.startswith(f"/{top}/"):
@@ -1245,15 +1285,18 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
                 if target is None:
                     return self.send_error(403, "Forbidden")
                 if target.is_file():
+                    if top == "data" and path != "/data/dashboard.json":
+                        ok_auth, auth_err = check_bearer_auth(self.headers)
+                        if not ok_auth:
+                            return self._send_json({"error": auth_err or "Unauthorized"}, status=401)
                     return self._serve_custom_file(target)
                 break   # not in the repo folder: fall through to frontend/ (e.g. /data/dashboard.json)
 
-        # Health check probes (Docker, orchestrators, load balancers)
-        if path in ("/health", "/api/v1/health"):
-            return self._send_json({
-                "status": "ok",
-                "service": "traffic_conflict_ai",
-            })
+        if path.startswith("/api/v1/"):
+            body, st, stream_ctx = handle_v1_get(path, query)
+            if stream_ctx and "session" in stream_ctx:
+                return self._stream_camera_session(stream_ctx["session"])
+            return self._send_json(body or {}, status=st)
 
         # API: Recent Jobs History
         if path in ("/api/jobs", "/api/videos"):
@@ -1301,6 +1344,13 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
             job_id = query.get("job_id", [""])[0]
             with _STATE_LOCK:
                 status = dict(JOBS[job_id]) if job_id in JOBS else None
+            if status is None:
+                try:
+                    db_j = db_get_job(job_id)
+                    if db_j is not None:
+                        status = db_j
+                except Exception:
+                    pass
             if status is None and _get_report(job_id) is not None:
                 status = {"status": "completed", "progress": 100, "step": "Analysis completed!", "job_id": job_id}
             if status is None:
@@ -1330,7 +1380,7 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
                 self.send_header("Content-Length", str(len(body)))
-                self.send_header("Access-Control-Allow-Origin", "*")
+                self._send_cors_headers()
                 self.end_headers()
                 self.wfile.write(body)
                 return
@@ -1342,7 +1392,7 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_header("Content-Type", "text/markdown; charset=utf-8")
                 self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
                 self.send_header("Content-Length", str(len(body)))
-                self.send_header("Access-Control-Allow-Origin", "*")
+                self._send_cors_headers()
                 self.end_headers()
                 self.wfile.write(body)
                 return
@@ -1350,16 +1400,56 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         # Fallback to standard static file serving (frontend/)
         return super().do_GET()
 
+    def do_OPTIONS(self):
+        self.send_response(204)
+        cors = allowed_cors_origin(self.headers.get("Origin"))
+        if cors:
+            self.send_header("Access-Control-Allow-Origin", cors)
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_DELETE(self):
+        url = urllib.parse.urlparse(self.path)
+        path = url.path
+        if path.startswith("/api/v1/"):
+            ok_auth, auth_err = check_bearer_auth(self.headers)
+            if not ok_auth:
+                return self._send_json({"error": auth_err or "Unauthorized"}, status=401)
+            body, st = handle_v1_delete(path)
+            return self._send_json(body, status=st)
+        self.send_error(404, "Unknown endpoint")
+
     def do_POST(self):
         url = urllib.parse.urlparse(self.path)
         path = url.path
 
+        ok_auth, auth_err = check_bearer_auth(self.headers)
+        if not ok_auth:
+            return self._send_json({"error": auth_err or "Unauthorized"}, status=401)
+
+        if path.startswith("/api/v1/"):
+            payload, err = self._read_json_body()
+            if err is not None or payload is None:
+                err_code = 413 if (err and "exceeds" in err.lower()) else 400
+                return self._send_json({"error": err or "Body must be JSON"}, status=err_code)
+            body, st = handle_v1_post(path, payload)
+            return self._send_json(body, status=st)
+
         # API: Upload Video
         if path == "/api/upload":
+            client_ip = str(getattr(self, "client_address", ("local",))[0])
+            if not _RATE_LIMITER.allow(f"upload:{client_ip}"):
+                return self._send_json({"error": "Rate limit exceeded; retry shortly"}, status=429)
             return self._handle_upload()
 
         # API: Start Analysis
         if path == "/api/analyze":
+            client_ip = str(getattr(self, "client_address", ("local",))[0])
+            if not _RATE_LIMITER.allow(f"analyze:{client_ip}"):
+                return self._send_json({"error": "Rate limit exceeded; retry shortly"}, status=429)
             return self._handle_analyze()
 
         # API: Interactive Model Sandbox Prediction
@@ -1424,7 +1514,7 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
             self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
             self.send_header("Pragma", "no-cache")
             self.send_header("Expires", "0")
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self._send_cors_headers()
             self.end_headers()
 
             try:
@@ -1448,7 +1538,7 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
         self.send_header("Pragma", "no-cache")
         self.send_header("Expires", "0")
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self._send_cors_headers()
         self.end_headers()
         try:
             with open(filepath, "rb") as f:
@@ -1456,21 +1546,58 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         except (ConnectionResetError, BrokenPipeError):
             pass
 
+    def _send_cors_headers(self):
+        origin = self.headers.get("Origin") if self.headers else None
+        cors = allowed_cors_origin(origin)
+        if cors:
+            self.send_header("Access-Control-Allow-Origin", cors)
+            self.send_header("Vary", "Origin")
+        self.send_header("X-Content-Type-Options", "nosniff")
+
     def _send_json(self, data: dict, status: int = 200):
         body = json.dumps(data).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self._send_cors_headers()
         self.end_headers()
         self.wfile.write(body)
+
+    def _stream_camera_session(self, session):
+        """Serve isolated per-camera MJPEG feed cleanly via CameraSession."""
+        self.send_response(200)
+        self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+        self._send_cors_headers()
+        self.end_headers()
+        last_seq = -1
+        try:
+            while not session._stop_event.is_set():
+                seq, jpg_bytes = session.wait_next_jpeg(last_seq, timeout_s=2.0)
+                if jpg_bytes is None or seq == last_seq:
+                    continue
+                last_seq = seq
+                part = (
+                    b"--frame\r\n"
+                    b"Content-Type: image/jpeg\r\n"
+                    + f"Content-Length: {len(jpg_bytes)}\r\n\r\n".encode("ascii")
+                    + jpg_bytes
+                    + b"\r\n"
+                )
+                self.wfile.write(part)
+                self.wfile.flush()
+        except (ConnectionResetError, BrokenPipeError, OSError):
+            pass
 
     def _read_json_body(self) -> tuple[dict[str, Any] | None, str | None]:
         try:
             length = int(self.headers.get("Content-Length", 0))
         except ValueError:
             return None, "Invalid Content-Length"
-        raw = self.rfile.read(max(0, length)).decode("utf-8", errors="replace") if length > 0 else "{}"
+        if length < 0:
+            return None, "Invalid negative Content-Length"
+        if length > MAX_JSON_BODY_BYTES:
+            return None, f"JSON request body exceeds {MAX_JSON_BODY_BYTES} bytes limit"
+        raw = self.rfile.read(length).decode("utf-8", errors="replace") if length > 0 else "{}"
         try:
             payload = json.loads(raw or "{}")
         except ValueError:
@@ -1529,6 +1656,8 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         sep_lf = b"\n--" + boundary
         saved_filename: str | None = None
         dest_path: Path | None = None
+        deduplicated = False
+        rejected_annotated = False
         too_large = False
 
         try:
@@ -1582,35 +1711,64 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
                 if is_video:
                     raw_name = orig_fname or "upload.mp4"
                     clean_name = "".join(c if c.isalnum() or c in "._-" else "_" for c in Path(raw_name).name) or "upload.mp4"
+                    if clean_name.lower().startswith(("annotated_", "annotated_conflict_")):
+                        rejected_annotated = True
+                        break
                     safe_name = f"{job_id}_{clean_name}"
                     dest_path = dest_dir / safe_name
 
+                    hasher = hashlib.sha256()
                     with open(temp_path, "wb") as out_f:
                         while True:
                             pos = buf.find(sep)
                             if pos != -1:
-                                out_f.write(buf[:pos])
+                                chunk_w = buf[:pos]
+                                out_f.write(chunk_w)
+                                hasher.update(chunk_w)
                                 buf = buf[pos + len(sep):]
                                 break
                             if remaining > 0:
                                 if len(buf) > guard:
-                                    out_f.write(buf[:-guard])
+                                    chunk_w = buf[:-guard]
+                                    out_f.write(chunk_w)
+                                    hasher.update(chunk_w)
                                     buf = buf[-guard:]
                                 pull()
                             else:
                                 # Fallback check for alternative newline delimiter before final boundary
                                 alt_pos = buf.find(sep_lf)
-                                if alt_pos != -1:
-                                    out_f.write(buf[:alt_pos])
-                                else:
-                                    out_f.write(buf)
+                                chunk_w = buf[:alt_pos] if alt_pos != -1 else buf
+                                out_f.write(chunk_w)
+                                hasher.update(chunk_w)
                                 buf = b""
                                 break
 
                     if temp_path.stat().st_size > MAX_UPLOAD_BYTES:
                         raise _UploadTooLargeError()
-                    temp_path.replace(dest_path)
-                    saved_filename = safe_name
+
+                    upload_size = temp_path.stat().st_size
+                    upload_digest = hasher.hexdigest()
+                    matched_existing: Path | None = None
+                    if upload_size > 0:
+                        for cand in sorted(dest_dir.iterdir()):
+                            if (
+                                not cand.is_file()
+                                or cand.name.startswith(".")
+                                or cand.suffix.lower() not in {".mp4", ".avi", ".mov", ".mkv", ".m4v", ".webm"}
+                                or cand.stat().st_size != upload_size
+                            ):
+                                continue
+                            if _sha256_file(cand) == upload_digest:
+                                matched_existing = cand
+                                break
+
+                    if matched_existing is not None:
+                        dest_path = matched_existing
+                        saved_filename = matched_existing.name
+                        deduplicated = True
+                    else:
+                        temp_path.replace(dest_path)
+                        saved_filename = safe_name
                     break
                 else:
                     # Skip non-file metadata part
@@ -1639,9 +1797,15 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
                 temp_path.unlink(missing_ok=True)
 
         if too_large:
-            if dest_path is not None and dest_path.exists():
+            if dest_path is not None and not deduplicated and dest_path.exists():
                 dest_path.unlink(missing_ok=True)
             return self._send_json({"error": "File exceeds 500 MB upload limit"}, status=413)
+
+        if rejected_annotated:
+            return self._send_json(
+                {"error": "Cannot re-upload an annotated output clip; please upload an unannotated source video."},
+                status=400,
+            )
 
         if saved_filename is None or dest_path is None:
             return self._send_json({"error": "No video file found in upload form"}, status=400)
@@ -1652,12 +1816,14 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
             "filename": saved_filename,
             "video_path": str(dest_path),
             "bytes": dest_path.stat().st_size,
+            "deduplicated": deduplicated,
         })
 
     def _handle_analyze(self):
         payload, err = self._read_json_body()
         if err is not None or payload is None:
-            return self._send_json({"error": err or "Body must be JSON"}, status=400)
+            err_code = 413 if (err and "exceeds" in err.lower()) else 400
+            return self._send_json({"error": err or "Body must be JSON"}, status=err_code)
 
         filename = str(payload.get("filename") or "")
         video = _safe_child(ROOT / UPLOAD_DIR, Path(filename).name) if filename else None
@@ -1681,6 +1847,9 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         except (TypeError, ValueError):
             speed_limit_kmh = 50.0
 
+        camera_id = str(payload.get("camera_id") or "")
+        intersection_id = str(payload.get("intersection_id") or "")
+
         calib_path = None
         calib_payload = payload.get("calibration")
         if isinstance(calib_payload, dict) and len(calib_payload.get("pixel_pts", [])) >= 4 and len(calib_payload.get("world_pts", [])) >= 4:
@@ -1690,31 +1859,56 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
             calib_file.write_text(json.dumps(calib_payload, indent=2), encoding="utf-8")
             calib_path = str(calib_file)
 
-        _store_job(job_id, {"status": "processing", "progress": 5, "stage": "queue", "step": "Queued...", "elapsed_s": 0.0, "job_id": job_id})
-        _EXECUTOR.submit(run_pipeline_worker, job_id, str(video), calib_path, mode, tripwires, speed_limit_kmh)
+        _store_job(
+            job_id,
+            {
+                "status": "processing",
+                "progress": 5,
+                "stage": "queue",
+                "step": "Queued...",
+                "elapsed_s": 0.0,
+                "job_id": job_id,
+                "camera_id": camera_id,
+                "intersection_id": intersection_id,
+            },
+        )
+        _EXECUTOR.submit(
+            run_pipeline_worker,
+            job_id,
+            str(video),
+            calib_path,
+            mode,
+            tripwires,
+            speed_limit_kmh,
+            camera_id,
+            intersection_id,
+        )
         return self._send_json({"started": True, "job_id": job_id})
 
     def _handle_predict(self):
         payload, err = self._read_json_body()
         if err is not None or payload is None:
-            return self._send_json({"error": err or "Body must be JSON"}, status=400)
+            err_code = 413 if (err and "exceeds" in err.lower()) else 400
+            return self._send_json({"error": err or "Body must be JSON"}, status=err_code)
         try:
             res = _predict_sandbox(payload)
         except Exception as exc:
-            return self._send_json({"error": str(exc)}, status=500)
+            return self._send_json({"error": safe_error_message(exc, "Prediction failed")}, status=500)
         return self._send_json(res)
 
     def _handle_calibrate_preview(self):
         payload, err = self._read_json_body()
         if err is not None or payload is None:
-            return self._send_json({"error": err or "Body must be JSON"}, status=400)
+            err_code = 413 if (err and "exceeds" in err.lower()) else 400
+            return self._send_json({"error": err or "Body must be JSON"}, status=err_code)
         body, status = _compute_calibration_preview(payload)
         return self._send_json(body, status=status)
 
     def _handle_reanalyze_analytics(self):
         payload, err = self._read_json_body()
         if err is not None or payload is None:
-            return self._send_json({"error": err or "Body must be JSON"}, status=400)
+            err_code = 413 if (err and "exceeds" in err.lower()) else 400
+            return self._send_json({"error": err or "Body must be JSON"}, status=err_code)
         body, status = _reanalyze_analytics(payload)
         return self._send_json(body, status=status)
 
@@ -1807,7 +2001,7 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
 
         self.send_response(200)
         self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self._send_cors_headers()
         self.end_headers()
 
         is_file_src = isinstance(cap_src, str) and not cap_src.lower().startswith(("rtsp://", "rtsps://", "http://", "https://"))
@@ -2114,6 +2308,17 @@ def _resolve_live_source(source_raw: str) -> tuple[str | int | None, str | None,
             return None, "Camera index out of range", 400
         return idx, None, 200
     if src.lower().startswith(("rtsp://", "rtsps://", "http://", "https://")):
+        from traffic_conflict.storage.db import list_cameras
+
+        cams = list_cameras()
+        reg_urls = {str(c.get("source_uri") or "") for c in cams if c.get("allow_private_network")}
+        ok, err_msg, code = validate_stream_url(
+            src,
+            registered_sources=reg_urls,
+            allow_registered_private=(src in reg_urls),
+        )
+        if not ok:
+            return None, err_msg, code
         return src, None, 200
 
     norm = src.replace("\\", "/")
@@ -2131,7 +2336,8 @@ def _resolve_live_source(source_raw: str) -> tuple[str | int | None, str | None,
 def _prewarm_models():
     try:
         _get_scorer()
-        resolved = resolve_weights(WEIGHTS, prefer_exported=True, prefer_finetuned=True)
+        pref_exp = bool(get("detection", "prefer_exported", default=False))
+        resolved = resolve_weights(WEIGHTS, prefer_exported=pref_exp, prefer_finetuned=True)
         w_path = Path(resolved) if resolved else (ROOT / WEIGHTS)
         if w_path.is_file() or str(resolved).endswith(("_openvino_model", ".onnx")):
             _get_yolo(str(w_path))
@@ -2139,12 +2345,14 @@ def _prewarm_models():
         pass
 
 
-def run_server(port: int = 8000):
-    server = socketserver.ThreadingTCPServer(("", port), TrafficApiHandler)
+def run_server(port: int = 8000, host: str | None = None):
+    bind_host = host if host is not None else default_bind_host()
+    server = socketserver.ThreadingTCPServer((bind_host, port), TrafficApiHandler)
     server.daemon_threads = True
     server.allow_reuse_address = True
     threading.Thread(target=_prewarm_models, daemon=True).start()
-    print(f"Traffic Conflict AI Server listening on http://localhost:{port}")
+    disp = "localhost" if bind_host in ("127.0.0.1", "0.0.0.0", "") else bind_host
+    print(f"Traffic Conflict AI Server listening on http://{disp}:{port} (bind={bind_host})")
     server.serve_forever()
 
 

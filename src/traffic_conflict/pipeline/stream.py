@@ -117,7 +117,7 @@ class LiveConflictDetector:
         try:
             self.detector = YOLO(resolved_weights)
         except Exception:
-            fallback_w = resolve_weights("yolo11n.pt", prefer_exported=prefer_exported, prefer_finetuned=False)
+            fallback_w = resolve_weights("yolo26n.pt", prefer_exported=prefer_exported, prefer_finetuned=False)
             self.device_spec = get_device_spec(fallback_w)
             self.detector = YOLO(fallback_w)
 
@@ -500,7 +500,8 @@ class LiveConflictDetector:
 
             # Recency-weighted velocity in camera frame + camera ground motion for true world speed
             vx_rel, vy_rel, accel = 0.0, 0.0, 0.0
-            win_k = min(len(hist), max(4, int(round(0.45 * self.fps))))
+            eff_fps = float(self.current_fps if getattr(self, "current_fps", 0.0) > 1.0 else self.fps)
+            win_k = min(len(hist), max(4, int(round(0.45 * eff_fps))))
             if win_k >= 3:
                 recent = list(hist)[-win_k:]
                 ts = np.array([p["t"] for p in recent], dtype=float)
@@ -548,11 +549,28 @@ class LiveConflictDetector:
             hist[-1]["speed"] = speed if win_k >= 3 else None
             hist[-1]["heading"] = heading
 
+            det_conf = float(det.get("conf", 0.5))
+            near_horizon = bool(float(y2) <= min_v_clamp * 1.12 or dist_m > 42.0)
+            base_sigma = 0.35 if getattr(self, "_user_homography", False) else 0.75
+            pos_sigma_m = round(float(np.clip(base_sigma * (1.0 + (dist_m / 25.0) ** 1.35) * (1.35 if near_horizon else 1.0), 0.20, 6.0)), 3)
+            vel_sigma_mps = round(float(np.clip(pos_sigma_m * (1.2 if win_k < 4 else 0.75), 0.15, 5.0)), 3)
+            meas_conf = round(float(np.clip(det_conf * (0.92 if not near_horizon else 0.65) * (1.0 / (1.0 + 0.15 * pos_sigma_m)), 0.25, 0.99)), 3)
+            if not (np.isfinite(gx) and np.isfinite(gy)) or dist_m > 160.0:
+                meas_validity = "out_of_range"
+            elif near_horizon and pos_sigma_m > 3.2:
+                meas_validity = "geometrically_inconsistent"
+            else:
+                meas_validity = "valid"
+
             active_vehicles[tid] = {
                 "accel": accel,
                 "box": (int(x1), int(y1), int(x2), int(y2)),
+                "x1": float(x1),
+                "y1": float(y1),
+                "x2": float(x2),
+                "y2": float(y2),
                 "class": cls_stable,
-                "conf": float(det.get("conf", 0.5)),
+                "conf": det_conf,
                 "vru": cls_stable in VRU_CLASSES,
                 "gx": gx,
                 "gy": gy,
@@ -561,6 +579,14 @@ class LiveConflictDetector:
                 "speed": speed,
                 "distance_m": round(min(dist_m, 250.0), 1),
                 "heading": heading,
+                "pos_sigma_m": pos_sigma_m,
+                "vel_sigma_mps": vel_sigma_mps,
+                "measurement_confidence": meas_conf,
+                "pos_confidence": meas_conf,
+                "vel_confidence": meas_conf,
+                "measurement_validity": meas_validity,
+                "near_horizon": near_horizon,
+                "parked": bool(speed < 0.35),
                 "risk_level": "safe",
                 "max_risk": 0.0,
             }
@@ -580,6 +606,12 @@ class LiveConflictDetector:
                 "scene_id": "live", "frame": self.frame_count, "t": timestamp, "track_id": tid,
                 "cls": v["class"], "x": v["gx"], "y": v["gy"], "vx": v["vx"], "vy": v["vy"],
                 "speed": v["speed"], "accel": v["accel"], "heading": v["heading"],
+                "x1": v["x1"], "y1": v["y1"], "x2": v["x2"], "y2": v["y2"],
+                "pos_sigma_m": v["pos_sigma_m"], "vel_sigma_mps": v["vel_sigma_mps"],
+                "measurement_confidence": v["measurement_confidence"],
+                "pos_confidence": v["pos_confidence"], "vel_confidence": v["vel_confidence"],
+                "measurement_validity": v["measurement_validity"],
+                "near_horizon": v["near_horizon"], "parked": v["parked"],
             }
             for tid, v in active_vehicles.items()
         ]
@@ -590,6 +622,12 @@ class LiveConflictDetector:
                 "scene_id": "live", "frame": self.frame_count, "t": timestamp, "track_id": EGO_TRACK_ID,
                 "cls": "ego_vehicle", "x": origin_x, "y": origin_y,
                 "vx": vx_cam, "vy": vy_cam, "speed": ego_spd_mps, "accel": 0.0, "heading": ego_hdg,
+                "x1": 0.35 * w_img, "y1": 0.85 * h_img, "x2": 0.65 * w_img, "y2": float(h_img),
+                "pos_sigma_m": 0.25, "vel_sigma_mps": 0.30,
+                "measurement_confidence": 0.90,
+                "pos_confidence": 0.90, "vel_confidence": 0.90,
+                "measurement_validity": "valid",
+                "near_horizon": False, "parked": False,
             })
 
         pairs = add_features(build_pairs(pd.DataFrame(rows), max_dist=35.0)) if len(rows) >= 2 else pd.DataFrame()
@@ -602,8 +640,18 @@ class LiveConflictDetector:
                 except Exception:
                     pass
             pairs["risk"] = kinematic_adjust(pairs, risk)
+            invalid_gate_vals = {
+                "opposing_carriageway_separated",
+                "horizon_compressed",
+                "out_of_range",
+                "geometrically_inconsistent",
+                "parked_non_collision",
+            }
             for p in pairs.itertuples():
                 id_a, id_b, r = int(p.track_id_a), int(p.track_id_b), float(p.risk)
+                p_val = str(getattr(p, "pair_validity", "valid"))
+                if p_val in invalid_gate_vals:
+                    r = min(r, 15.0)
                 level = risk_tier(r)
                 is_vru = bool(getattr(p, "vru_involved", False))
                 if level != "safe":
@@ -618,6 +666,9 @@ class LiveConflictDetector:
                         "psd": float(getattr(p, "psd", 99.0)),
                         "delta_v_kmh": float(getattr(p, "delta_v_kmh", 0.0)),
                         "vru_involved": is_vru,
+                        "confidence": float(getattr(p, "pair_confidence", 0.78)),
+                        "uncertainty_m": float(getattr(p, "distance_sigma_m", 0.85)),
+                        "validity": p_val,
                     })
                 for tid in (id_a, id_b):
                     if tid in active_vehicles and r > active_vehicles[tid]["max_risk"]:
@@ -632,6 +683,12 @@ class LiveConflictDetector:
                     "conf": round(float(v.get("conf", 0.5)), 2),
                     "speed_kmh": round(float(v["speed"]) * 3.6, 1),
                     "distance_m": float(v["distance_m"]),
+                    "x": round(float(v["gx"]), 2),
+                    "y": round(float(v["gy"]), 2),
+                    "vx": round(float(v["vx"]), 2),
+                    "vy": round(float(v["vy"]), 2),
+                    "heading": round(float(v["heading"]), 3),
+                    "accel": round(float(v["accel"]), 2),
                     "risk": round(float(v["max_risk"]), 1),
                     "level": str(v["risk_level"]),
                 }

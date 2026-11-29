@@ -22,8 +22,10 @@ def score_trajectories(traj: pd.DataFrame, scorer: MLScorer, zone=None) -> pd.Da
         return f
     f["risk"] = scorer.score(f)
     f["risk_model"] = f["risk"]                      # raw model output, kept for auditing & override parity
-    if "source" in traj and len(traj) and (traj["source"] == "video").all():
-        f["risk"] = kinematic_adjust(f, f["risk"])   # simulation scores stay untouched (evaluated as trained)
+    if "source" in traj and len(traj):
+        src_vals = traj["source"].astype(str).str.lower()
+        if not (src_vals == "sumo").all():
+            f["risk"] = kinematic_adjust(f, f["risk"])   # simulation scores stay untouched (evaluated as trained)
     return f
 
 

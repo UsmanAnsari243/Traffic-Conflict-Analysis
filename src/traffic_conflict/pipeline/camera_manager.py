@@ -1,0 +1,551 @@
+"""Independent Multi-Camera Stream Lifecycle, Bounded-Queue Frame Dropping, & Telemetry Manager."""
+from __future__ import annotations
+
+import queue
+import threading
+import time
+from collections import deque
+from pathlib import Path
+from typing import Any, Callable
+
+import cv2
+import numpy as np
+
+from ..compute.hardware import resolve_compute_profile
+from ..server.security import validate_stream_url
+from ..storage.db import (
+    delete_camera,
+    get_camera,
+    list_cameras,
+    update_camera_Runtime_state,
+    update_camera_state,
+    upsert_camera,
+)
+from ..tracking.tracker import resolve_profile_spec
+from ..trajectory.calibration import detect_calibration_drift
+from ..trajectory.motion import EGO_TRACK_ID
+from ..trajectory.predictor import predict_pair_interaction
+from .stream import LiveConflictDetector
+from .warnings import WarningLifecycleEngine
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+class CameraSession:
+    """Isolated processing worker for a single camera/stream with bounded stale-frame dropping."""
+
+    def __init__(
+        self,
+        camera_id: str,
+        *,
+        source: str | int,
+        name: str = "",
+        source_type: str = "file",
+        intersection_id: str = "",
+        mode: str = "balanced",
+        tracker: str | None = None,
+        loop_file: bool = False,
+        max_frames: int = 30000,
+        allow_private_network: bool | None = None,
+        detector_factory: Callable[..., Any] | None = None,
+    ):
+        self.camera_id = str(camera_id)
+        self.name = str(name or camera_id)
+        self.source = source
+        self.source_type = source_type
+        self.intersection_id = str(intersection_id or "")
+        self.mode = mode
+        self.tracker = tracker
+        self.loop_file = bool(loop_file)
+        self.max_frames = max(1, int(max_frames))
+        if allow_private_network is None:
+            try:
+                db_cam = get_camera(self.camera_id)
+                self.allow_private_network = bool(db_cam and db_cam.get("allow_private_network"))
+            except Exception:
+                self.allow_private_network = False
+        else:
+            self.allow_private_network = bool(allow_private_network)
+        self._detector_factory = detector_factory
+        self._source_fps: float = 0.0
+
+        self._stop_event = threading.Event()
+        self._pause_event = threading.Event()
+        self._frame_q: queue.Queue[tuple[int, float, np.ndarray] | tuple[int, float, float, np.ndarray]] = queue.Queue(maxsize=2)
+        self._lock = threading.Lock()
+        self._latest_jpeg: bytes | None = None
+        self._frame_seq = 0
+        self._frame_cond = threading.Condition(self._lock)
+
+        self._cap_thread: threading.Thread | None = None
+        self._proc_thread: threading.Thread | None = None
+        self._ref_calib_frame: np.ndarray | None = None
+        self._warning_engine = WarningLifecycleEngine(
+            camera_id=self.camera_id,
+            intersection_id=self.intersection_id,
+            persist_to_db=True,
+        )
+
+        self.status: dict[str, Any] = {
+            "camera_id": self.camera_id,
+            "name": self.name,
+            "intersection_id": self.intersection_id,
+            "state": "configured",
+            "source": str(source),
+            "mode": mode,
+            "device": "cpu",
+            "capture_fps": 0.0,
+            "processing_fps": 0.0,
+            "frame": 0,
+            "dropped_frames": 0,
+            "frame_age_ms": 0.0,
+            "decode_ms": 0.0,
+            "detect_track_ms": 0.0,
+            "risk_ms": 0.0,
+            "end_to_end_latency_ms": 0.0,
+            "vehicles": 0,
+            "alerts": 0,
+            "ego_speed_kmh": None,
+            "camera_mode": "static",
+            "degraded": False,
+            "degraded_reason": None,
+            "calibration_drift": False,
+            "tracks": [],
+            "active_warnings": [],
+            "recent_conflicts": [],
+            "error_history": deque(maxlen=10),
+            "error": None,
+        }
+
+    def start(self) -> None:
+        if self._proc_thread is not None and self._proc_thread.is_alive():
+            return
+        self._stop_event.clear()
+        self._pause_event.clear()
+        self._set_state("connecting")
+        self._cap_thread = threading.Thread(target=self._capture_loop, name=f"cam-cap-{self.camera_id}", daemon=True)
+        self._proc_thread = threading.Thread(target=self._process_loop, name=f"cam-proc-{self.camera_id}", daemon=True)
+        self._cap_thread.start()
+        self._proc_thread.start()
+
+    def pause(self) -> None:
+        self._pause_event.set()
+        self._set_state("paused")
+
+    def resume(self) -> None:
+        self._pause_event.clear()
+        self._set_state("running")
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        self._pause_event.clear()
+        with self._frame_cond:
+            self._frame_cond.notify_all()
+        if self._cap_thread is not None and self._cap_thread.is_alive():
+            self._cap_thread.join(timeout=2.0)
+        if self._proc_thread is not None and self._proc_thread.is_alive():
+            self._proc_thread.join(timeout=2.0)
+        self._set_state("stopped")
+
+    def _set_state(self, state: str, error: str | None = None) -> None:
+        with self._lock:
+            self.status["state"] = state
+            if error is not None:
+                self.status["error"] = error
+                self.status["error_history"].append({"ts": round(time.time(), 1), "error": error})
+        try:
+            update_camera_Runtime_state(
+                self.camera_id,
+                status=state,
+                health=self.snapshot(include_lists=False),
+                fallback_fields={
+                    "name": self.name,
+                    "source_type": self.source_type,
+                    "source_uri": str(self.source),
+                    "intersection_id": self.intersection_id,
+                    "profile": self.mode,
+                    "allow_private_network": self.allow_private_network,
+                },
+            )
+        except Exception:
+            pass
+
+    def _enqueue_latest(self, idx: int, captured_ts: float, frame: np.ndarray, media_ts: float | None = None) -> None:
+        """Bounded queue evicting stale frames rather than delaying live warnings."""
+        if self._frame_q.full():
+            try:
+                self._frame_q.get_nowait()
+                with self._lock:
+                    self.status["dropped_frames"] = int(self.status["dropped_frames"]) + 1
+            except queue.Empty:
+                pass
+        try:
+            item = (idx, captured_ts, float(media_ts), frame) if media_ts is not None else (idx, captured_ts, frame)
+            self._frame_q.put_nowait(item)
+        except queue.Full:
+            pass
+
+    def _capture_loop(self) -> None:
+        backoff_s = 0.5
+        src_str = str(self.source)
+        is_stream_url = isinstance(self.source, str) and src_str.lower().startswith(("rtsp://", "rtsps://", "http://", "https://"))
+        is_file = isinstance(self.source, str) and not is_stream_url
+        frame_idx = 0
+        last_t = time.perf_counter()
+        first_cap_ts: float | None = None
+        last_media_ts: float = 0.0
+        loop_time_offset: float = 0.0
+        last_raw_pos_s: float = -1.0
+
+        while not self._stop_event.is_set() and frame_idx < self.max_frames:
+            if is_stream_url:
+                reg_set = {src_str.strip()} if self.allow_private_network else set()
+                ok_url, url_err, _ = validate_stream_url(
+                    src_str,
+                    registered_sources=reg_set,
+                    allow_registered_private=self.allow_private_network,
+                    allow_private=self.allow_private_network,
+                )
+                if not ok_url:
+                    self._set_state("failed", f"Blocked stream URL on connect/reconnect: {url_err}")
+                    break
+
+            cap = cv2.VideoCapture(self.source)
+            if not cap.isOpened():
+                cap.release()
+                if is_file:
+                    self._set_state("failed", f"Unable to open video source: {self.source}")
+                    break
+                self._set_state("reconnecting", f"Connection failed; retrying in {backoff_s:.1f}s")
+                self._stop_event.wait(backoff_s)
+                backoff_s = min(15.0, backoff_s * 2.0)
+                continue
+
+            backoff_s = 0.5
+            raw_fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+            if np.isfinite(raw_fps) and 1.0 < raw_fps <= 240.0:
+                self._source_fps = raw_fps
+            self._set_state("connected")
+            try:
+                while not self._stop_event.is_set() and frame_idx < self.max_frames:
+                    if self._pause_event.is_set():
+                        self._stop_event.wait(0.1)
+                        continue
+                    t_dec0 = time.perf_counter()
+                    ok, frame = cap.read()
+                    dec_ms = (time.perf_counter() - t_dec0) * 1000.0
+                    if (not ok or frame is None or frame.size == 0):
+                        if is_file and self.loop_file and frame_idx > 0:
+                            step_dt = 1.0 / (self._source_fps if self._source_fps > 1.0 else 25.0)
+                            loop_time_offset = last_media_ts + step_dt
+                            last_raw_pos_s = -1.0
+                            cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                            continue
+                        if is_file:
+                            break
+                        self._set_state("reconnecting", "Stream frame read failed; reconnecting")
+                        break
+
+                    frame_idx += 1
+                    now = time.perf_counter()
+                    cap_mono = time.monotonic()
+                    if first_cap_ts is None:
+                        first_cap_ts = cap_mono
+                    dt = max(1e-3, now - last_t)
+                    last_t = now
+
+                    step_dt = 1.0 / (self._source_fps if self._source_fps > 1.0 else max(1.0 / dt, 15.0))
+                    raw_pos_msec = float(cap.get(cv2.CAP_PROP_POS_MSEC) or 0.0)
+                    raw_pos_s = raw_pos_msec / 1000.0 if (np.isfinite(raw_pos_msec) and raw_pos_msec > 0.0) else -1.0
+                    if is_file:
+                        if raw_pos_s >= 0.0:
+                            if last_raw_pos_s >= 0.0 and raw_pos_s + 1e-4 < last_raw_pos_s:
+                                loop_time_offset = last_media_ts + step_dt
+                            cand_ts = loop_time_offset + raw_pos_s
+                            last_raw_pos_s = raw_pos_s
+                        elif self._source_fps > 1.0:
+                            cand_ts = frame_idx / self._source_fps
+                        else:
+                            cand_ts = cap_mono - first_cap_ts
+                    else:
+                        cand_ts = cap_mono - first_cap_ts
+
+                    if frame_idx > 1 and cand_ts <= last_media_ts:
+                        media_ts = last_media_ts + step_dt
+                    else:
+                        media_ts = max(0.0, cand_ts)
+                    last_media_ts = media_ts
+
+                    with self._lock:
+                        self.status["capture_fps"] = round(self._source_fps if (is_file and self._source_fps > 1.0) else (1.0 / dt), 1)
+                        self.status["decode_ms"] = round(dec_ms, 2)
+                    self._enqueue_latest(frame_idx, cap_mono, frame, media_ts=media_ts)
+            finally:
+                cap.release()
+
+            if is_file:
+                break
+            if not self._stop_event.is_set():
+                self._stop_event.wait(backoff_s)
+                backoff_s = min(15.0, backoff_s * 2.0)
+
+        if not self._stop_event.is_set():
+            self._stop_event.set()
+            with self._frame_cond:
+                self._frame_cond.notify_all()
+
+    def _init_detector(self) -> Any:
+        compute = resolve_compute_profile(self.mode)
+        spec = resolve_profile_spec(compute["mode_map"])
+        if compute["degraded"]:
+            with self._lock:
+                self.status["degraded"] = True
+                self.status["degraded_reason"] = "; ".join(compute["degraded_reasons"])
+        if self._detector_factory is not None:
+            return self._detector_factory(weights=spec["weights"], mode=spec["profile"], tracker=self.tracker or spec["tracker"], imgsz=compute["imgsz"])
+        return LiveConflictDetector(
+            weights=spec["weights"],
+            model_path=str(ROOT / "models/risk/gbm.joblib"),
+            conf=spec["conf"],
+            fps_default=float(compute["target_fps"]),
+            tracker=self.tracker or spec["tracker"],
+            imgsz=compute["imgsz"],
+            mode=spec["profile"],
+            multiscale=bool(compute["multiscale"]),
+        )
+
+    def _process_loop(self) -> None:
+        try:
+            detector = self._init_detector()
+        except Exception as exc:
+            self._set_state("failed", f"Detector initialization failed: {exc}")
+            self._stop_event.set()
+            return
+
+        self._set_state("running")
+        compute = resolve_compute_profile(self.mode)
+        stride = max(1, int(compute.get("frame_stride", 1)))
+        fps_est = float(self._source_fps if self._source_fps > 1.0 else (getattr(detector, "current_fps", 25.0) or 25.0))
+        prev_proc_ts: float | None = None
+
+        while not self._stop_event.is_set() or not self._frame_q.empty():
+            try:
+                q_item = self._frame_q.get(timeout=0.25)
+            except queue.Empty:
+                continue
+
+            if len(q_item) == 4:
+                f_idx, cap_ts, media_ts, frame = q_item  # type: ignore[misc]
+            else:
+                f_idx, cap_ts, frame = q_item  # type: ignore[misc]
+                media_ts = None
+
+            if f_idx % stride != 0:
+                continue
+            if self._ref_calib_frame is None:
+                self._ref_calib_frame = frame.copy()
+            elif f_idx % 150 == 0:
+                drift = detect_calibration_drift(self._ref_calib_frame, frame)
+                if drift.get("drift_detected"):
+                    with self._lock:
+                        self.status["calibration_drift"] = True
+
+            t0 = time.perf_counter()
+            frame_age_ms = max(0.0, (time.monotonic() - cap_ts) * 1000.0)
+            if self._source_fps > 1.0:
+                fps_est = self._source_fps
+            if media_ts is not None and np.isfinite(media_ts):
+                ts = float(media_ts)
+            else:
+                ts = f_idx / max(fps_est, 1.0)
+            if prev_proc_ts is not None:
+                if ts <= prev_proc_ts:
+                    ts = prev_proc_ts + (stride / max(fps_est, 1.0))
+                dt_media = ts - prev_proc_ts
+                if 1e-3 < dt_media < 1.0:
+                    inst_fps = stride / dt_media
+                    if 1.0 < inst_fps <= 240.0:
+                        fps_est = self._source_fps if self._source_fps > 1.0 else (0.85 * fps_est + 0.15 * inst_fps)
+            prev_proc_ts = ts
+            try:
+                if hasattr(detector, "fps"):
+                    detector.fps = fps_est
+                if hasattr(detector, "current_fps"):
+                    detector.current_fps = fps_est
+            except Exception:
+                pass
+            try:
+                annotated, conflicts = detector.process_frame(frame, timestamp=ts)
+            except Exception as exc:
+                self._set_state("degraded", f"Frame error: {exc}")
+                continue
+
+            t_det = time.perf_counter()
+            # Enrich interactions with short-horizon trajectory prediction + lifecycle state
+            enriched: list[dict[str, Any]] = []
+            tracks_list = getattr(detector, "latest_tracks", [])
+            track_map = {int(t["id"]): t for t in tracks_list if isinstance(t, dict) and "id" in t}
+            ego_spd_mps = float(getattr(detector, "ego_speed_kmh", 0.0) or 0.0) / 3.6
+            for c in conflicts:
+                id_a, id_b = int(c["id_a"]), int(c["id_b"])
+                ta = track_map.get(id_a, {})
+                tb = track_map.get(id_b, {})
+                if id_a in (EGO_TRACK_ID, -1) and "x" not in ta:
+                    ta = {"cls": "ego_vehicle", "x": 0.0, "y": 0.0, "vx": 0.0, "vy": ego_spd_mps, "speed": ego_spd_mps}
+                if id_b in (EGO_TRACK_ID, -1) and "x" not in tb:
+                    tb = {"cls": "ego_vehicle", "x": 0.0, "y": 0.0, "vx": 0.0, "vy": ego_spd_mps, "speed": ego_spd_mps}
+                pred = None
+                if "x" in ta and "y" in ta and "x" in tb and "y" in tb:
+                    pred = predict_pair_interaction(ta, tb, horizon_s=2.0)
+                enriched.append({
+                    **c,
+                    "confidence": float(c.get("confidence", 0.78)),
+                    "uncertainty_m": float(c.get("uncertainty_m", 0.85)),
+                    "cls_a": ta.get("cls", "car"),
+                    "cls_b": tb.get("cls", "car"),
+                    "prediction": pred,
+                })
+
+            warn_res = self._warning_engine.step(ts, enriched, frame_idx=f_idx)
+            t_risk = time.perf_counter()
+
+            ok_enc, jpg = cv2.imencode(".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+            proc_ms = (t_det - t0) * 1000.0
+            risk_ms = (t_risk - t_det) * 1000.0
+            total_ms = frame_age_ms + proc_ms + risk_ms
+            proc_fps = 1000.0 / max(proc_ms + risk_ms, 1.0)
+
+            with self._lock:
+                if ok_enc:
+                    self._latest_jpeg = jpg.tobytes()
+                    self._frame_seq += 1
+                    self._frame_cond.notify_all()
+                recent_new = [
+                    {
+                        "frame": f_idx,
+                        "id_a": int(c["id_a"]),
+                        "id_b": int(c["id_b"]),
+                        "risk": round(float(c["risk"]), 1),
+                        "level": str(c["level"]),
+                        "ttc": round(float(c["ttc"]), 2) if np.isfinite(float(c.get("ttc", float("inf")))) else None,
+                        "distance": round(float(c.get("distance", 0.0)), 2),
+                        "delta_v_kmh": round(float(c.get("delta_v_kmh", 0.0)), 1),
+                        "vru_involved": bool(c.get("vru_involved", False)),
+                    }
+                    for c in conflicts[:10]
+                ]
+                prev_recent = self.status.get("recent_conflicts", [])
+                self.status.update({
+                    "state": "degraded" if (compute["degraded"] or frame_age_ms > 500.0) else "running",
+                    "processing_fps": round(proc_fps, 1),
+                    "frame": f_idx,
+                    "frame_age_ms": round(frame_age_ms, 1),
+                    "detect_track_ms": round(proc_ms, 1),
+                    "risk_ms": round(risk_ms, 1),
+                    "end_to_end_latency_ms": round(total_ms, 1),
+                    "vehicles": len(tracks_list),
+                    "alerts": len(warn_res["active_warnings"]),
+                    "ego_speed_kmh": getattr(detector, "ego_speed_kmh", None),
+                    "camera_mode": str(getattr(detector, "camera_mode", "static")),
+                    "tracks": tracks_list[:15],
+                    "active_warnings": warn_res["active_warnings"],
+                    "recent_conflicts": (recent_new + prev_recent)[:15] if recent_new else prev_recent,
+                })
+
+        if self.status["state"] not in ("failed", "stopped"):
+            self._set_state("stopped")
+
+    def wait_next_jpeg(self, last_seq: int, timeout_s: float = 2.0) -> tuple[int, bytes | None]:
+        with self._frame_cond:
+            if self._frame_seq == last_seq and not self._stop_event.is_set():
+                self._frame_cond.wait(timeout=timeout_s)
+            return self._frame_seq, self._latest_jpeg
+
+    def acknowledge_warning(self, warning_id: str, new_state: str = "acknowledged") -> dict[str, Any] | None:
+        return self._warning_engine.acknowledge(warning_id, new_state=new_state)
+
+    def snapshot(self, include_lists: bool = True) -> dict[str, Any]:
+        with self._lock:
+            out = {k: v for k, v in self.status.items() if k != "error_history"}
+            out["error_history"] = list(self.status["error_history"])
+            if not include_lists:
+                out.pop("tracks", None)
+                out.pop("active_warnings", None)
+                out.pop("recent_conflicts", None)
+            return out
+
+
+class CameraManager:
+    """Registry and lifecycle orchestrator for multiple isolated simultaneous cameras."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._sessions: dict[str, CameraSession] = {}
+
+    def start_camera(
+        self,
+        camera_id: str,
+        *,
+        source: str | int,
+        name: str = "",
+        source_type: str = "file",
+        intersection_id: str = "",
+        mode: str = "balanced",
+        tracker: str | None = None,
+        loop_file: bool = False,
+        max_frames: int = 30000,
+        allow_private_network: bool | None = None,
+        detector_factory: Callable[..., Any] | None = None,
+    ) -> CameraSession:
+        with self._lock:
+            old = self._sessions.get(camera_id)
+            if old is not None:
+                old.stop()
+            sess = CameraSession(
+                camera_id,
+                source=source,
+                name=name,
+                source_type=source_type,
+                intersection_id=intersection_id,
+                mode=mode,
+                tracker=tracker,
+                loop_file=loop_file,
+                max_frames=max_frames,
+                allow_private_network=allow_private_network,
+                detector_factory=detector_factory,
+            )
+            self._sessions[camera_id] = sess
+        sess.start()
+        return sess
+
+    def stop_camera(self, camera_id: str) -> bool:
+        with self._lock:
+            sess = self._sessions.get(camera_id)
+        if sess is None:
+            return False
+        sess.stop()
+        return True
+
+    def stop_all(self) -> None:
+        with self._lock:
+            items = list(self._sessions.values())
+        for sess in items:
+            sess.stop()
+
+    def get_session(self, camera_id: str) -> CameraSession | None:
+        with self._lock:
+            return self._sessions.get(camera_id)
+
+    def list_statuses(self) -> list[dict[str, Any]]:
+        db_cams = {c["id"]: c for c in list_cameras()}
+        with self._lock:
+            for cid, sess in self._sessions.items():
+                snap = sess.snapshot()
+                if cid in db_cams:
+                    db_cams[cid].update(snap)
+                else:
+                    db_cams[cid] = snap
+        return list(db_cams.values())
+
+
+GLOBAL_CAMERA_MANAGER = CameraManager()

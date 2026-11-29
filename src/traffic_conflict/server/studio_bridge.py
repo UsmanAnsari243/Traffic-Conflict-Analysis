@@ -166,23 +166,23 @@ def compute_calibration_diagnostics(report: dict[str, Any]) -> dict[str, Any]:
     has_manual_calib = not auto_calib and ("no camera calibration supplied" not in warn_joined)
 
     if has_manual_calib:
-        calib_status = "Manual 4-Point Homography"
+        calib_status = str(report.get("calibration_status") or "Manual 4-Point Homography")
         calib_mode = "manual_4pt_homography"
-        depth_conf = 0.92
-        ground_validity = "Verified Ground Quad (High Metric Fidelity)"
-        base_unc_m = 0.35
+        default_depth_conf = 0.92
+        ground_validity = str(report.get("ground_plane_validity") or "Verified Ground Quad (High Metric Fidelity)")
+        default_unc_m = 0.35
     elif auto_calib:
-        calib_status = "Auto Vanishing-Point Homography"
+        calib_status = str(report.get("calibration_status") or "Auto Vanishing-Point Homography")
         calib_mode = "auto_vp_pinhole"
-        depth_conf = 0.78
-        ground_validity = "Auto-Estimated Horizon & Lane Scale (Valid Planar Approximation)"
-        base_unc_m = 0.85
+        default_depth_conf = 0.78
+        ground_validity = str(report.get("ground_plane_validity") or "Auto-Estimated Horizon & Lane Scale (Valid Planar Approximation)")
+        default_unc_m = 0.85
     else:
-        calib_status = "Default Perspective Prior"
+        calib_status = str(report.get("calibration_status") or "Default Perspective Prior")
         calib_mode = "default_perspective_prior"
-        depth_conf = 0.58
-        ground_validity = "Unverified Generic Perspective (Approximate Scale)"
-        base_unc_m = 1.45
+        default_depth_conf = 0.58
+        ground_validity = str(report.get("ground_plane_validity") or "Unverified Generic Perspective (Approximate Scale)")
+        default_unc_m = 1.45
 
     camera_mode = str(report.get("camera") or "static").lower()
     ego_motion = str(report.get("ego_motion") or "none").lower()
@@ -190,21 +190,40 @@ def compute_calibration_diagnostics(report: dict[str, Any]) -> dict[str, Any]:
     is_vfr = bool(report.get("vfr", False))
 
     if camera_mode == "static" or ego_motion == "static_camera":
-        ego_conf = 0.96
-        cam_stability = "Locked Static Camera (High Stability)" if not is_vfr else "Static Camera (VFR Timestamp Jitter)"
+        default_ego_conf = 0.96
+        default_cam_stability = "Locked Static Camera (High Stability)" if not is_vfr else "Static Camera (VFR Timestamp Jitter)"
     elif ego_motion == "visual_odometry":
-        ego_conf = 0.82 if ego_speed is not None else 0.74
-        cam_stability = f"Moving Host Compensated (~{ego_speed} km/h Optical Odometry)" if ego_speed is not None else "Moving Camera (Visual Odometry Active)"
+        default_ego_conf = 0.82 if ego_speed is not None else 0.74
+        default_cam_stability = f"Moving Host Compensated (~{ego_speed} km/h Optical Odometry)" if ego_speed is not None else "Moving Camera (Visual Odometry Active)"
     elif ego_motion == "parked_reference":
-        ego_conf = 0.72
-        cam_stability = f"Moving Host (~{ego_speed} km/h via Parked Vehicle Ref)" if ego_speed is not None else "Moving Camera (Parked Reference)"
+        default_ego_conf = 0.72
+        default_cam_stability = f"Moving Host (~{ego_speed} km/h via Parked Vehicle Ref)" if ego_speed is not None else "Moving Camera (Parked Reference)"
     else:
-        ego_conf = 0.68
-        cam_stability = "Moving Camera (Odometry Fallback — Camera-Relative Kinematics)"
+        default_ego_conf = 0.68
+        default_cam_stability = "Moving Camera (Odometry Fallback — Camera-Relative Kinematics)"
 
     if is_vfr:
-        ego_conf = round(max(0.45, ego_conf - 0.08), 2)
-        depth_conf = round(max(0.45, depth_conf - 0.06), 2)
+        default_ego_conf = round(max(0.45, default_ego_conf - 0.08), 2)
+        default_depth_conf = round(max(0.45, default_depth_conf - 0.06), 2)
+
+    rep_ego_conf = _rnd(report.get("ego_motion_confidence"), 2)
+    rep_depth_conf = _rnd(report.get("depth_confidence"), 2)
+    ego_conf = rep_ego_conf if (rep_ego_conf is not None and 0.0 < rep_ego_conf <= 1.0) else default_ego_conf
+    depth_conf = rep_depth_conf if (rep_depth_conf is not None and 0.0 < rep_depth_conf <= 1.0) else default_depth_conf
+    cam_stability = str(report.get("camera_stability") or default_cam_stability)
+
+    ev_unc_vals = [
+        float(e["uncertainty_m"])
+        for e in (report.get("events") or [])
+        if isinstance(e, dict) and _rnd(e.get("uncertainty_m"), 3) is not None and float(e["uncertainty_m"]) > 0
+    ]
+    rep_base_unc = _rnd(report.get("baseline_uncertainty_m"), 2)
+    if rep_base_unc is not None and rep_base_unc > 0:
+        base_unc_m = rep_base_unc
+    elif ev_unc_vals:
+        base_unc_m = round(float(np.median(ev_unc_vals)), 2)
+    else:
+        base_unc_m = default_unc_m
 
     bev_tracks = (report.get("bev_map") or {}).get("tracks") or []
     valid_tracks = int(report.get("vehicles_analyzed") or len([t for t in bev_tracks if not t.get("is_ego")]))
@@ -304,18 +323,20 @@ def _build_traj_from_report_bev(report: dict[str, Any]) -> list[dict[str, Any]]:
     return traj_rows
 
 
-def _factors_from_primary(report: dict[str, Any], ev_dict: dict[str, Any]) -> tuple[str, dict[str, float]]:
-    """Extract per-event SHAP factor dictionary from event or report-level `primary_factors`."""
+def _factors_from_primary(report: dict[str, Any], ev_dict: dict[str, Any]) -> tuple[str, dict[str, float], str]:
+    """Extract per-event SHAP factor dictionary and attribution source from event or report-level `primary_factors`."""
     if isinstance(ev_dict.get("shap_factors"), dict) and ev_dict["shap_factors"]:
         fac = _parse_factors_str(ev_dict["shap_factors"])
         if fac:
             top_k = max(fac, key=fac.get)
-            return top_k, fac
+            ev_dict["attribution_source"] = "tree_shap"
+            return top_k, fac, "tree_shap"
     if isinstance(ev_dict.get("factors"), (dict, str)) and ev_dict.get("factors"):
         fac = _parse_factors_str(ev_dict["factors"])
         if fac:
             top_k = max(fac, key=fac.get)
-            return top_k, fac
+            ev_dict["attribution_source"] = "tree_shap"
+            return top_k, fac, "tree_shap"
 
     out: dict[str, float] = {}
     for item in (report.get("primary_factors") or []):
@@ -328,22 +349,27 @@ def _factors_from_primary(report: dict[str, Any], ev_dict: dict[str, Any]) -> tu
         if feat:
             out[feat] = round(pct / 25.0, 3)
 
+    if out:
+        primary = max(out, key=out.get)
+        ev_dict["attribution_source"] = "tree_shap"
+        return primary, out, "tree_shap"
+
+    if ev_dict.get("min_ttc") is not None and float(ev_dict["min_ttc"]) < 1.5:
+        out["ttc_capped"] = 1.85
+    if ev_dict.get("ttc_obb") is not None and float(ev_dict["ttc_obb"]) < 1.5:
+        out["ttc_obb_capped"] = 1.65
+    if ev_dict.get("psd") is not None and float(ev_dict["psd"]) < 1.2:
+        out["psd"] = 1.25
+    if ev_dict.get("distance_m") is not None and float(ev_dict["distance_m"]) < 8.0:
+        out["distance"] = 1.10
+    if ev_dict.get("closing_speed_kmh") is not None and float(ev_dict["closing_speed_kmh"]) > 15.0:
+        out["closing_speed"] = 0.95
     if not out:
-        if ev_dict.get("min_ttc") is not None and float(ev_dict["min_ttc"]) < 1.5:
-            out["ttc_capped"] = 1.85
-        if ev_dict.get("ttc_obb") is not None and float(ev_dict["ttc_obb"]) < 1.5:
-            out["ttc_obb_capped"] = 1.65
-        if ev_dict.get("psd") is not None and float(ev_dict["psd"]) < 1.2:
-            out["psd"] = 1.25
-        if ev_dict.get("distance_m") is not None and float(ev_dict["distance_m"]) < 8.0:
-            out["distance"] = 1.10
-        if ev_dict.get("closing_speed_kmh") is not None and float(ev_dict["closing_speed_kmh"]) > 15.0:
-            out["closing_speed"] = 0.95
-        if not out:
-            out["distance"] = 0.85
+        out["distance"] = 0.85
 
     primary = max(out, key=out.get) if out else "ttc_capped"
-    return primary, out
+    ev_dict["attribution_source"] = "kinematic_rule_estimate"
+    return primary, out, "kinematic_rule_estimate"
 
 
 def convert_video_report_to_studio_dashboard(
@@ -518,8 +544,11 @@ def convert_video_report_to_studio_dashboard(
         if csv_row.get("factors"):
             fac_dict = _parse_factors_str(csv_row["factors"])
             prim_fac = str(csv_row.get("primary_factor") or (max(fac_dict, key=fac_dict.get) if fac_dict else "ttc_capped"))
+            attr_src = "tree_shap" if fac_dict else "kinematic_rule_estimate"
         else:
-            prim_fac, fac_dict = _factors_from_primary(report, ev)
+            res_fac = _factors_from_primary(report, ev)
+            prim_fac, fac_dict = res_fac[0], res_fac[1]
+            attr_src = res_fac[2] if len(res_fac) > 2 else str(ev.get("attribution_source") or "kinematic_rule_estimate")
 
         # Trajectory window for this event
         traj_window = [
@@ -594,6 +623,7 @@ def convert_video_report_to_studio_dashboard(
             "reason": reason,
             "primary_factor": prim_fac,
             "factors": fac_dict,
+            "attribution_source": attr_src,
             "counterfactual": ev_cfs,
             "trajectory_window": traj_window,
         }
@@ -667,7 +697,10 @@ def convert_video_report_to_studio_dashboard(
         "conflicts_per_min": round(n_events / max(duration_s / 60.0, 0.1), 1),
         "closest_ttc": closest_ttc,
         "median_risk": median_risk,
-        "peak_risk": _rnd(report.get("accident_probability"), 1) or 0.0,
+        "peak_risk": _rnd(report.get("surrogate_conflict_score", report.get("accident_probability")), 1) or 0.0,
+        "surrogate_conflict_score": _rnd(report.get("surrogate_conflict_score", report.get("accident_probability")), 1) or 0.0,
+        "accident_probability": _rnd(report.get("accident_probability", report.get("surrogate_conflict_score")), 1) or 0.0,
+        "score_semantics": str(report.get("score_semantics") or "calibrated_surrogate_conflict_score"),
         "overall_rating": str(report.get("overall_rating") or "SAFE"),
         "top_type": top_type,
         "when": {
@@ -834,46 +867,82 @@ def convert_video_report_to_studio_dashboard(
     else:
         whatif_slice = {"empty": True, "n": 0}
 
-    # 6. Build `compare` slice: Real Uploaded Video Audit alongside SUMO benchmark scenarios (if available)
-    base_cmp = (baseline_dashboard or {}).get("compare") or {}
-    base_per_scen = list(base_cmp.get("per_scenario") or [])
-    base_runs = list(base_cmp.get("runs") or [])
+    # 6. Build `compare` slice strictly from real analyzed videos on disk (no synthetic SUMO comparisons)
+    per_scenario: list[dict[str, Any]] = []
+    runs_list: list[dict[str, Any]] = []
 
-    real_scen_entry = {
-        "scenario": "real_video",
-        "name": f"Real Video ({clean_name[:22]})",
-        "events": float(n_events),
-        "high": float(n_high),
-        "medium": float(n_events - n_high),
-        "median_risk": float(median_risk),
-        "runs": 1,
-        "sumo": None,
-    }
-    per_scenario = [real_scen_entry] + [p for p in base_per_scen if p.get("scenario") != "real_video"]
+    other_reports: list[dict[str, Any]] = []
+    if OUT_ROOT.is_dir():
+        for rep_p in sorted(OUT_ROOT.glob("*/report.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+            try:
+                other = json.loads(rep_p.read_text(encoding="utf-8"))
+                oid = str(other.get("job_id") or rep_p.parent.name)
+                if oid != job_id:
+                    other_reports.append(other)
+            except Exception:
+                continue
+
+    for rep_item, is_lead in [(report, True)] + [(o, False) for o in other_reports]:
+        oid = str(rep_item.get("job_id") or "video")
+        oname = _clean_display_name(str(rep_item.get("video_filename") or oid))
+        oevs = rep_item.get("events") or []
+        on_ev = int(n_events if is_lead else (rep_item.get("total_conflicts") if rep_item.get("total_conflicts") is not None else len(oevs)))
+        if is_lead:
+            on_hi = n_high
+            omed = median_risk
+        else:
+            orisks = [float(x.get("risk_score") or x.get("risk_peak") or 0.0) for x in oevs]
+            on_hi = sum(
+                1
+                for x in oevs
+                if str(x.get("risk_level") or "").lower().startswith("high")
+                or float(x.get("risk_score") or x.get("risk_peak") or 0.0) >= LEVEL_CUTS["high"]
+            )
+            omed = round(float(np.median(orisks)), 0) if orisks else round(float(rep_item.get("accident_probability") or 0.0), 0)
+
+        per_scenario.append({
+            "scenario": oid,
+            "job_id": oid,
+            "name": oname[:26],
+            "events": float(on_ev),
+            "high": float(on_hi),
+            "medium": float(max(0, on_ev - on_hi)),
+            "median_risk": float(omed),
+            "runs": 1,
+            "peak_risk": _rnd(rep_item.get("accident_probability"), 1) or 0.0,
+            "rating": str(rep_item.get("overall_rating") or "SAFE"),
+            "vehicles": int(rep_item.get("vehicles_analyzed") or 0),
+        })
+        runs_list.append({
+            "job_id": oid,
+            "scenario": oid,
+            "name": oname,
+            "scene": oname,
+            "events": on_ev,
+            "high": on_hi,
+            "medium": max(0, on_ev - on_hi),
+            "median_risk": omed,
+            "peak_risk": _rnd(rep_item.get("accident_probability"), 1) or 0.0,
+            "rating": str(rep_item.get("overall_rating") or "SAFE"),
+            "vehicles": int(rep_item.get("vehicles_analyzed") or 0),
+            "duration_s": _rnd(rep_item.get("video_duration_s"), 1) or 0.0,
+        })
+
     share_list = [
         {
             "name": p["name"],
-            "share": round((float(p["high"]) / float(p["events"])) * 100.0, 1) if float(p.get("events") or 0) > 0 else 0.0,
+            "share": round((float(p["high"]) / float(p["events"])) * 100.0, 1) if float(p["events"] or 0) > 0 else 0.0,
         }
         for p in per_scenario
     ]
     share_list.sort(key=lambda x: x["share"], reverse=True)
 
-    real_run_entry = {
-        "scenario": "Real Video Audit",
-        "scene": f"{clean_name} ({job_id})",
-        "events": n_events,
-        "high": n_high,
-        "medium": max(0, n_events - n_high),
-        "median_risk": median_risk,
-        "sumo": None,
-    }
     compare_slice = {
-        "summary": base_cmp.get("summary"),
+        "summary": None,
         "lead": 0,
         "per_scenario": per_scenario,
         "share": share_list,
-        "runs": [real_run_entry] + base_runs,
+        "runs": runs_list,
     }
 
     # 7. Build `evidence` slice: preserve held-out benchmark evidence and attach real video calibration & audit telemetry
@@ -920,6 +989,8 @@ def convert_video_report_to_studio_dashboard(
         "device": device,
         "overall_rating": str(report.get("overall_rating") or "SAFE"),
         "accident_probability": _rnd(report.get("accident_probability"), 1) or 0.0,
+        "surrogate_conflict_score": _rnd(report.get("surrogate_conflict_score", report.get("accident_probability")), 1) or 0.0,
+        "score_semantics": str(report.get("score_semantics") or "calibrated_surrogate_conflict_score"),
         "total_conflicts": n_events,
         "vehicles_analyzed": vehicles_analyzed,
         "annotated_video_url": report.get("annotated_video_url") or f"/outputs/{job_id}/annotated.mp4",
@@ -928,6 +999,9 @@ def convert_video_report_to_studio_dashboard(
 
     kpis_block = {
         "peak_risk_pct": _rnd(report.get("accident_probability"), 1) or 0.0,
+        "surrogate_conflict_score": _rnd(report.get("surrogate_conflict_score", report.get("accident_probability")), 1) or 0.0,
+        "accident_probability": _rnd(report.get("accident_probability"), 1) or 0.0,
+        "score_semantics": str(report.get("score_semantics") or "calibrated_surrogate_conflict_score"),
         "overall_rating": str(report.get("overall_rating") or "SAFE"),
         "total_conflicts": n_events,
         "high_risk_conflicts": n_high,
