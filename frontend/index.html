@@ -12,10 +12,11 @@
   <link rel="stylesheet" href="assets/css/app.css" />
 </head>
 <body>
+  <a class="skip-link" href="#main">Skip to main content</a>
   <div class="app">
     <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
 
-    <aside class="sidebar" id="sidebar" aria-label="Navigation drawer">
+    <aside class="sidebar" id="sidebar" role="dialog" aria-modal="true" aria-label="Navigation drawer" aria-hidden="true">
       <div class="drawer-head">
         <div class="brand-lockup">
           <div class="brand-mark" aria-hidden="true">
@@ -26,8 +27,8 @@
           </div>
           <span class="brand-name">Traffic AI</span>
         </div>
-        <button type="button" class="icon-btn drawer-close" id="drawer-close" aria-label="Close navigation">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        <button type="button" class="icon-btn drawer-close" id="drawer-close" aria-label="Close navigation drawer">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
       </div>
 
@@ -41,12 +42,12 @@
       </div>
     </aside>
 
-    <div class="workspace">
+    <div class="workspace" id="workspace">
       <header class="topbar-shell" id="header-top">
         <div class="topbar">
           <div class="topbar-left">
-            <button type="button" class="icon-btn pill-menu-btn" id="menu-btn" aria-label="Toggle workspace menu">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
+            <button type="button" class="icon-btn pill-menu-btn" id="menu-btn" aria-label="Open workspace menu" aria-expanded="false" aria-controls="sidebar">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
             </button>
             <a class="top-brand" href="#/overview" aria-label="Traffic Conflict AI Overview">
               <span class="top-brand-mark" aria-hidden="true">
@@ -63,8 +64,8 @@
 
           <div class="topbar-right">
             <a class="btn btn-primary btn-pill top-cta" id="top-upload-cta" href="#/upload">
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-              Analyze Video
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+              <span>Analyze Video</span>
             </a>
           </div>
         </div>
@@ -72,24 +73,23 @@
 
       <div class="context-strip" id="context-strip">
         <div class="context-inner">
-          <div class="context-left">
-            <span class="context-status" id="header-status">Engine Ready</span>
-          </div>
-
           <div class="provenance-bar" id="provenance-bar" role="region" aria-label="Active Studio Dataset Provenance">
             <div class="provenance-main">
-              <span class="provenance-tag" id="provenance-tag">SYNTHETIC SIMULATION BASELINE (SUMO 4-Leg Intersection)</span>
+              <span class="context-status" id="header-status" title="Local inference server status">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                <span id="header-status-text">Engine Ready</span>
+              </span>
+              <span class="provenance-sep" aria-hidden="true"></span>
+              <span class="provenance-tag" id="provenance-tag">Real-Video Workspace</span>
               <div class="provenance-badges" id="provenance-badges"></div>
             </div>
             <div class="provenance-actions">
+              <label for="studio-video-select" class="prov-select-lbl">Active Footage</label>
               <div class="select-wrap select-compact" id="studio-video-picker-wrap">
-                <select id="studio-video-select" aria-label="Switch Studio Dataset to Analyzed Video">
-                  <option value="">Switch to analyzed video…</option>
+                <select id="studio-video-select" aria-label="Switch active analyzed video clip">
+                  <option value="">Select analyzed video…</option>
                 </select>
               </div>
-              <button type="button" class="btn btn-secondary btn-sm" id="reset-baseline-btn" style="display:none">
-                Reset to SUMO Simulation Baseline
-              </button>
             </div>
           </div>
 
@@ -103,11 +103,13 @@
         </div>
       </div>
 
-      <main class="main" id="main">
-        <div class="view" id="view" role="region" aria-live="polite"></div>
+      <main class="main" id="main" tabindex="-1">
+        <div class="view" id="view" role="region" aria-live="polite" aria-label="Active workspace view"></div>
       </main>
     </div>
   </div>
+
+  <div class="toast-region" id="toast-region" role="status" aria-live="polite" aria-atomic="true"></div>
 
   <script src="assets/vendor/echarts.min.js"></script>
   <script type="module" src="assets/js/app.js"></script>

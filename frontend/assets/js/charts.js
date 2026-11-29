@@ -1,14 +1,14 @@
 // ECharts option builders using the warm parchment 60-30-10 color system (zero gradients).
 const C = {
   accent: "#D96B18",        // primary warm burnt amber data series
-  accentStrong: "#C25A0E",  // highlight terracotta
+  accentStrong: "#B8520A",  // highlight terracotta (AA contrast)
   accentSoft: "rgba(217, 107, 24, 0.14)",
   high: "#C8282D",
-  medium: "#D97706",
+  medium: "#B85D00",
   good: "#1F7A3E",
   ink: "#1A1816",
-  ink2: "#4A433C",
-  muted: "#7C7167",
+  ink2: "#433C35",
+  muted: "#665B51",
   grid: "#EDE4DA",
   line: "#D9CABC",
   road: "#C9BCA9",
@@ -33,8 +33,12 @@ const nameStyle = { color: C.muted, fontSize: 11.5, fontFamily: FONT };
 const registry = new WeakMap();
 const roRegistry = new WeakMap();
 
-export function render(el, option, height = 280) {
+export function render(el, option, height = 280, label = "") {
   el.style.height = `${height}px`;
+  if (label && !el.getAttribute("aria-label")) {
+    el.setAttribute("role", "img");
+    el.setAttribute("aria-label", label);
+  }
   let chart = registry.get(el);
   if (!chart || chart.isDisposed?.()) {
     chart = echarts.init(el, null, { renderer: "canvas" });

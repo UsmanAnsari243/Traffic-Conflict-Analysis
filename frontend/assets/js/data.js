@@ -1,5 +1,5 @@
 // Shared state & Unified Studio Data Architecture.
-// Supports both the SUMO 4-Leg Intersection Simulation Baseline and any analyzed Real Video Audit
+// Supports both the held-out SUMO Test Split Baseline and any analyzed Real Video Audit
 // loaded into the Studio Dashboard (via /api/videos/{job_id}/studio or 1:1 client-side transformer).
 
 const TTC_DANGER = 1.5;
@@ -66,8 +66,8 @@ export async function loadData() {
   const baseline = await res.json();
   if (!baseline.data_source) {
     baseline.data_source = {
-      source_type: "synthetic_sumo",
-      label: "SYNTHETIC SIMULATION BASELINE (SUMO 4-Leg Intersection)",
+      source_type: "real_video_workspace",
+      label: "NO REAL VIDEO LOADED — Analyze or Select Real Footage",
     };
   }
   state.baselineDashboard = baseline;
@@ -77,6 +77,21 @@ export async function loadData() {
   const scList = state.data.scenes || [];
   const withEvents = scList.find((s) => s.events > 0) || scList[0];
   state.sceneId = withEvents ? withEvents.id : null;
+
+  // Real-Video-First: immediately promote the newest analyzed real video if API has completed jobs
+  try {
+    const vidRes = await fetch("/api/videos", { cache: "no-store" });
+    if (vidRes.ok) {
+      const payload = await vidRes.json();
+      const completed = (payload.videos || []).filter((v) => (!v.status || v.status === "completed") && v.job_id);
+      if (completed.length > 0) {
+        await loadVideoIntoStudio(completed[0].job_id);
+        return state.data;
+      }
+    }
+  } catch {
+    /* offline or static mode without /api/videos */
+  }
   return state.data;
 }
 
@@ -505,6 +520,8 @@ export function convertVideoReportToStudioDashboard(report, baselineDashboard = 
       reason: e.reason,
     }));
 
+  const peakScore = _rnd(report.surrogate_conflict_score ?? report.accident_probability, 1) ?? 0;
+
   const overviewSlice = {
     n: nEvents,
     minutes: _rnd(Math.max(durationS / 60, 0.1), 1),
@@ -515,7 +532,8 @@ export function convertVideoReportToStudioDashboard(report, baselineDashboard = 
     conflicts_per_min: _rnd(nEvents / Math.max(durationS / 60, 0.1), 1),
     closest_ttc: closestTtc,
     median_risk: medianRisk,
-    peak_risk: _rnd(report.accident_probability, 1) ?? 0,
+    peak_risk: peakScore,
+    surrogate_conflict_score: peakScore,
     overall_rating: String(report.overall_rating || "SAFE"),
     top_type: topType,
     when: { minutes: minutesAxis, busiest: busiestMin, high: highPerMin, medium: medPerMin },
@@ -655,38 +673,42 @@ export function convertVideoReportToStudioDashboard(report, baselineDashboard = 
     };
   }
 
-  // Compare slice
-  const baseCmp = base.compare || {};
+  // Compare slice (strictly this real video run; multi-video comparisons load via /api/videos in compare.js)
   const realScenEntry = {
-    scenario: "real_video",
-    name: `Real Video (${cleanName.slice(0, 22)})`,
+    scenario: jobId,
+    job_id: jobId,
+    name: cleanName.slice(0, 26),
     events: nEvents,
     high: nHigh,
     medium: Math.max(0, nEvents - nHigh),
     median_risk: medianRisk,
     runs: 1,
-    sumo: null,
+    peak_risk: peakScore,
+    surrogate_conflict_score: peakScore,
+    rating: String(report.overall_rating || "SAFE"),
+    vehicles: vehiclesAnalyzed,
   };
-  const perScenario = [realScenEntry, ...(baseCmp.per_scenario || []).filter((p) => p.scenario !== "real_video")];
-  const shareList = perScenario
-    .map((p) => ({ name: p.name, share: p.events > 0 ? _rnd((p.high / p.events) * 100, 1) : 0 }))
-    .sort((a, b) => b.share - a.share);
   const compareSlice = {
-    summary: baseCmp.summary || null,
+    summary: null,
     lead: 0,
-    per_scenario: perScenario,
-    share: shareList,
+    per_scenario: [realScenEntry],
+    share: [{ name: realScenEntry.name, share: nEvents > 0 ? _rnd((nHigh / nEvents) * 100, 1) : 0 }],
     runs: [
       {
-        scenario: "Real Video Audit",
-        scene: `${cleanName} (${jobId})`,
+        job_id: jobId,
+        scenario: jobId,
+        name: cleanName,
+        scene: cleanName,
         events: nEvents,
         high: nHigh,
         medium: Math.max(0, nEvents - nHigh),
         median_risk: medianRisk,
-        sumo: null,
+        peak_risk: peakScore,
+        surrogate_conflict_score: peakScore,
+        rating: String(report.overall_rating || "SAFE"),
+        vehicles: vehiclesAnalyzed,
+        duration_s: _rnd(durationS, 1) ?? 0,
       },
-      ...(baseCmp.runs || []),
     ],
   };
 
@@ -702,7 +724,8 @@ export function convertVideoReportToStudioDashboard(report, baselineDashboard = 
       fps,
       vehicles_analyzed: vehiclesAnalyzed,
       total_conflicts: nEvents,
-      peak_risk: _rnd(report.accident_probability, 1) ?? 0,
+      peak_risk: peakScore,
+      surrogate_conflict_score: peakScore,
       overall_rating: String(report.overall_rating || "SAFE"),
       calibration_diagnostics: calibDiag,
       primary_factors: report.primary_factors || [],
@@ -720,7 +743,8 @@ export function convertVideoReportToStudioDashboard(report, baselineDashboard = 
     detector,
     device,
     overall_rating: String(report.overall_rating || "SAFE"),
-    accident_probability: _rnd(report.accident_probability, 1) ?? 0,
+    surrogate_conflict_score: peakScore,
+    accident_probability: peakScore,
     total_conflicts: nEvents,
     vehicles_analyzed: vehiclesAnalyzed,
     annotated_video_url: report.annotated_video_url || `/outputs/${jobId}/annotated.mp4`,
@@ -759,7 +783,7 @@ export function convertVideoReportToStudioDashboard(report, baselineDashboard = 
 }
 
 export const data = () => state.data;
-export const dataSource = () => state.data?.data_source || { source_type: "synthetic_sumo" };
+export const dataSource = () => state.data?.data_source || { source_type: "real_video_workspace" };
 export const isRealVideoMode = () => dataSource().source_type === "real_video";
 export const calibrationDiagnostics = () => state.data?.calibration_diagnostics || dataSource()?.calibration_diagnostics || null;
 export const scenes = () => (state.data ? state.data.scenes : []);

@@ -2,7 +2,7 @@
 // Traffic Engineering Telemetry, BEV Spatial Map, Synchronized Risk Timeline, EVT Crash Tail & Audit Comparator
 import { render, disposeAll, speedDistribution, flowTimeline, chartColors as C, chartFont } from "../charts.js";
 import { loadVideoIntoStudio, computeCalibrationDiagnostics } from "../data.js";
-import { pageHead, callout, kpis, sectionHead, pill, esc, meter, searchInput, enhanceTable, cleanDisplayName, upgradeAllControls } from "./ui.js";
+import { pageHead, callout, kpis, sectionHead, pill, esc, meter, searchInput, enhanceTable, cleanDisplayName, upgradeAllControls, showToast, apiRequest, setButtonBusy, askInlineConfirm } from "./ui.js";
 
 const STAGES = [
   { key: "ingest", label: "Upload & Ingest" },
@@ -40,121 +40,6 @@ function prettyCode(s) {
   return String(s || "")
     .replace(/_/g, " ")
     .replace(/\b\w/g, (ch) => ch.toUpperCase());
-}
-
-// Local 3x3 DLT homography solver (used strictly as offline fallback if /api/calibrate-preview is unreachable)
-function solveLinearSystem(A, b) {
-  const n = b.length;
-  const M = A.map((row, i) => [...row, b[i]]);
-  for (let col = 0; col < n; col++) {
-    let pivot = col;
-    for (let r = col + 1; r < n; r++) {
-      if (Math.abs(M[r][col]) > Math.abs(M[pivot][col])) pivot = r;
-    }
-    if (Math.abs(M[pivot][col]) < 1e-10) return null;
-    [M[col], M[pivot]] = [M[pivot], M[col]];
-    const div = M[col][col];
-    for (let j = col; j <= n; j++) M[col][j] /= div;
-    for (let r = 0; r < n; r++) {
-      if (r === col) continue;
-      const factor = M[r][col];
-      for (let j = col; j <= n; j++) M[r][j] -= factor * M[col][j];
-    }
-  }
-  return M.map((row) => row[n]);
-}
-
-function solveHomographyDLT(srcPts, dstPts) {
-  if (!srcPts || !dstPts || srcPts.length < 4 || dstPts.length < 4) return null;
-  const A = [];
-  const b = [];
-  for (let i = 0; i < 4; i++) {
-    const [x, y] = srcPts[i];
-    const [u, v] = dstPts[i];
-    A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]);
-    b.push(u);
-    A.push([0, 0, 0, x, y, 1, -v * x, -v * y]);
-    b.push(v);
-  }
-  const h = solveLinearSystem(A, b);
-  if (!h) return null;
-  return [
-    [h[0], h[1], h[2]],
-    [h[3], h[4], h[5]],
-    [h[6], h[7], 1.0],
-  ];
-}
-
-function projectPointH(H, pt) {
-  if (!H) return null;
-  const [x, y] = pt;
-  const w = H[2][0] * x + H[2][1] * y + H[2][2];
-  if (Math.abs(w) < 1e-9) return null;
-  return [
-    (H[0][0] * x + H[0][1] * y + H[0][2]) / w,
-    (H[1][0] * x + H[1][1] * y + H[1][2]) / w,
-  ];
-}
-
-function computeLocalCalibFallback({ pixel_pts, world_pts, zone_pts, tripwires_px, W, L }) {
-  const H = solveHomographyDLT(pixel_pts, world_pts);
-  const Hinv = solveHomographyDLT(world_pts, pixel_pts);
-  const xs = pixel_pts.map((p) => p[0]);
-  const ys = pixel_pts.map((p) => p[1]);
-  const x0 = Math.min(...xs), x1 = Math.max(...xs, x0 + 1);
-  const y0 = Math.min(...ys), y1 = Math.max(...ys, y0 + 1);
-
-  const mapPt = ([px, py]) => {
-    const p = projectPointH(H, [px, py]);
-    if (p && Number.isFinite(p[0]) && Number.isFinite(p[1])) {
-      return [+p[0].toFixed(2), +p[1].toFixed(2)];
-    }
-    return [
-      +(((px - x0) / (x1 - x0)) * W).toFixed(2),
-      +((1.0 - (py - y0) / (y1 - y0)) * L).toFixed(2),
-    ];
-  };
-
-  let reprojErr = null;
-  if (H) {
-    let sum = 0;
-    for (let i = 0; i < 4; i++) {
-      const est = projectPointH(H, pixel_pts[i]);
-      if (est) sum += Math.hypot(est[0] - world_pts[i][0], est[1] - world_pts[i][1]);
-    }
-    reprojErr = +(sum / 4).toFixed(3);
-  }
-
-  const gridLines = [];
-  if (Hinv) {
-    const nx = 4, ny = 5;
-    for (let i = 0; i <= nx; i++) {
-      const wx = (i / nx) * W;
-      const a = projectPointH(Hinv, [wx, 0]);
-      const b = projectPointH(Hinv, [wx, L]);
-      if (a && b) gridLines.push([a, b]);
-    }
-    for (let j = 0; j <= ny; j++) {
-      const wy = (j / ny) * L;
-      const a = projectPointH(Hinv, [0, wy]);
-      const b = projectPointH(Hinv, [W, wy]);
-      if (a && b) gridLines.push([a, b]);
-    }
-  }
-
-  return {
-    pixel_pts,
-    world_pts,
-    zone_world: zone_pts.length >= 3 ? zone_pts.map(mapPt) : null,
-    tripwires: tripwires_px.map((tw, idx) => ({
-      name: tw.name || `Gate ${idx + 1}`,
-      p1: mapPt(tw.p1),
-      p2: mapPt(tw.p2),
-    })),
-    grid_lines: gridLines,
-    reprojection_error_m: reprojErr,
-    fallback: true,
-  };
 }
 
 function formatDeviceTelemetry(rep) {
@@ -242,9 +127,9 @@ export function renderUpload(root) {
             <div style="font-size:12px;color:var(--muted)" id="mode-desc">${MODE_LABELS[analysisMode]}</div>
           </div>
           <div class="seg" id="mode-seg" role="group" aria-label="Analysis speed profile">
-            <button type="button" data-mode="fast">Fast</button>
-            <button type="button" data-mode="balanced" class="on">Balanced (BoT-SORT)</button>
-            <button type="button" data-mode="accurate">SOTA Multi-Scale</button>
+            <button type="button" data-mode="fast" aria-pressed="false">Fast</button>
+            <button type="button" data-mode="balanced" class="on" aria-pressed="true">Balanced (BoT-SORT)</button>
+            <button type="button" data-mode="accurate" aria-pressed="false">SOTA Multi-Scale</button>
           </div>
         </div>
 
@@ -262,18 +147,18 @@ export function renderUpload(root) {
             </label>
             <button type="button" class="btn btn-ghost btn-sm" id="calib-undo-btn">Undo Last</button>
             <button type="button" class="btn btn-ghost btn-sm" id="calib-clear">Clear Points</button>
-            <span id="calib-status" style="font-size:12px;color:var(--muted)">Automatic perspective &amp; class-width auto-scaling enabled</span>
+            <span id="calib-status" role="status" style="font-size:12px;color:var(--muted)">Automatic perspective &amp; class-width auto-scaling enabled</span>
           </div>
 
           <div class="calib-grid" id="calib-visual-grid" style="display:none">
             <div class="calib-canvas-wrap">
-              <canvas id="calib-canvas" width="640" height="360"></canvas>
+              <canvas id="calib-canvas" width="640" height="360" role="img" aria-label="Video frame 4-point perspective calibration canvas"></canvas>
             </div>
             <div class="calib-controls">
-              <div class="seg" id="calib-tool-seg">
-                <button type="button" data-tool="road" class="on">4 Road Corners</button>
-                <button type="button" data-tool="zone">Zone Polygon</button>
-                <button type="button" data-tool="tripwire">Tripwire Gate</button>
+              <div class="seg" id="calib-tool-seg" role="group" aria-label="Calibration drawing tool">
+                <button type="button" data-tool="road" class="on" aria-pressed="true">4 Road Corners</button>
+                <button type="button" data-tool="zone" aria-pressed="false">Zone Polygon</button>
+                <button type="button" data-tool="tripwire" aria-pressed="false">Tripwire Gate</button>
               </div>
               <div class="calib-guidance" id="calib-guidance">
                 Order: <b>1 Top-Left &rarr; 2 Top-Right &rarr; 3 Bottom-Right &rarr; 4 Bottom-Left</b> clockwise on road surface.
@@ -304,7 +189,7 @@ export function renderUpload(root) {
       </aside>
     </div>
 
-    <div id="progress-card" class="panel pad-lg" style="display:none;margin-bottom:20px">
+    <div id="progress-card" class="panel pad-lg" style="display:none;margin-bottom:20px" role="status" aria-live="polite">
       <div class="pipeline-head">
         <div class="pipeline-left">
           <div class="spinner" aria-hidden="true"></div>
@@ -319,7 +204,7 @@ export function renderUpload(root) {
         </div>
       </div>
 
-      <div class="progress-track">
+      <div class="progress-track" id="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Video analysis pipeline progress">
         <div id="progress-bar" class="progress-fill"></div>
       </div>
 
@@ -359,6 +244,7 @@ export function renderUpload(root) {
 
   const jobsList = root.querySelector("#jobs-list");
   const progressCard = root.querySelector("#progress-card");
+  const progressTrack = root.querySelector("#progress-track");
   const progressStep = root.querySelector("#progress-step");
   const progressSub = root.querySelector("#progress-sub");
   const progressElapsed = root.querySelector("#progress-elapsed");
@@ -367,12 +253,17 @@ export function renderUpload(root) {
   const reportContainer = root.querySelector("#report-container");
 
   let activeTimer = null;
+  let isUploading = false;
 
   modeSeg.addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-mode]");
     if (!btn) return;
     analysisMode = btn.dataset.mode;
-    modeSeg.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b === btn));
+    modeSeg.querySelectorAll("button").forEach((b) => {
+      const on = b === btn;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-pressed", String(on));
+    });
     modeDesc.textContent = MODE_LABELS[analysisMode] || MODE_LABELS.balanced;
   });
 
@@ -407,7 +298,11 @@ export function renderUpload(root) {
   function updateCalibTool(toolName) {
     calibState.tool = toolName;
     if (toolName !== "tripwire") calibState.pendingTripwirePt = null;
-    calibToolSeg?.querySelectorAll("button").forEach((el) => el.classList.toggle("on", el.dataset.tool === toolName));
+    calibToolSeg?.querySelectorAll("button").forEach((el) => {
+      const on = el.dataset.tool === toolName;
+      el.classList.toggle("on", on);
+      el.setAttribute("aria-pressed", String(on));
+    });
     if (calibGuidance) {
       if (toolName === "road") {
         calibGuidance.innerHTML = "Order: <b>1 Top-Left &rarr; 2 Top-Right &rarr; 3 Bottom-Right &rarr; 4 Bottom-Left</b> clockwise on road surface.";
@@ -708,7 +603,6 @@ export function renderUpload(root) {
     }
 
     let result = null;
-    let isOfflineFallback = false;
     try {
       const resp = await fetch("/api/calibrate-preview", {
         method: "POST",
@@ -717,9 +611,9 @@ export function renderUpload(root) {
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       result = await resp.json();
-    } catch {
-      isOfflineFallback = true;
-      result = computeLocalCalibFallback({ ...reqBody, W, L });
+    } catch (err) {
+      calibStatus.textContent = `Calibration API error (${err.message}). Start api_server.py to solve homography.`;
+      return null;
     } finally {
       if (calibApplyBtn) {
         calibApplyBtn.disabled = false;
@@ -749,15 +643,22 @@ export function renderUpload(root) {
     const errStr = calibState.reprojErrorM != null ? `, error ${calibState.reprojErrorM.toFixed(2)} m` : "";
     const gateStr = payload.tripwires?.length ? `, ${payload.tripwires.length} gate(s)` : "";
     const zoneStr = payload.zone_world ? ", zone mapped" : "";
-    const modeNote = isOfflineFallback ? " [local offline fallback]" : "";
-    calibStatus.textContent = `Homography H built (${W} m x ${L} m${errStr}${zoneStr}${gateStr})${modeNote}`;
+    calibStatus.textContent = `Homography H built (${W} m x ${L} m${errStr}${zoneStr}${gateStr})`;
     return payload;
   }
 
   calibApplyBtn?.addEventListener("click", async () => {
-    const built = await buildCalibPayloadFromVisual();
-    if (built && lastUploadMeta && calibRerunBtn) {
-      calibRerunBtn.style.display = "inline-flex";
+    setButtonBusy(calibApplyBtn, true, "Building…");
+    try {
+      const built = await buildCalibPayloadFromVisual();
+      if (built) {
+        showToast("Homography calibration JSON updated.", "good");
+        if (lastUploadMeta && calibRerunBtn) {
+          calibRerunBtn.style.display = "inline-flex";
+        }
+      }
+    } finally {
+      setButtonBusy(calibApplyBtn, false);
     }
   });
 
@@ -769,32 +670,54 @@ export function renderUpload(root) {
     } else if (calibJson.value.trim()) {
       try { built = JSON.parse(calibJson.value); } catch { built = null; }
     }
-    if (!built) return;
-    await launchAnalyzeJob(lastUploadMeta.job_id, lastUploadMeta.filename, built);
+    if (!built) {
+      showToast("Provide 4 valid road corners or valid calibration JSON before re-analyzing.", "warn");
+      return;
+    }
+    setButtonBusy(calibRerunBtn, true, "Queueing…");
+    try {
+      await launchAnalyzeJob(lastUploadMeta.job_id, lastUploadMeta.filename, built);
+    } finally {
+      setButtonBusy(calibRerunBtn, false);
+    }
   });
 
   if (calibFile) {
     calibFile.addEventListener("change", async () => {
       if (!calibFile.files.length) return;
       const text = await calibFile.files[0].text();
-      calibJson.value = text;
-      calibStatus.textContent = `Loaded ${calibFile.files[0].name}`;
+      try {
+        JSON.parse(text);
+        calibJson.value = text;
+        calibStatus.textContent = `Loaded ${calibFile.files[0].name}`;
+        showToast(`Loaded calibration JSON (${calibFile.files[0].name}).`, "good");
+      } catch {
+        calibStatus.textContent = `Invalid JSON syntax in ${calibFile.files[0].name}`;
+        showToast("Selected calibration file is not valid JSON.", "error");
+        calibFile.value = "";
+      }
     });
   }
 
   calibClear?.addEventListener("click", () => {
-    calibJson.value = "";
-    calibState.roadPts = [];
-    calibState.zonePts = [];
-    calibState.tripwiresPx = [];
-    calibState.pendingTripwirePt = null;
-    calibState.hoverPt = null;
-    calibState.gridLines = [];
-    calibState.reprojErrorM = null;
-    if (calibFile) calibFile.value = "";
-    if (calibState.img) drawCalibCanvas();
-    else updateCalibReadout();
-    calibStatus.textContent = "Automatic perspective & class-width auto-scaling enabled";
+    askInlineConfirm(calibClear, {
+      confirmLabel: "Confirm Clear",
+      onConfirm: () => {
+        calibJson.value = "";
+        calibState.roadPts = [];
+        calibState.zonePts = [];
+        calibState.tripwiresPx = [];
+        calibState.pendingTripwirePt = null;
+        calibState.hoverPt = null;
+        calibState.gridLines = [];
+        calibState.reprojErrorM = null;
+        if (calibFile) calibFile.value = "";
+        if (calibState.img) drawCalibCanvas();
+        else updateCalibReadout();
+        calibStatus.textContent = "Automatic perspective & class-width auto-scaling enabled";
+        showToast("Cleared manual calibration points.", "info");
+      },
+    });
   });
 
   browseBtn.addEventListener("click", (e) => {
@@ -828,9 +751,11 @@ export function renderUpload(root) {
   }
 
   function showProgress(step, pct, stageKey = "ingest", sub = "", elapsed = null) {
+    const roundedPct = Math.round(pct);
     progressCard.style.display = "block";
+    progressTrack?.setAttribute("aria-valuenow", String(Math.max(0, Math.min(100, roundedPct))));
     progressStep.textContent = step;
-    progressPct.textContent = `${Math.round(pct)}%`;
+    progressPct.textContent = `${roundedPct}%`;
     progressBar.style.width = `${Math.max(2, Math.min(100, pct))}%`;
     if (sub) progressSub.textContent = sub;
     if (elapsed != null) progressElapsed.textContent = `${Number(elapsed).toFixed(1)} s`;
@@ -838,9 +763,11 @@ export function renderUpload(root) {
   }
 
   function showError(msg) {
+    isUploading = false;
     progressCard.style.display = "none";
     disposeAll(reportContainer);
-    reportContainer.innerHTML = callout(`<span class="danger">Pipeline Error:</span> ${esc(msg)}`);
+    reportContainer.innerHTML = `<div role="alert">${callout(`<span class="danger">Pipeline Error:</span> ${esc(msg)}`)}</div>`;
+    showToast(msg, "error");
   }
 
   function uploadWithProgress(file) {
@@ -902,21 +829,30 @@ export function renderUpload(root) {
   }
 
   async function handleFileUpload(file) {
+    if (isUploading) {
+      showToast("An upload or pipeline job is already active. Wait for completion before starting another.", "warn");
+      return;
+    }
+
+    let calibration = null;
+    const rawCalib = calibJson?.value?.trim();
+    if (rawCalib) {
+      try {
+        calibration = JSON.parse(rawCalib);
+      } catch {
+        showError("Invalid calibration JSON syntax. Fix or clear the calibration field before uploading.");
+        return;
+      }
+    }
+
+    isUploading = true;
     if (activeTimer) clearInterval(activeTimer);
     disposeAll(reportContainer);
     reportContainer.innerHTML = "";
     showProgress(`Streaming ${file.name}...`, 2, "ingest", fmtBytes(file.size), 0);
 
     try {
-      let calibration = null;
-      const rawCalib = calibJson?.value?.trim();
-      if (rawCalib) {
-        try {
-          calibration = JSON.parse(rawCalib);
-        } catch {
-          throw new Error("Invalid calibration JSON syntax.");
-        }
-      } else if (calibState.roadPts.length === 4) {
+      if (!calibration && calibState.roadPts.length === 4) {
         calibration = await buildCalibPayloadFromVisual();
       }
 
@@ -950,17 +886,21 @@ export function renderUpload(root) {
         } else if (st.status === "completed") {
           clearInterval(activeTimer);
           activeTimer = null;
+          isUploading = false;
           showProgress("Finalizing audit report...", 100, "done", "Done", st.elapsed_s);
+          showToast("Video conflict audit complete.", "good");
           await fetchReport(jobId);
           loadRecentJobs();
         } else if (st.status === "failed") {
           clearInterval(activeTimer);
           activeTimer = null;
+          isUploading = false;
           showError(st.error || "Analysis pipeline failed");
         }
       } catch (err) {
         clearInterval(activeTimer);
         activeTimer = null;
+        isUploading = false;
         showError("Lost connection to analysis server: " + err.message);
       }
     }, 500);
@@ -994,7 +934,8 @@ export function renderUpload(root) {
       jobsList.innerHTML = jobs.map((j) => {
         const rating = String(j.overall_rating || j.status || "").toLowerCase();
         const badgeCls = rating.includes("high") ? "high" : rating.includes("med") ? "medium" : j.status === "processing" ? "info" : "good";
-        const pctLabel = j.accident_probability != null ? `${j.accident_probability}%` : (j.progress != null ? `${j.progress}%` : "—");
+        const jScore = j.surrogate_conflict_score ?? j.accident_probability;
+        const pctLabel = jScore != null ? `${jScore}%` : (j.progress != null ? `${j.progress}%` : "—");
         const isDone = !j.status || j.status === "completed";
         return `
           <div class="job-card-row">
@@ -1227,9 +1168,10 @@ export function renderUpload(root) {
   function renderReportHtml(rep) {
     disposeAll(reportContainer);
 
-    const isHigh = rep.accident_probability >= 60;
-    const isMed = rep.accident_probability >= 30;
-    const isLow = rep.accident_probability >= 10;
+    const peakConflictScore = rep.surrogate_conflict_score ?? rep.accident_probability ?? 0;
+    const isHigh = peakConflictScore >= 60;
+    const isMed = peakConflictScore >= 30;
+    const isLow = peakConflictScore >= 10;
     const levelCls = isHigh ? "high" : isMed ? "medium" : isLow ? "low" : "good";
 
     const ttcs = (rep.events || []).map((e) => e.min_ttc).filter((v) => v !== null && v !== undefined);
@@ -1262,16 +1204,20 @@ export function renderUpload(root) {
     }).join("");
 
     const kpiItems = [
-      { label: "Peak Risk Score", value: `<span class="num">${rep.accident_probability}%</span>`, note: "Calibrated ML probability", tone: isHigh ? "danger" : "" },
+      { label: "Peak Conflict Risk", value: `<span class="num">${peakConflictScore}%</span>`, note: "calibrated surrogate severity (non-crash probability)", tone: isHigh ? "danger" : "" },
       { label: "Critical Events", value: `<span class="num">${rep.total_conflicts}</span>`, note: "Near-miss incidents flagged" },
       { label: "Closest TTC", value: `<span class="num">${minTtc !== null ? minTtc + " s" : "—"}</span>`, note: "Danger below 1.5 s", tone: minTtc !== null && minTtc < 1.5 ? "danger" : "" },
       { label: "Peak Closing Speed", value: `<span class="num">${maxClosing !== null ? maxClosing + " km/h" : "—"}</span>`, note: rep.analysis_seconds ? `Analyzed in ${rep.analysis_seconds} s` : `${rep.vehicles_analyzed} road users` },
     ];
 
     const otherCompleted = recentJobsCache.filter((j) => j.job_id !== rep.job_id && j.status === "completed");
-    const compareOpts = otherCompleted.map((j) => `<option value="${esc(j.job_id)}">${esc(cleanDisplayName(j.video_filename || j.job_id))} (${j.accident_probability ?? 0}%)</option>`).join("");
+    const compareOpts = otherCompleted.map((j) => `<option value="${esc(j.job_id)}">${esc(cleanDisplayName(j.video_filename || j.job_id))} (${j.surrogate_conflict_score ?? j.accident_probability ?? 0}%)</option>`).join("");
 
     const diag = computeCalibrationDiagnostics(rep) || {};
+    const mountMeta = diag.camera_mount_type ? ` | Mount: ${diag.camera_mount_type}` : "";
+    const limitText = Array.isArray(diag.calibration_limitations)
+      ? diag.calibration_limitations.join("; ")
+      : (diag.calibration_limitations ? String(diag.calibration_limitations) : "");
     const baseUncM = Number(diag.baseline_uncertainty_m ?? 0.85);
     const baseConf = 0.5 * Number(diag.depth_confidence ?? 0.78) + 0.5 * Number(diag.ego_motion_confidence ?? 0.82);
 
@@ -1376,7 +1322,7 @@ export function renderUpload(root) {
             <div class="diag-card">
               <div class="diag-lbl">Calibration Status</div>
               <div class="diag-val">${esc(diag.calibration_status || "Auto VP Homography")}</div>
-              <div class="diag-sub">Mode: <code>${esc(diag.calibration_mode || "auto_vp_pinhole")}</code></div>
+              <div class="diag-sub">Mode: <code>${esc(diag.calibration_mode || "auto_vp_pinhole")}</code>${esc(mountMeta)}</div>
             </div>
             <div class="diag-card">
               <div class="diag-lbl">Ego-Motion Confidence</div>
@@ -1393,10 +1339,10 @@ export function renderUpload(root) {
               <div class="diag-val">${esc(diag.camera_stability || "Locked Static Camera")}</div>
               <div class="diag-sub">${diag.vfr_detected ? "VFR timestamp compensation" : "Constant frame rate stream"}</div>
             </div>
-            <div class="diag-card">
+            <div class="diag-card" ${limitText ? `title="${esc(limitText)}"` : ""}>
               <div class="diag-lbl">Ground-Plane Validity</div>
               <div class="diag-val">${esc(diag.ground_plane_validity || "Valid Planar Approximation")}</div>
-              <div class="diag-sub">${diag.valid_tracks ?? rep.vehicles_analyzed ?? 0} valid road-user tracks</div>
+              <div class="diag-sub">${diag.valid_tracks ?? rep.vehicles_analyzed ?? 0} valid road-user tracks${limitText ? ` — ${esc(limitText)}` : ""}</div>
             </div>
           </div>
         </div>
@@ -1464,7 +1410,7 @@ export function renderUpload(root) {
 
           <div style="display:flex;flex-direction:column;gap:14px">
             <div>
-              ${sectionHead("Primary Risk Drivers (TreeSHAP)", "Features pushing collision probability upward")}
+              ${sectionHead("Primary Risk Drivers (TreeSHAP)", "Features pushing surrogate conflict score upward")}
               <div class="shap-bar-list">
                 ${factorBars || `<div class="shap-item" style="color:var(--muted);font-size:13px">No conflict exceeded the alert threshold — nominal driving behavior.</div>`}
               </div>
@@ -1538,15 +1484,15 @@ export function renderUpload(root) {
             "Detected Conflict Events",
             "Click any row to seek video to the incident — complete SSM breakdown (Event Window Min TTC vs Instantaneous Frame TTC, MTTC, DRAC, PSD, Delta-V & Measurement Confidence / Uncertainty)",
             `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-              <div class="filter-pills" id="upload-sev-filter">
-                <button type="button" class="fpill on" data-lvl="all">All (${(rep.events || []).length})</button>
-                <button type="button" class="fpill" data-lvl="high">High</button>
-                <button type="button" class="fpill" data-lvl="medium">Medium</button>
+              <div class="filter-pills" id="upload-sev-filter" role="group" aria-label="Filter detected conflicts by severity">
+                <button type="button" class="fpill on" data-lvl="all" aria-pressed="true">All (${(rep.events || []).length})</button>
+                <button type="button" class="fpill" data-lvl="high" aria-pressed="false">High</button>
+                <button type="button" class="fpill" data-lvl="medium" aria-pressed="false">Medium</button>
               </div>
               ${searchInput("Search events…")}
             </div>`
           )}
-          <div class="table-wrap"><table class="data" id="upload-events-table">
+          <div class="table-wrap"><table class="data" id="upload-events-table" aria-label="Detected real-video conflict events">
             <thead>
               <tr>
                 <th>Peak Risk</th><th>Level</th><th>Road Users</th><th>Type</th>
@@ -1612,13 +1558,12 @@ export function renderUpload(root) {
       const tripwires = Array.isArray(calibObj?.tripwires) ? calibObj.tripwires : [];
       const zoneWorld = calibObj?.zone_world ?? rep.bev_map?.zone ?? null;
 
-      reanalyzeBtn.disabled = true;
-      reanalyzeBtn.textContent = "Recalculating...";
+      setButtonBusy(reanalyzeBtn, true, "Recalculating…");
       if (reanalyzeStatus) {
         reanalyzeStatus.style.display = "none";
       }
       try {
-        const resp = await fetch("/api/reanalyze-analytics", {
+        const data = await apiRequest("/api/reanalyze-analytics", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -1628,8 +1573,6 @@ export function renderUpload(root) {
             speed_limit_kmh: spdLimit,
           }),
         });
-        const data = await resp.json();
-        if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
         const updatedTa = data.traffic_analytics || data.report?.traffic_analytics || data;
         rep.traffic_analytics = updatedTa;
         if (currentReport && currentReport.job_id === rep.job_id) {
@@ -1641,15 +1584,16 @@ export function renderUpload(root) {
           reanalyzeStatus.style.color = "var(--good-ink)";
           reanalyzeStatus.textContent = `Updated telemetry in place (${tripwires.length ? `${tripwires.length} virtual gate(s)` : "auto-quadrant"}, limit ${spdLimit} km/h).`;
         }
+        showToast("Recalculated virtual tripwires & corridor speeds.", "good");
       } catch (err) {
         if (reanalyzeStatus) {
           reanalyzeStatus.style.display = "block";
           reanalyzeStatus.style.color = "var(--high)";
           reanalyzeStatus.textContent = `Could not recalculate telemetry: ${err.message}`;
         }
+        showToast(err.message, "error");
       } finally {
-        reanalyzeBtn.disabled = false;
-        reanalyzeBtn.textContent = "Recalculate Tripwires & Speeds";
+        setButtonBusy(reanalyzeBtn, false);
       }
     });
 
@@ -1673,7 +1617,7 @@ export function renderUpload(root) {
           { name: "Peak Risk %", type: "bar", data: tl.map((d) => d.risk), barMaxWidth: 18, itemStyle: { color: C.accent, borderRadius: [4, 4, 0, 0] } },
           { name: "Min TTC (s)", type: "line", yAxisIndex: 1, data: tl.map((d) => Math.min(d.min_ttc, 6)), smooth: true, showSymbol: false, lineStyle: { color: C.high, width: 2 }, itemStyle: { color: C.high } },
         ],
-      }, 220);
+      }, 220, "Synchronized video risk and min TTC timeline");
       tlChart?.on("click", (params) => {
         const pt = tl[params.dataIndex];
         if (pt) seekAndPlay(pt.t);
@@ -1718,7 +1662,7 @@ export function renderUpload(root) {
         xAxis: { type: "value", name: "x (m)", nameLocation: "middle", nameGap: 24, scale: true, nameTextStyle: { color: C.muted, fontSize: 11, fontFamily: chartFont }, axisLabel: { color: C.muted, fontSize: 11, fontFamily: chartFont }, axisLine: { lineStyle: { color: C.line } }, splitLine: { lineStyle: { color: C.grid, type: "dashed" } } },
         yAxis: { type: "value", name: "y (m)", scale: true, nameTextStyle: { color: C.muted, fontSize: 11, fontFamily: chartFont }, axisLabel: { color: C.muted, fontSize: 11, fontFamily: chartFont }, axisLine: { show: false }, splitLine: { lineStyle: { color: C.grid, type: "dashed" } } },
         series,
-      }, 220);
+      }, 220, "Bird's-eye-view ground trajectory and conflict pin map");
       bevChart?.on("click", (params) => {
         const tVal = params.data?.meta?.t;
         if (tVal != null) seekAndPlay(tVal);
@@ -1737,8 +1681,9 @@ export function renderUpload(root) {
         return;
       }
       try {
-        const b = await fetch(`/api/report?job_id=${encodeURIComponent(baseId)}`).then((r) => r.json());
-        const dRisk = +(rep.accident_probability - (b.accident_probability ?? 0)).toFixed(1);
+        const b = await apiRequest(`/api/report?job_id=${encodeURIComponent(baseId)}`);
+        const bScore = b.surrogate_conflict_score ?? b.accident_probability ?? 0;
+        const dRisk = +(peakConflictScore - bScore).toFixed(1);
         const dConf = (rep.total_conflicts ?? 0) - (b.total_conflicts ?? 0);
         const dDrac = +((evt.max_drac_ms2 ?? 0) - (b.evt_metrics?.max_drac_ms2 ?? 0)).toFixed(2);
         const dEvt = +((evt.severe_tail_rate_per_hr ?? 0) - (b.evt_metrics?.severe_tail_rate_per_hr ?? 0)).toFixed(1);
@@ -1754,24 +1699,32 @@ export function renderUpload(root) {
           <div class="cdelta"><div class="cdelta-lbl">EVT Severe/hr &Delta;</div><div class="cdelta-val">${fmtDelta(dEvt)}</div></div>
         `;
         cmpOut.style.display = "grid";
-      } catch {
+      } catch (err) {
         cmpOut.style.display = "none";
+        showToast(err.message || "Could not load comparison baseline report.", "error");
       }
     });
 
     const tbl = reportContainer.querySelector("#upload-events-table");
     if (tbl) {
-      enhanceTable(tbl, { search: reportContainer.querySelector('input[type="search"]') });
+      const searchBox = reportContainer.querySelector('input[type="search"]');
+      enhanceTable(tbl, { search: searchBox });
       tbl.tBodies[0]?.querySelectorAll("tr[data-seek]").forEach((tr) => {
         tr.addEventListener("click", () => seekAndPlay(tr.dataset.seek));
       });
       reportContainer.querySelectorAll("#upload-sev-filter .fpill").forEach((btn) => {
         btn.addEventListener("click", () => {
-          reportContainer.querySelectorAll("#upload-sev-filter .fpill").forEach((b) => b.classList.remove("on"));
-          btn.classList.add("on");
+          reportContainer.querySelectorAll("#upload-sev-filter .fpill").forEach((b) => {
+            const on = b === btn;
+            b.classList.toggle("on", on);
+            b.setAttribute("aria-pressed", String(on));
+          });
           const lvl = btn.dataset.lvl;
+          const q = (searchBox?.value || "").trim().toLowerCase();
           tbl.tBodies[0].querySelectorAll("tr").forEach((tr) => {
-            tr.style.display = (lvl === "all" || tr.dataset.level === lvl) ? "" : "none";
+            const matchSev = lvl === "all" || tr.dataset.level === lvl;
+            const matchText = !q || tr.textContent.toLowerCase().includes(q);
+            tr.style.display = matchSev && matchText ? "" : "none";
           });
         });
       });
@@ -1779,15 +1732,12 @@ export function renderUpload(root) {
 
     reportContainer.querySelector("#load-studio-dashboard-btn")?.addEventListener("click", async (e) => {
       const btn = e.currentTarget;
-      const origHtml = btn.innerHTML;
-      btn.disabled = true;
-      btn.textContent = "Loading into Studio…";
+      setButtonBusy(btn, true, "Loading Studio…");
       try {
         await loadVideoIntoStudio(rep);
         location.hash = "#/overview";
       } catch (err) {
-        btn.disabled = false;
-        btn.innerHTML = origHtml;
+        setButtonBusy(btn, false);
         showError("Could not load report into Studio Dashboard: " + err.message);
       }
     });

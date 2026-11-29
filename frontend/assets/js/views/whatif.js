@@ -1,7 +1,7 @@
 // What-if analysis view — would a small change have defused the conflict?
 import { whatifOf, scene, config, isRealVideoMode, overviewOf } from "../data.js";
 import { render, dumbbell, barList } from "../charts.js";
-import { pageHead, kpis, chartPanel, sectionHead, callout, esc, meter, enhanceTable } from "./ui.js";
+import { pageHead, kpis, chartPanel, sectionHead, callout, esc, meter, searchInput, enhanceTable } from "./ui.js";
 
 export function renderWhatif(root) {
   const w = whatifOf();
@@ -11,6 +11,17 @@ export function renderWhatif(root) {
   const cuts = config().level_cuts || { medium: 30, high: 60 };
   const sub = `${esc(label)} — replayed 20% slower or yielded 1 s later to measure conflict mitigation`;
 
+  if (!sc) {
+    root.innerHTML =
+      pageHead("What-If Mitigations", "Evaluate counterfactual speed reductions and yield delays on real flagged conflicts.") +
+      `<div class="empty" role="status" style="padding:36px 24px">
+        <p style="font-weight:700;color:var(--ink);margin:0 0 8px">No analyzed real video loaded yet</p>
+        <p style="margin:0 0 18px;color:var(--muted)">Upload or select an analyzed real video to inspect counterfactual interventions.</p>
+        <a class="btn btn-primary btn-sm" href="#/upload">Analyze a Real Video</a>
+      </div>`;
+    return;
+  }
+
   if (!w || w.empty || !w.n) {
     if (isRealVideoMode() && (!ov || !ov.n)) {
       root.innerHTML =
@@ -19,8 +30,9 @@ export function renderWhatif(root) {
       return;
     }
     root.innerHTML = pageHead("What-If Mitigations", sub) +
-      `<div class="empty"><p style="font-weight:600;color:var(--ink);margin:0 0 6px">No what-if counterfactuals recorded for this scene.</p>
-       <p style="margin:0">${isRealVideoMode() ? "No conflict event in this video clip had counterfactual mitigation rows." : "Run the full analysis to create counterfactuals, then re-run <code>python scripts/export_dashboard_data.py</code>."}</p></div>`;
+      `<div class="empty" role="status"><p style="font-weight:600;color:var(--ink);margin:0 0 6px">No what-if counterfactuals recorded for this video.</p>
+       <p style="margin:0 0 14px">No conflict event in this clip required counterfactual mitigation rows.</p>
+       <a class="btn btn-secondary btn-sm" href="#/playground">Explore in Risk Calculator</a></div>`;
     return;
   }
 
@@ -56,9 +68,16 @@ export function renderWhatif(root) {
       <td class="num">${r.reduction == null ? "—" : "-" + r.reduction + "%"}</td>
     </tr>`).join("");
 
-  const table = `<section class="panel pad-lg">
-      ${sectionHead("All tested events", "The best change found for each event — click a column to sort.")}
-      <div class="table-wrap"><table class="data">
+  const table = `<section class="panel pad-lg" id="whatif-all-sec">
+      ${sectionHead(
+        "All tested events",
+        "The best change found for each event — search or click a column to sort.",
+        `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <a class="btn btn-secondary btn-sm" href="#/playground">Explore in Risk Calculator</a>
+          ${searchInput("Filter tested events…")}
+        </div>`
+      )}
+      <div class="table-wrap"><table class="data" id="whatif-all-table" aria-label="Counterfactual intervention comparison per conflict event">
         <thead><tr>
           <th class="num">At</th><th>Type</th><th>Vehicle changed</th><th>Change</th>
           <th class="num">Risk before</th><th>Risk after</th><th class="num">Risk cut</th>
@@ -79,7 +98,7 @@ export function renderWhatif(root) {
       ${sectionHead("Smallest slowdown that defuses each event",
         `${mc.fixable} of ${mc.n} events can be brought under ${cuts.medium}% risk by slowing one vehicle` +
         (mc.median != null ? ` — the median cut needed is <b>${mc.median}%</b>.` : "."))}
-      <div class="table-wrap"><table class="data">
+      <div class="table-wrap"><table class="data" id="whatif-min-table" aria-label="Minimum speed slowdown required per conflict">
         <thead><tr><th class="num">At</th><th>Type</th><th>Vehicle slowed</th><th class="num">Speed cut needed</th>
         <th class="num">Risk before</th><th class="num">Risk after</th></tr></thead><tbody>${mrows}</tbody></table></div>
       <p class="caption">Slowdown starts 2 s before the conflict, in 5% steps up to 50%. Timing changes (delay) help conflicts between
@@ -93,5 +112,8 @@ export function renderWhatif(root) {
 
   dumb.mount(root, render);
   by.mount(root, render);
-  enhanceTable(root.querySelector("table.data"));
+  const allTbl = root.querySelector("#whatif-all-table");
+  const minTbl = root.querySelector("#whatif-min-table");
+  if (minTbl) enhanceTable(minTbl);
+  if (allTbl) enhanceTable(allTbl, { search: root.querySelector('#whatif-all-sec input[type="search"]') });
 }

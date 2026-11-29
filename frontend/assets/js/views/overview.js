@@ -10,19 +10,25 @@ function renderCalibrationDiagnosticsCard(diag, ds) {
   const depthPct = diag.depth_confidence != null ? `${Math.round(diag.depth_confidence * 100)}%` : "—";
   const uncM = diag.baseline_uncertainty_m != null ? `±${Number(diag.baseline_uncertainty_m).toFixed(2)} m` : "±0.85 m";
   const validTracks = diag.valid_tracks ?? ds?.vehicles_analyzed ?? 0;
+  const mountMeta = diag.camera_mount_type ? ` | Mount: ${diag.camera_mount_type}` : "";
+  const limitText = Array.isArray(diag.calibration_limitations)
+    ? diag.calibration_limitations.join("; ")
+    : (diag.calibration_limitations ? String(diag.calibration_limitations) : "");
+  const diagFind = (diag.uncertainty_summary || "Homography projection fidelity, optical ego-motion stability, and metric localization bounds.") +
+    (limitText ? ` (${limitText})` : "");
 
   return `
     <section class="panel pad-lg calib-diag-panel" style="margin-bottom:20px">
       ${sectionHead(
         "Calibration, Uncertainty & Measurement Confidence Diagnostics",
-        diag.uncertainty_summary || "Homography projection fidelity, optical ego-motion stability, and metric localization bounds.",
+        diagFind,
         pill(diag.calibration_mode === "manual_4pt_homography" ? "good" : "info", diag.calibration_status || "Auto VP Homography")
       )}
       <div class="diag-grid">
         <div class="diag-card">
           <div class="diag-lbl">Calibration Status</div>
           <div class="diag-val">${esc(diag.calibration_status || "Auto VP Homography")}</div>
-          <div class="diag-sub">Mode: <code>${esc(diag.calibration_mode || "auto_vp_pinhole")}</code></div>
+          <div class="diag-sub">Mode: <code>${esc(diag.calibration_mode || "auto_vp_pinhole")}</code>${esc(mountMeta)}</div>
         </div>
         <div class="diag-card">
           <div class="diag-lbl">Ego-Motion Confidence</div>
@@ -39,10 +45,10 @@ function renderCalibrationDiagnosticsCard(diag, ds) {
           <div class="diag-val">${esc(diag.camera_stability || "Locked Static Camera")}</div>
           <div class="diag-sub">${diag.vfr_detected ? "VFR timestamp compensation active" : "Constant frame rate stream"}</div>
         </div>
-        <div class="diag-card">
+        <div class="diag-card" ${limitText ? `title="${esc(limitText)}"` : ""}>
           <div class="diag-lbl">Ground-Plane Validity</div>
           <div class="diag-val">${esc(diag.ground_plane_validity || "Valid Planar Approximation")}</div>
-          <div class="diag-sub">${validTracks} valid road-user trajectory tracks</div>
+          <div class="diag-sub">${validTracks} valid road-user trajectory tracks${limitText ? ` — ${esc(limitText)}` : ""}</div>
         </div>
       </div>
     </section>`;
@@ -60,8 +66,16 @@ export function renderOverview(root) {
   const diag = ov?.calibration_diagnostics || calibrationDiagnostics();
 
   if (!ov) {
-    root.innerHTML = pageHead("Overview", esc(label)) +
-      `<div class="empty">No results for this scene yet.</div>`;
+    root.innerHTML =
+      pageHead("Overview", "Real-video traffic conflict audit, kinematic risk posture & surrogate safety diagnostics.") +
+      `<div class="empty" role="status" style="padding:36px 24px">
+        <p style="font-weight:700;font-size:16px;color:var(--ink);margin:0 0 8px">No analyzed real video loaded yet</p>
+        <p style="margin:0 0 18px;color:var(--muted)">Upload a traffic clip or connect a camera stream to inspect real trajectories, TTC/DRAC/MTTC metrics, TreeSHAP causes, and counterfactual interventions.</p>
+        <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+          <a class="btn btn-primary btn-sm" href="#/upload">Analyze a Real Video</a>
+          <a class="btn btn-secondary btn-sm" href="#/live">Open Live Stream</a>
+        </div>
+      </div>`;
     return;
   }
 
@@ -69,17 +83,18 @@ export function renderOverview(root) {
 
   if (!ov.n) {
     const durNote = ov.duration_s ? `${ov.duration_s} s clip` : `${fmtInt(ov.minutes)} min`;
+    const safePeakScore = ov.surrogate_conflict_score ?? ov.peak_risk ?? 0;
     const safeKpis = [
       { label: "Overall Safety Rating", value: `<span class="num">${esc(ov.overall_rating || "SAFE")}</span>`, note: "0 near-miss conflicts flagged" },
       { label: "Road Users Tracked", value: `<span class="num">${fmtInt(ov.vehicles)}</span>`, note: `Analyzed across ${durNote}` },
-      { label: "Peak Collision Risk", value: `<span class="num">${ov.peak_risk ?? 0}%</span>`, note: "Below 30% alert threshold" },
+      { label: "Peak Conflict Risk", value: `<span class="num">${safePeakScore}%</span>`, note: "calibrated surrogate severity (non-crash probability)" },
       { label: "Baseline Uncertainty", value: `<span class="num">${diag?.baseline_uncertainty_m != null ? `±${diag.baseline_uncertainty_m} m` : "±0.85 m"}</span>`, note: diag?.calibration_status || "Planar Ground Projection" },
     ];
     root.innerHTML =
       pageHead("Overview", `${esc(label)} — 0 conflicts detected (${fmtInt(ov.vehicles)} vehicles tracked)`) +
       kpis(safeKpis, 0) +
       diagHtml +
-      callout("Every tracked vehicle maintained safe separation in this footage — 0 near-miss conflicts exceeded the surrogate safety threshold. Inspect Spatial Hotspots to view the tracked vehicle corridor exposure.");
+      callout(`Every tracked vehicle maintained safe separation in this footage — 0 near-miss conflicts exceeded the surrogate safety threshold. Inspect Spatial Hotspots to view the tracked vehicle corridor exposure. <a href="#/hotspots" class="btn btn-secondary btn-sm" style="margin-left:8px;vertical-align:middle">Inspect Spatial Hotspots</a>`);
     return;
   }
 
@@ -94,7 +109,7 @@ export function renderOverview(root) {
     { label: "High-risk events", value: `<span class="num">${fmtInt(ov.n_high)}</span>`, note: `of ${fmtInt(n)} conflicts`, tone: "danger" },
     { label: "Conflicts / min", value: `<span class="num">${ov.conflicts_per_min}</span>`, note: `scene frequency | ${per1k} per 1k veh` },
     { label: "Event Window Min TTC", value: `<span class="num">${fmtTtc(ov.closest_ttc)}</span>`, note: "closest call in window", tone: ov.closest_ttc != null && ov.closest_ttc < danger ? "danger" : "" },
-    { label: "Median Peak Risk", value: `<span class="num">${ov.median_risk}%</span>`, note: "calibrated ML severity" },
+    { label: "Median Peak Risk", value: `<span class="num">${ov.median_risk}%</span>`, note: "calibrated surrogate severity (non-crash probability)" },
     { label: "Dominant type", value: esc(ov.top_type.name), note: `${pctOf(ov.top_type.count, n)} share` },
   ];
 
@@ -161,10 +176,10 @@ export function renderOverview(root) {
   const table = `<section class="panel pad-lg">
       ${sectionHead(
         "Riskiest Conflict Events",
-        "Distinguishes Event Window Min TTC vs Instantaneous Frame TTC and per-event Measurement Confidence / Uncertainty (±m). Click any row to inspect in Event Explorer.",
+        "Distinguishes Event Window Min TTC vs Instantaneous Frame TTC and per-event Measurement Confidence / Uncertainty (±m). Click or press Enter on any row to inspect in Event Explorer.",
         searchInput("Filter events…")
       )}
-      <div class="table-wrap"><table class="data">
+      <div class="table-wrap"><table class="data" aria-label="Riskiest conflict events">
         <thead><tr>
           <th>Peak Risk</th><th>Level</th><th>Type</th>
           <th class="num">Time</th><th class="num" title="Minimum TTC reached across the entire conflict window">Event Window Min TTC</th>

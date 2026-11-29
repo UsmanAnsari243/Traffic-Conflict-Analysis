@@ -46,7 +46,7 @@ export function kpis(items, lead = 0) {
 }
 
 export function sectionHead(title, find, rightHtml = "") {
-  const left = `<div class="sec-head-copy"><p class="sec-title">${esc(title)}</p>${
+  const left = `<div class="sec-head-copy"><h2 class="sec-title">${esc(title)}</h2>${
     find ? `<p class="sec-find">${cleanText(find)}</p>` : ""
   }</div>`;
   return `<div class="sec-head">${left}${rightHtml}</div>`;
@@ -55,30 +55,39 @@ export function sectionHead(title, find, rightHtml = "") {
 let _cid = 0;
 export function chartPanel({ title, find, height = 280, option, caption, cls = "" }) {
   const id = `chart-${++_cid}`;
+  const aria = cleanText(find ? `${title}: ${find}` : title);
   const html = `<section class="panel ${cls}">
       ${sectionHead(title, find)}
-      <div class="chart" id="${id}"></div>
+      <div class="chart" id="${id}" role="img" aria-label="${esc(aria)}"></div>
       ${caption ? `<p class="caption">${cleanText(caption)}</p>` : ""}
     </section>`;
   return {
     html,
     mount(root, render) {
       const el = root.querySelector(`#${id}`);
-      if (el) render(el, option, height);
+      if (el) render(el, option, height, aria);
     },
   };
 }
 
+const PILL_ICONS = {
+  high: '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2 14.2 13H1.8Z"/><line x1="8" y1="6.4" x2="8" y2="9.4"/><circle cx="8" cy="11.3" r="0.5" fill="currentColor"/></svg>',
+  medium: '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><line x1="8" y1="5" x2="8" y2="8.5"/><circle cx="8" cy="11" r="0.5" fill="currentColor"/></svg>',
+  good: '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3.5 8.5 6.5 11.5 12.5 5"/></svg>',
+  info: '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><line x1="8" y1="7" x2="8" y2="11"/><circle cx="8" cy="4.9" r="0.4" fill="currentColor"/></svg>',
+};
+
 export function pill(level, text) {
   const l = String(level || "").toLowerCase();
-  const cls = l.includes("high") ? "high" : l.includes("medium") ? "medium" : l.includes("info") ? "info" : "good";
-  return `<span class="pill ${cls}">${esc(text)}</span>`;
+  const cls = l.includes("high") || l.includes("crit") ? "high" : l.includes("medium") || l.includes("warn") ? "medium" : l.includes("info") ? "info" : "good";
+  return `<span class="pill ${cls}">${PILL_ICONS[cls] || ""}${esc(text)}</span>`;
 }
 
 export function meter(value, level) {
   const l = String(level || "").toLowerCase();
   const cls = l.includes("high") ? "high" : l.includes("medium") ? "medium" : "good";
-  return `<div class="meter"><span class="track"><span class="fill ${cls}" style="width:${Math.max(0, Math.min(100, value))}%"></span></span><span class="val">${Math.round(value)}%</span></div>`;
+  const v = Math.max(0, Math.min(100, Number(value) || 0));
+  return `<div class="meter" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(v)}" aria-label="${esc(cls)} risk ${Math.round(v)} percent"><span class="track"><span class="fill ${cls}" style="width:${v}%"></span></span><span class="val">${Math.round(v)}%</span></div>`;
 }
 
 const SEARCH_ICON =
@@ -106,12 +115,17 @@ export function enhanceTable(tableEl, { search } = {}) {
     th.classList.add("sortable");
     th.tabIndex = 0;
     th.setAttribute("role", "button");
+    th.setAttribute("aria-sort", "none");
     const numeric = th.classList.contains("num");
     const sort = () => {
       dir = activeIdx === i ? -dir : 1;
       activeIdx = i;
-      ths.forEach((t) => t.removeAttribute("data-dir"));
+      ths.forEach((t) => {
+        t.removeAttribute("data-dir");
+        t.setAttribute("aria-sort", "none");
+      });
       th.setAttribute("data-dir", dir > 0 ? "asc" : "desc");
+      th.setAttribute("aria-sort", dir > 0 ? "ascending" : "descending");
       [...tbody.rows]
         .sort((a, b) => {
           const va = valueOf(a, i), vb = valueOf(b, i);
@@ -125,6 +139,18 @@ export function enhanceTable(tableEl, { search } = {}) {
     th.addEventListener("click", sort);
     th.addEventListener("keydown", (e) => {
       if (e.key === "Enter" || e.key === " ") { e.preventDefault(); sort(); }
+    });
+  });
+
+  // Make clickable rows accessible via keyboard Enter / Space
+  tbody.querySelectorAll("tr.row-click").forEach((tr) => {
+    if (!tr.hasAttribute("tabindex")) tr.tabIndex = 0;
+    if (!tr.getAttribute("role")) tr.setAttribute("role", "button");
+    tr.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        tr.click();
+      }
     });
   });
 
@@ -189,6 +215,18 @@ export function upgradeSelect(selectEl) {
   trigger.className = "ui-select-trigger";
   trigger.setAttribute("aria-haspopup", "listbox");
   trigger.setAttribute("aria-expanded", "false");
+  if (selectEl.id) {
+    trigger.id = `${selectEl.id}-trigger`;
+    const assocLabel = document.querySelector(`label[for="${CSS.escape(selectEl.id)}"]`);
+    if (assocLabel) {
+      if (!assocLabel.id) assocLabel.id = `${selectEl.id}-label`;
+      trigger.setAttribute("aria-labelledby", assocLabel.id);
+      assocLabel.addEventListener("click", (e) => {
+        e.preventDefault();
+        trigger.focus();
+      });
+    }
+  }
   if (selectEl.getAttribute("aria-label")) {
     trigger.setAttribute("aria-label", selectEl.getAttribute("aria-label"));
   }
@@ -229,6 +267,9 @@ export function upgradeSelect(selectEl) {
       el.setAttribute("aria-selected", sel ? "true" : "false");
     });
   };
+
+  selectEl.addEventListener("ui:sync", syncLabel);
+  selectEl.addEventListener("change", syncLabel);
 
   const rebuildMenu = () => {
     menu.innerHTML = "";
@@ -322,6 +363,12 @@ export function upgradeSelect(selectEl) {
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       opts[(cur - 1 + opts.length) % opts.length]?.focus();
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      opts[0]?.focus();
+    } else if (e.key === "End") {
+      e.preventDefault();
+      opts[opts.length - 1]?.focus();
     } else if (e.key === "Escape") {
       e.preventDefault();
       closeMenu();
@@ -359,6 +406,105 @@ export function upgradeCheckbox(chkEl) {
 
 export function upgradeAllControls(root = document) {
   if (!root || !root.querySelectorAll) return;
-  root.querySelectorAll("select").forEach(upgradeSelect);
+  root.querySelectorAll("select").forEach((sel) => {
+    if (sel.dataset.uiUpgraded === "1") sel.dispatchEvent(new Event("ui:sync"));
+    else upgradeSelect(sel);
+  });
   root.querySelectorAll('input[type="checkbox"]').forEach(upgradeCheckbox);
+}
+
+let _toastTimer = null;
+export function showToast(message, tone = "info", durationMs = 4200) {
+  const region = typeof document !== "undefined" ? document.getElementById("toast-region") : null;
+  if (!region || !message) return;
+  const t = document.createElement("div");
+  const safeTone = ["good", "warn", "error", "info"].includes(tone) ? tone : "info";
+  t.className = `toast toast-${safeTone}`;
+  t.innerHTML = `<span class="toast-msg">${esc(message)}</span><button type="button" class="toast-close" aria-label="Dismiss notification">&times;</button>`;
+  const closeBtn = t.querySelector(".toast-close");
+  const dismiss = () => {
+    if (_toastTimer) clearTimeout(_toastTimer);
+    if (region.contains(t)) region.replaceChildren();
+  };
+  const scheduleDismiss = () => {
+    if (_toastTimer) clearTimeout(_toastTimer);
+    _toastTimer = setTimeout(dismiss, durationMs);
+  };
+  closeBtn?.addEventListener("click", dismiss);
+  t.addEventListener("mouseenter", () => { if (_toastTimer) clearTimeout(_toastTimer); });
+  t.addEventListener("mouseleave", scheduleDismiss);
+  region.replaceChildren(t);
+  scheduleDismiss();
+}
+
+export async function apiRequest(url, options = {}) {
+  const resp = await fetch(url, { cache: "no-store", ...options });
+  let payload = null;
+  const ct = resp.headers.get("content-type") || "";
+  if (ct.includes("application/json")) {
+    try { payload = await resp.json(); } catch { payload = null; }
+  } else {
+    try {
+      const txt = await resp.text();
+      payload = txt ? JSON.parse(txt) : null;
+    } catch { payload = null; }
+  }
+  if (!resp.ok) {
+    const msg = payload?.error || payload?.detail || `Request failed (${resp.status})`;
+    const err = new Error(msg);
+    err.status = resp.status;
+    err.payload = payload;
+    throw err;
+  }
+  return payload || {};
+}
+
+export function setButtonBusy(btn, isBusy, busyLabel = "Working…") {
+  if (!btn) return;
+  if (isBusy) {
+    if (!btn.dataset.origHtml) btn.dataset.origHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.setAttribute("aria-busy", "true");
+    btn.textContent = busyLabel;
+  } else {
+    btn.disabled = false;
+    btn.removeAttribute("aria-busy");
+    if (btn.dataset.origHtml) {
+      btn.innerHTML = btn.dataset.origHtml;
+      delete btn.dataset.origHtml;
+    }
+  }
+}
+
+export function askInlineConfirm(btn, labelOrOpts = "Click again to confirm", onConfirm) {
+  if (!btn) return;
+  const opts = typeof labelOrOpts === "object" && labelOrOpts !== null
+    ? labelOrOpts
+    : { confirmLabel: labelOrOpts, onConfirm };
+  const confirmText = String(opts.confirmLabel || "Click again to confirm");
+  const cb = typeof opts.onConfirm === "function" ? opts.onConfirm : onConfirm;
+  if (btn.dataset.confirmArmed === "1") {
+    clearTimeout(Number(btn.dataset.confirmTimer || 0));
+    delete btn.dataset.confirmArmed;
+    if (btn.dataset.confirmOrig) {
+      btn.innerHTML = btn.dataset.confirmOrig;
+      delete btn.dataset.confirmOrig;
+    }
+    btn.classList.remove("btn-danger-arm");
+    cb?.();
+    return;
+  }
+  btn.dataset.confirmOrig = btn.innerHTML;
+  btn.dataset.confirmArmed = "1";
+  btn.classList.add("btn-danger-arm");
+  btn.textContent = confirmText;
+  const tid = setTimeout(() => {
+    delete btn.dataset.confirmArmed;
+    if (btn.dataset.confirmOrig) {
+      btn.innerHTML = btn.dataset.confirmOrig;
+      delete btn.dataset.confirmOrig;
+    }
+    btn.classList.remove("btn-danger-arm");
+  }, 4000);
+  btn.dataset.confirmTimer = String(tid);
 }

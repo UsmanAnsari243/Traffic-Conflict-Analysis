@@ -1,5 +1,5 @@
 // Live Camera / RTSP / Uploaded Clip Monitor — in-browser MJPEG HUD & 700ms telemetry polling.
-import { pageHead, sectionHead, pill, esc, cleanDisplayName } from "./ui.js";
+import { pageHead, sectionHead, pill, esc, cleanDisplayName, apiRequest, setButtonBusy, showToast, askInlineConfirm, upgradeAllControls } from "./ui.js";
 
 let _pollTimer = null;
 let _isStreaming = false;
@@ -97,11 +97,11 @@ export function renderLive(root) {
         </div>
 
         <div class="live-field">
-          <span class="live-field-lbl">Detector &amp; Tracker Profile</span>
-          <div class="seg" id="live-profile-seg" role="group" aria-label="Tracker profile">
-            <button type="button" data-profile="fast">Fast</button>
-            <button type="button" data-profile="balanced" class="on">Balanced BoT-SORT</button>
-            <button type="button" data-profile="accurate">SOTA Multi-Scale</button>
+          <span class="live-field-lbl" id="live-profile-lbl">Detector &amp; Tracker Profile</span>
+          <div class="seg" id="live-profile-seg" role="group" aria-labelledby="live-profile-lbl">
+            <button type="button" data-profile="fast" aria-pressed="false">Fast</button>
+            <button type="button" data-profile="balanced" class="on" aria-pressed="true">Balanced BoT-SORT</button>
+            <button type="button" data-profile="accurate" aria-pressed="false">SOTA Multi-Scale</button>
           </div>
         </div>
 
@@ -169,14 +169,26 @@ export function renderLive(root) {
         </section>
 
         <section class="panel">
-          ${sectionHead("Recent Near-Miss Conflicts", "Active alert pairs and recent conflict detections on the stream.")}
+          ${sectionHead("Active Predictive Warnings & Lifecycle", "Stateful developing, warning, and critical hazards with confidence & acknowledge controls.")}
           <div id="live-active-alerts" class="live-alert-pills" style="display:none;margin-bottom:10px"></div>
           <div id="live-recent-list" class="live-recent-list">
             <p class="caption" style="margin:0">Start the stream to populate near-miss rows.</p>
           </div>
+          <div id="live-v1-warnings" class="viol-list" style="margin-top:10px"></div>
         </section>
       </div>
     </div>
+
+    <section class="panel pad-lg" style="margin-top:20px">
+      ${sectionHead("Registered Cameras & Independent Multi-Camera Isolation", "Manage independent LAN/RTSP/file camera entities cleanly in SQLite (blocked from private-network SSRF unless registered explicitly).")}
+      <div class="live-controls" style="margin-bottom:12px">
+        <div class="live-field"><label for="cam-reg-name">Camera Name</label><input id="cam-reg-name" class="live-input" placeholder="e.g. North Junction Cam 1" /></div>
+        <div class="live-field live-field-wide"><label for="cam-reg-uri">Stream URI / File Path</label><input id="cam-reg-uri" class="live-input" placeholder="data/raw/videos/traffic_corridor_clip.mp4 or rtsp://192.168.1.50/stream" /></div>
+        <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);padding-bottom:7px"><input type="checkbox" id="cam-reg-priv" /> Allow Private LAN IP</label>
+        <button type="button" class="btn btn-secondary" id="cam-reg-btn">Register Camera</button>
+      </div>
+      <div id="cam-registry-list"><p class="caption">Loading registered cameras…</p></div>
+    </section>
   `;
 
   const sourceModeSel = root.querySelector("#live-source-mode");
@@ -218,9 +230,173 @@ export function renderLive(root) {
           return `<option value="${esc(rel)}">${esc(base)}</option>`;
         }).join("");
       }
+      upgradeAllControls(uploadedSel.parentElement || uploadedSel);
     } catch { /* ignore */ }
   }
   loadUploadedClips();
+
+  const camRegList = root.querySelector("#cam-registry-list");
+  async function loadCamerasAndWarnings() {
+    try {
+      const [camR, warnR] = await Promise.all([
+        apiRequest("/api/v1/cameras"),
+        apiRequest("/api/v1/warnings?limit=15"),
+      ]);
+      const cams = camR.cameras || [];
+      if (camRegList) {
+        camRegList.innerHTML = cams.length ? `
+          <div class="table-wrap"><table class="data" aria-label="Registered multi-camera sources">
+            <thead><tr><th>Camera ID</th><th>Name</th><th>Source</th><th>State</th><th>FPS / Latency</th><th>Actions</th></tr></thead>
+            <tbody>
+              ${cams.map((c) => {
+                const cid = c.camera_id || c.id;
+                const st = c.state || c.status || "configured";
+                return `<tr>
+                  <td class="num">${esc(cid)}</td>
+                  <td class="strong">${esc(c.name || cid)}</td>
+                  <td>${esc(c.source || c.source_uri || "")}</td>
+                  <td>${pill(st === "running" ? "good" : st === "failed" ? "high" : "info", st)}</td>
+                  <td class="num">${c.processing_fps != null ? `${c.processing_fps} fps | ${c.frame_age_ms ?? 0}ms age` : "—"}</td>
+                  <td>
+                    <div style="display:flex;gap:6px;flex-wrap:wrap">
+                      <button type="button" class="btn btn-secondary btn-sm cam-start-btn" data-id="${esc(cid)}">Start v1 Feed</button>
+                      <button type="button" class="btn btn-secondary btn-sm cam-stop-btn" data-id="${esc(cid)}">Stop</button>
+                      <button type="button" class="btn btn-ghost btn-sm cam-del-btn" data-id="${esc(cid)}">Delete</button>
+                    </div>
+                  </td>
+                </tr>`;
+              }).join("")}
+            </tbody>
+          </table></div>` : `<p class="caption">No registered persistent cameras yet.</p>`;
+
+        camRegList.querySelectorAll(".cam-start-btn").forEach((b) => {
+          b.addEventListener("click", async () => {
+            setButtonBusy(b, true, "Starting…");
+            try {
+              await apiRequest(`/api/v1/cameras/${encodeURIComponent(b.dataset.id)}/start`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ loop: true }),
+              });
+              showToast(`Started camera session ${b.dataset.id}`, "good");
+              await loadCamerasAndWarnings();
+            } catch (err) {
+              showToast(err.message, "error");
+              setButtonBusy(b, false);
+            }
+          });
+        });
+        camRegList.querySelectorAll(".cam-stop-btn").forEach((b) => {
+          b.addEventListener("click", async () => {
+            setButtonBusy(b, true, "Stopping…");
+            try {
+              await apiRequest(`/api/v1/cameras/${encodeURIComponent(b.dataset.id)}/stop`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: "{}",
+              });
+              showToast(`Stopped camera ${b.dataset.id}`, "info");
+              await loadCamerasAndWarnings();
+            } catch (err) {
+              showToast(err.message, "error");
+              setButtonBusy(b, false);
+            }
+          });
+        });
+        camRegList.querySelectorAll(".cam-del-btn").forEach((b) => {
+          b.addEventListener("click", () => {
+            askInlineConfirm(b, "Confirm Delete", async () => {
+              setButtonBusy(b, true, "Deleting…");
+              try {
+                await apiRequest(`/api/v1/cameras/${encodeURIComponent(b.dataset.id)}`, { method: "DELETE" });
+                showToast(`Removed camera ${b.dataset.id}`, "info");
+                await loadCamerasAndWarnings();
+              } catch (err) {
+                showToast(err.message, "error");
+                setButtonBusy(b, false);
+              }
+            });
+          });
+        });
+      }
+
+      const v1Warns = root.querySelector("#live-v1-warnings");
+      const warns = warnR.warnings || [];
+      if (v1Warns) {
+        v1Warns.innerHTML = warns.length
+          ? warns.slice(0, 5).map((w) => `
+              <div class="viol-row">
+                <div class="viol-row-top">
+                  <span class="strong">${esc(w.event_type)} (#${w.track_a} vs #${w.track_b})</span>
+                  <span>${pill(w.state === "critical" ? "high" : "medium", `${w.state} · ${w.risk_score}%`)}</span>
+                </div>
+                <div class="viol-row-detail">Confidence ${(Number(w.confidence || 0) * 100).toFixed(0)}% | ±${w.uncertainty_m}m
+                  <button type="button" class="btn btn-secondary btn-sm live-ack-btn" data-id="${esc(w.warning_id)}" style="margin-left:8px">Acknowledge</button>
+                </div>
+              </div>
+            `).join("")
+          : `<p class="caption" style="margin:0">No persisted active multi-camera warnings.</p>`;
+
+        v1Warns.querySelectorAll(".live-ack-btn").forEach((b) => {
+          b.addEventListener("click", async () => {
+            setButtonBusy(b, true, "Acking…");
+            try {
+              await apiRequest(`/api/v1/warnings/${encodeURIComponent(b.dataset.id)}/ack`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: "{}",
+              });
+              showToast(`Warning ${b.dataset.id} acknowledged`, "good");
+              await loadCamerasAndWarnings();
+            } catch (err) {
+              showToast(err.message, "error");
+              setButtonBusy(b, false);
+            }
+          });
+        });
+      }
+    } catch { /* ignore offline static fallback */ }
+  }
+  loadCamerasAndWarnings();
+
+  root.querySelector("#cam-reg-btn")?.addEventListener("click", async (e) => {
+    const regBtn = e.currentTarget;
+    const nameEl = root.querySelector("#cam-reg-name");
+    const uriEl = root.querySelector("#cam-reg-uri");
+    const privEl = root.querySelector("#cam-reg-priv");
+    const name = nameEl?.value.trim() || "Traffic Camera";
+    const uri = uriEl?.value.trim();
+    const allowPriv = Boolean(privEl?.checked);
+    if (!uri) {
+      if (noteEl) {
+        noteEl.style.display = "block";
+        noteEl.textContent = "Enter a video path inside data/ or RTSP/HTTP stream URI before registering.";
+      }
+      uriEl?.focus();
+      return;
+    }
+    setButtonBusy(regBtn, true, "Registering…");
+    try {
+      await apiRequest("/api/v1/cameras", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, source_uri: uri, allow_private_network: allowPriv, profile: trackerProfile }),
+      });
+      if (nameEl) nameEl.value = "";
+      if (uriEl) uriEl.value = "";
+      if (noteEl) noteEl.style.display = "none";
+      showToast(`Registered camera "${name}"`, "good");
+      await loadCamerasAndWarnings();
+    } catch (err) {
+      if (noteEl) {
+        noteEl.style.display = "block";
+        noteEl.textContent = `Camera registration rejected: ${err.message}`;
+      }
+      showToast(err.message, "error");
+    } finally {
+      setButtonBusy(regBtn, false);
+    }
+  });
 
   sourceModeSel?.addEventListener("change", () => {
     const val = sourceModeSel.value;
@@ -233,7 +409,11 @@ export function renderLive(root) {
     const btn = e.target.closest("button[data-profile]");
     if (!btn) return;
     trackerProfile = btn.dataset.profile;
-    profileSeg.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b === btn));
+    profileSeg.querySelectorAll("button").forEach((b) => {
+      const on = b === btn;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-pressed", String(on));
+    });
   });
 
   function resolveSource() {
@@ -312,7 +492,7 @@ export function renderLive(root) {
         tracksWrapEl.innerHTML = `<p class="caption" style="margin:0">No active vehicles/VRUs inside calibrated horizon right now.</p>`;
       } else {
         tracksWrapEl.innerHTML = `
-          <div class="table-wrap"><table class="data num" style="font-size:12px">
+          <div class="table-wrap"><table class="data num" aria-label="Tracked live road users" style="font-size:12px">
             <thead>
               <tr><th>ID</th><th>Category</th><th class="num">Speed</th><th class="num">Distance</th><th>Risk</th></tr>
             </thead>
@@ -327,7 +507,7 @@ export function renderLive(root) {
                   <td>${esc(clsLabel)}</td>
                   <td class="num">${esc(spd)}</td>
                   <td class="num">${esc(dist)}</td>
-                  <td>${pill(lvl, `${Math.round(Number(t.risk || 0))}%`)}</td>
+                  <td>${pill(lvl, `${lvl.toUpperCase()} · ${Math.round(Number(t.risk || 0))}%`)}</td>
                 </tr>`;
               }).join("")}
             </tbody>

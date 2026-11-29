@@ -1,119 +1,173 @@
-// Compare scenarios view — controlled SUMO simulations side by side (+ active Real Video Audit when loaded into Studio).
-import { compare, fmtInt, scenes, setScene, isRealVideoMode, dataSource, resetToSimulationBaseline } from "../data.js";
+// Compare view — compares all real analyzed videos side by side (no synthetic SUMO placeholders).
+import { compare, fmtInt, isRealVideoMode, dataSource, loadVideoIntoStudio } from "../data.js";
 import { render, stackedRisk, barList, chartColors as C } from "../charts.js";
-import { pageHead, kpis, chartPanel, sectionHead, callout, esc, enhanceTable, cleanDisplayName } from "./ui.js";
+import { pageHead, kpis, chartPanel, sectionHead, callout, esc, enhanceTable, cleanDisplayName, showToast } from "./ui.js";
 
-export function renderCompare(root) {
-  const cmp = compare();
-  const realVideo = isRealVideoMode();
-  const ds = dataSource();
+export async function renderCompare(root) {
+  const seq = root.dataset.renderSeq;
+  let runs = [];
+  let per = [];
+  let share = [];
 
-  if (!cmp || !cmp.per_scenario?.length) {
+  try {
+    const res = await fetch("/api/videos", { cache: "no-store" });
+    if (res.ok) {
+      const payload = await res.json();
+      const vids = (payload.videos || []).filter((v) => !v.status || v.status === "completed");
+      runs = vids.map((v) => {
+        const name = cleanDisplayName(v.video_filename || v.job_id);
+        const total = Number(v.total_conflicts || 0);
+        const high = Number(v.high_risk_conflicts || 0);
+        const med = Math.max(0, total - high);
+        const peak = Math.round(Number(v.accident_probability || 0));
+        return {
+          job_id: v.job_id,
+          scenario: v.job_id,
+          name,
+          scene: name,
+          events: total,
+          high,
+          medium: med,
+          median_risk: peak,
+          peak_risk: peak,
+          rating: v.overall_rating || "SAFE",
+          vehicles: Number(v.vehicles_analyzed || 0),
+          duration_s: v.video_duration_s != null ? Number(v.video_duration_s).toFixed(1) : "—",
+        };
+      });
+    }
+  } catch {
+    /* fallback to in-memory compare slice if offline */
+  }
+  if (root.dataset.renderSeq !== seq) return;
+
+  if (!runs.length) {
+    const cmp = compare();
+    if (cmp && Array.isArray(cmp.runs) && cmp.runs.length) {
+      runs = cmp.runs;
+    }
+  }
+
+  if (!runs.length) {
     root.innerHTML =
-      pageHead("Scenario Compare", "Four controlled traffic simulations, from calm traffic to near misses.") +
-      `<div class="empty"><p style="font-weight:600;color:var(--ink)">No comparison results yet.</p>
-       <p>Run e.g. <code>python scripts/run_simulation.py --scenario near_miss --seed 7</code> for each scenario, then re-export.</p></div>`;
+      pageHead("Video Audit Compare", "Side-by-side comparison across real analyzed traffic videos.") +
+      `<div class="empty" style="padding:36px 24px">
+        <p style="font-weight:700;font-size:16px;color:var(--ink);margin:0 0 8px">No analyzed videos to compare yet</p>
+        <p style="margin:0 0 18px;color:var(--muted)">Analyze real footage under Video Analysis to compare conflict rates, peak risks, and road-user counts across clips.</p>
+        <a class="btn btn-primary btn-sm" href="#/upload">Analyze a Real Video</a>
+      </div>`;
     return;
   }
 
-  const per = cmp.per_scenario;
+  per = runs.map((r) => ({
+    ...r,
+    name: String(r.name || r.scene || r.job_id || "Video").slice(0, 26),
+  }));
+  share = per
+    .map((p) => ({
+      name: p.name,
+      share: p.events > 0 ? +((p.high / p.events) * 100).toFixed(1) : 0,
+    }))
+    .sort((a, b) => b.share - a.share);
+
+  const ds = dataSource();
+  const realVideo = isRealVideoMode();
   const names = per.map((p) => p.name);
 
-  // KPIs
-  const kpiItems = per.map((p) => ({
+  const kpiItems = per.slice(0, 4).map((p) => ({
     label: p.name,
-    value: `<span class="num">${fmtInt(p.high)}</span>`,
-    note: `high-risk of ${fmtInt(p.events)} events` + (p.sumo == null ? (p.scenario === "real_video" ? " — Real Video Audit" : "") : ` — SUMO log: ${fmtInt(p.sumo)}`),
+    value: `<span class="num">${fmtInt(p.events)}</span>`,
+    note: `${fmtInt(p.high)} high-risk | Peak ${p.peak_risk ?? 0}% (${p.rating || "AUDIT"})`,
   }));
 
-  const realBanner = realVideo
-    ? callout(`<b>Real Video Audit Benchmark Comparison:</b> Comparing <b>${esc(cleanDisplayName(ds.video_filename || ds.job_id))}</b> (${fmtInt(ds.total_conflicts)} total conflicts, ${ds.accident_probability ?? 0}% peak risk) against the 4 SUMO simulation benchmark regimes.`)
+  const activeBanner = realVideo
+    ? callout(`<b>Comparing Analyzed Real Footage:</b> Active clip <b>${esc(cleanDisplayName(ds.video_filename || ds.job_id))}</b> (${fmtInt(ds.total_conflicts)} conflicts, ${ds.accident_probability ?? 0}% peak risk) alongside ${runs.length} real video audit${runs.length === 1 ? "" : "s"}. Click any card or table row to inspect it in Overview.`)
     : "";
 
-  // charts
   const stacked = chartPanel({
-    title: "Conflicts per run by risk level",
-    find: `${worst(per)} produces the most high-risk events (${fmtInt(Math.max(...per.map((p) => p.high)))} per run).`,
+    title: "Conflicts per analyzed video by risk level",
+    find: `${worst(per)} shows the highest count of high-risk events (${fmtInt(Math.max(...per.map((p) => p.high)))}).`,
     height: 310,
     option: stackedRisk(names, [
       { name: "High risk", data: per.map((p) => p.high), color: C.high },
       { name: "Medium risk", data: per.map((p) => p.medium), color: C.medium, top: true },
-    ], { yName: "events per run", left: 20 }),
+    ], { yName: "events", left: 20 }),
   });
 
-  const share = chartPanel({
+  const shareChart = chartPanel({
     title: "Share of events that are high risk",
-    find: cmp.share.length ? `Highest in ${cmp.share[0].name.toLowerCase()}.` : "",
+    find: share.length ? `Highest share in ${share[0].name}.` : "",
     height: 310,
-    option: barList(cmp.share.map((s) => s.name), cmp.share.map((s) => s.share), { suffix: "%" }),
+    option: barList(share.map((s) => s.name), share.map((s) => s.share), { suffix: "%" }),
   });
 
-  // runs table
-  const rows = cmp.runs
+  const rowsHtml = runs
     .map(
-      (r) => `<tr>
-        <td class="strong">${esc(r.scenario)}</td>
-        <td>${esc(r.scene)}</td>
+      (r) => `<tr class="row-click" data-jid="${esc(r.job_id || "")}" title="Load ${esc(r.name)} into Studio Overview">
+        <td class="strong">${esc(r.name)}</td>
+        <td>${esc(r.rating || "AUDIT")}</td>
+        <td class="num">${fmtInt(r.vehicles)}</td>
+        <td class="num">${esc(r.duration_s)} s</td>
         <td class="num">${fmtInt(r.events)}</td>
         <td class="num">${fmtInt(r.high)}</td>
         <td class="num">${fmtInt(r.medium)}</td>
-        <td class="num">${r.median_risk == null ? "—" : Math.round(r.median_risk) + "%"}</td>
-        <td class="num">${r.sumo == null ? "—" : fmtInt(r.sumo)}</td>
+        <td class="num">${r.peak_risk == null ? "—" : Math.round(r.peak_risk) + "%"}</td>
       </tr>`
     )
     .join("");
-  const nRuns = cmp.runs.length;
-  const nScen = new Set(cmp.runs.map((r) => r.scenario)).size;
+
   const table = `<section class="panel pad-lg">
-      ${sectionHead("Every run", `${nRuns} runs across ${nScen} scenarios. Click any scenario card above to inspect it in Overview.`)}
-      <div class="table-wrap"><table class="data">
+      ${sectionHead("Analyzed Real Video Audits", `${runs.length} analyzed clip${runs.length === 1 ? "" : "s"}. Click or press Enter on any row to load that video into Studio Overview.`)}
+      <div class="table-wrap"><table class="data" aria-label="Analyzed real video audits">
         <thead><tr>
-          <th>Scenario</th><th>Run</th>
-          <th class="num">Conflicts</th><th class="num">High risk</th>
-          <th class="num">Medium risk</th><th class="num">Median risk score</th><th class="num" title="Conflicts flagged by SUMO's own safety log, independent of this model">SUMO-confirmed</th>
+          <th>Video Clip</th><th>Rating</th><th class="num">Road Users</th><th class="num">Duration</th>
+          <th class="num">Conflicts</th><th class="num">High Risk</th>
+          <th class="num">Medium Risk</th><th class="num">Peak Risk</th>
         </tr></thead>
-        <tbody>${rows}</tbody>
+        <tbody>${rowsHtml}</tbody>
       </table></div>
     </section>`;
 
   root.innerHTML =
-    pageHead(
-      "Scenario Compare",
-      realVideo
-        ? `Benchmarking active Real Video Audit (${esc(cleanDisplayName(ds.video_filename || ds.job_id))}) against controlled SUMO traffic regimes.`
-        : "Four controlled traffic simulations, from calm traffic to near misses, plus the same junction after a safety fix."
-    ) +
-    realBanner +
-    kpis(kpiItems, cmp.lead ?? 0) +
-    `<div class="grid c32">${stacked.html}${share.html}</div>` +
+    pageHead("Video Audit Compare", "Side-by-side surrogate safety comparison across real analyzed traffic videos.") +
+    activeBanner +
+    kpis(kpiItems, 0) +
+    `<div class="grid c32">${stacked.html}${shareChart.html}</div>` +
     table;
 
   stacked.mount(root, render);
-  share.mount(root, render);
+  shareChart.mount(root, render);
 
-  enhanceTable(root.querySelector("table.data"));
+  const tbl = root.querySelector("table.data");
+  enhanceTable(tbl);
 
-  // make each scenario KPI card open that scenario's scene in Overview
+  tbl?.querySelectorAll("tbody tr[data-jid]").forEach((tr) => {
+    tr.addEventListener("click", async () => {
+      const jid = tr.dataset.jid;
+      if (!jid) return;
+      try {
+        await loadVideoIntoStudio(jid);
+        location.hash = "#/overview";
+      } catch (err) {
+        showToast(err?.message || "Could not load selected video audit.", "error");
+      }
+    });
+  });
+
   const cards = root.querySelectorAll(".kpis .kpi");
-  per.forEach((p, i) => {
+  per.slice(0, 4).forEach((p, i) => {
     const card = cards[i];
-    if (!card) return;
+    if (!card || !p.job_id) return;
     card.classList.add("clickable");
     card.setAttribute("role", "button");
     card.tabIndex = 0;
     card.title = `Open ${p.name} in Overview`;
-    const go = () => {
-      const sc = scenes().find((s) => s.scenario === p.scenario && s.events > 0) ||
-        scenes().find((s) => s.scenario === p.scenario);
-      if (sc) {
-        setScene(sc.id);
+    const go = async () => {
+      try {
+        await loadVideoIntoStudio(p.job_id);
         location.hash = "#/overview";
-      } else if (realVideo && p.scenario !== "real_video") {
-        resetToSimulationBaseline();
-        const baseSc = scenes().find((s) => s.scenario === p.scenario && s.events > 0) ||
-          scenes().find((s) => s.scenario === p.scenario);
-        if (baseSc) setScene(baseSc.id);
-        location.hash = "#/overview";
+      } catch (err) {
+        showToast(err?.message || "Could not load selected video audit.", "error");
       }
     };
     card.addEventListener("click", go);

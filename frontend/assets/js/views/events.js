@@ -44,11 +44,23 @@ export function renderEvents(root) {
   const realVideo = isRealVideoMode();
   const diag = calibrationDiagnostics();
 
+  if (!sc) {
+    root.innerHTML =
+      pageHead("Event Explorer", "Inspect conflict trajectories, velocity traces, TTC metrics, uncertainty & TreeSHAP causes.") +
+      `<div class="empty" style="padding:36px 24px">
+        <p style="font-weight:700;color:var(--ink);margin:0 0 8px">No analyzed real video loaded yet</p>
+        <p style="margin:0 0 18px;color:var(--muted)">Upload or select an analyzed clip first to inspect individual near-miss events.</p>
+        <a class="btn btn-primary btn-sm" href="#/upload">Analyze a Real Video</a>
+      </div>`;
+    return;
+  }
+
   if (!events.length) {
     root.innerHTML =
       pageHead("Event Explorer", `${esc(label)}`) +
-      `<div class="empty"><p style="font-weight:600;color:var(--ink)">No conflicts were detected in this scene.</p>
-       <p style="margin:6px 0 0;color:var(--muted)">Every tracked road user maintained safe time-to-collision and stopping distance margins.</p></div>`;
+      `<div class="empty" role="status"><p style="font-weight:600;color:var(--ink)">No conflicts were detected in this footage.</p>
+       <p style="margin:6px 0 14px;color:var(--muted)">Every tracked road user maintained safe time-to-collision and stopping distance margins.</p>
+       <a class="btn btn-secondary btn-sm" href="#/overview">Return to Overview</a></div>`;
     return;
   }
 
@@ -61,17 +73,24 @@ export function renderEvents(root) {
   let activeFilter = "all";
 
   const filterHtml = `
-    <div class="filter-pills" id="ev-sev-pills">
-      <button type="button" class="fpill on" data-lvl="all">All (${sorted.length})</button>
-      <button type="button" class="fpill" data-lvl="high">High (${sorted.filter((x) => x.risk_level === "high").length})</button>
-      <button type="button" class="fpill" data-lvl="medium">Medium (${sorted.filter((x) => x.risk_level === "medium").length})</button>
+    <div class="filter-pills" id="ev-sev-pills" role="group" aria-label="Filter conflicts by severity">
+      <button type="button" class="fpill on" data-lvl="all" aria-pressed="true">All (${sorted.length})</button>
+      <button type="button" class="fpill" data-lvl="high" aria-pressed="false">High (${sorted.filter((x) => x.risk_level === "high").length})</button>
+      <button type="button" class="fpill" data-lvl="medium" aria-pressed="false">Medium (${sorted.filter((x) => x.risk_level === "medium").length})</button>
     </div>`;
 
   const selectorHtml = `
     <div class="panel pad-lg" style="margin-bottom:18px">
-      ${sectionHead("Select Conflict Event", "Ranked highest peak risk first — filter by severity or jump directly.", filterHtml)}
-      <div class="select-wrap" style="max-width:680px">
-        <select id="event-pick" aria-label="Conflict event selector"></select>
+      ${sectionHead("Select Conflict Event", "Ranked highest peak risk first — filter by severity or step through events.", filterHtml)}
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <div class="select-wrap" style="flex:1 1 320px;max-width:680px">
+          <select id="event-pick" aria-label="Conflict event selector"></select>
+        </div>
+        <div style="display:inline-flex;align-items:center;gap:6px">
+          <button type="button" class="btn btn-secondary btn-sm" id="ev-prev" aria-label="Previous conflict event">Prev</button>
+          <span id="ev-pos" class="num" style="font-size:12px;color:var(--muted);min-width:56px;text-align:center" aria-live="polite"></span>
+          <button type="button" class="btn btn-secondary btn-sm" id="ev-next" aria-label="Next conflict event">Next</button>
+        </div>
       </div>
     </div>`;
 
@@ -249,23 +268,66 @@ export function renderEvents(root) {
     }
 
     const leftCol = pathPanel ? pathPanel.html : "";
-    const rightCol = factorPanel ? factorPanel.html : `<section class="panel pad-lg"><p class="sec-title">Factor Breakdown</p><p class="caption">No factor attribution stored.</p></section>`;
+    const rightCol = factorPanel ? factorPanel.html : `<section class="panel pad-lg"><h2 class="sec-title">Factor Breakdown</h2><p class="caption">No factor attribution stored.</p></section>`;
 
     detail.innerHTML = info + kpis(kpiItems, 0) + `<div class="grid c32">${leftCol}${rightCol}</div>` + (speedPanel ? speedPanel.html : "");
     if (pathPanel) pathPanel.mount(detail, render);
     if (factorPanel) factorPanel.mount(detail, render);
     if (speedPanel) speedPanel.mount(detail, render);
+
+    const visibleVals = [...select.options].map((o) => Number(o.value)).filter((n) => !Number.isNaN(n));
+    const curPos = visibleVals.indexOf(idx);
+    const posEl = root.querySelector("#ev-pos");
+    const prevBtn = root.querySelector("#ev-prev");
+    const nextBtn = root.querySelector("#ev-next");
+    if (posEl) posEl.textContent = visibleVals.length && curPos >= 0 ? `${curPos + 1} / ${visibleVals.length}` : "0 / 0";
+    if (prevBtn) prevBtn.disabled = curPos <= 0;
+    if (nextBtn) nextBtn.disabled = curPos < 0 || curPos >= visibleVals.length - 1;
   }
 
   root.querySelectorAll("#ev-sev-pills .fpill").forEach((btn) => {
     btn.addEventListener("click", () => {
-      root.querySelectorAll("#ev-sev-pills .fpill").forEach((b) => b.classList.remove("on"));
+      root.querySelectorAll("#ev-sev-pills .fpill").forEach((b) => {
+        b.classList.remove("on");
+        b.setAttribute("aria-pressed", "false");
+      });
       btn.classList.add("on");
+      btn.setAttribute("aria-pressed", "true");
       activeFilter = btn.dataset.lvl;
       populateOptions();
     });
   });
 
+  function stepEvent(delta) {
+    const visibleVals = [...select.options].map((o) => Number(o.value)).filter((n) => !Number.isNaN(n));
+    if (!visibleVals.length) return;
+    const curPos = visibleVals.indexOf(+select.value);
+    const nextPos = Math.max(0, Math.min(visibleVals.length - 1, (curPos < 0 ? 0 : curPos) + delta));
+    const nextIdx = visibleVals[nextPos];
+    if (nextIdx != null && String(nextIdx) !== select.value) {
+      select.value = String(nextIdx);
+      upgradeAllControls(select.parentElement || select);
+      showEvent(nextIdx);
+    }
+  }
+
+  root.querySelector("#ev-prev")?.addEventListener("click", () => stepEvent(-1));
+  root.querySelector("#ev-next")?.addEventListener("click", () => stepEvent(1));
   select.addEventListener("change", () => showEvent(+select.value));
   populateOptions(initialIdx);
+
+  const onArrowKey = (e) => {
+    if (!root.isConnected || e.metaKey || e.ctrlKey || e.altKey) return;
+    const tag = (document.activeElement?.tagName || "").toUpperCase();
+    if (["INPUT", "TEXTAREA", "SELECT", "BUTTON"].includes(tag)) return;
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      stepEvent(-1);
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      stepEvent(1);
+    }
+  };
+  document.addEventListener("keydown", onArrowKey);
+  return () => document.removeEventListener("keydown", onArrowKey);
 }

@@ -2,7 +2,7 @@
 // plus active Real Video Audit calibration, uncertainty, and SHAP driver evidence when loaded into Studio.
 import { evidence, isRealVideoMode, dataSource, calibrationDiagnostics } from "../data.js";
 import { render, barList } from "../charts.js";
-import { pageHead, callout, kpis, chartPanel, sectionHead, pill, esc, enhanceTable, cleanDisplayName } from "./ui.js";
+import { pageHead, callout, kpis, chartPanel, sectionHead, pill, esc, enhanceTable, cleanDisplayName, apiRequest, setButtonBusy, showToast } from "./ui.js";
 
 const pct = (v) => (v == null ? "—" : `${Math.round(v * 100)}%`);
 const short = (m) =>
@@ -63,9 +63,9 @@ function renderRealVideoEvidenceSection(realEv, diag, ds) {
           <div class="diag-sub">${d.valid_tracks ?? realEv?.vehicles_analyzed ?? 0} valid road-user tracks</div>
         </div>
         <div class="diag-card">
-          <div class="diag-lbl">Audit Verdict</div>
-          <div class="diag-val num">${esc(realEv?.overall_rating || ds?.overall_rating || "SAFE")} (${realEv?.peak_risk ?? ds?.accident_probability ?? 0}%)</div>
-          <div class="diag-sub">${realEv?.total_conflicts ?? ds?.total_conflicts ?? 0} conflict events flagged</div>
+          <div class="diag-lbl">Audit Verdict (Surrogate Conflict Score)</div>
+          <div class="diag-val num">${esc(realEv?.overall_rating || ds?.overall_rating || "SAFE")} (${realEv?.surrogate_conflict_score ?? realEv?.peak_risk ?? ds?.surrogate_conflict_score ?? ds?.accident_probability ?? 0}%)</div>
+          <div class="diag-sub">${realEv?.total_conflicts ?? ds?.total_conflicts ?? 0} conflict events flagged — calibrated surrogate severity (non-crash probability)</div>
         </div>
       </div>
       ${facHtml}
@@ -141,7 +141,7 @@ export function renderEvidence(root) {
       <td class="num">${pct(m.event_recall)}</td><td class="num">${m.false_alarms_per_min.toFixed(1)}</td></tr>`).join("");
   const modelTable = models ? `<section class="panel pad-lg">
       ${sectionHead("Model comparison", "Same inputs, same training scenes, same held-out test.")}
-      <div class="table-wrap"><table class="data"><thead><tr><th>Model</th><th class="num">PR-AUC</th><th class="num">F1</th>
+      <div class="table-wrap"><table class="data" aria-label="Model benchmark comparison"><thead><tr><th>Model</th><th class="num">PR-AUC</th><th class="num">F1</th>
       <th class="num">Conflicts caught</th><th class="num">False alarms / min</th></tr></thead><tbody>${models}</tbody></table></div>
     </section>` : "";
 
@@ -155,18 +155,127 @@ export function renderEvidence(root) {
 
   const limits = callout(
     realVideo
-      ? `<span class="lede">Real Video + Simulation Validation:</span> The top card shows live calibration, optical odometry, and depth uncertainty diagnostics for your uploaded video clip. The benchmark charts below validate the underlying calibrated Gradient Boosting risk scorer on held-out SUMO conflict logs.`
-      : `<span class="lede">Read with care:</span> Held-out validation metrics below come from SUMO's conflict log on unseen random seeds. Load any analyzed real video clip into the Studio Dashboard from the provenance bar above or from Analyze Video to inspect real-world calibration & uncertainty diagnostics alongside these benchmarks.`
+      ? `<span class="lede">Real Video + Simulation Validation:</span> Top diagnostics come from your uploaded video clip. Evaluation benchmarks verify the calibrated risk scorer on disjoint SUMO logs (` +
+        (ev.model_meta?.is_synthetic_only ? "synthetic_sumo training only — out-of-domain kinematic gating active on real footage" : "mixed real+synthetic training") +
+        `).`
+      : `<span class="lede">Read with care:</span> Evaluation tables reflect the active risk model (${esc(ev.model_meta?.backend || "hist_gbm")}, ${esc(ev.model_meta?.features ?? 18)} features).`
   );
 
+  const compPerScenario = ev.comprehensive?.per_scenario || {};
+  const topoRows = Object.entries(compPerScenario).map(([sc, sd]) => `
+    <tr>
+      <td class="strong">${esc(sc)}</td>
+      <td class="num">${sd.pr_auc != null ? Number(sd.pr_auc).toFixed(3) : "—"}</td>
+      <td class="num">${sd.recall != null ? `${(Number(sd.recall) * 100).toFixed(1)}%` : "—"}</td>
+      <td class="num">${sd.f1 != null ? Number(sd.f1).toFixed(3) : "—"}</td>
+      <td>${pill(sd.provenance === "real_world_trajectory" ? "good" : "info", sd.provenance || "synthetic_sumo")}</td>
+    </tr>
+  `).join("");
+  const topoTable = topoRows ? `<section class="panel pad-lg" style="margin-top:20px">
+      ${sectionHead("Per-Topology Evaluation Breakdown", "Disaggregated PR-AUC, recall & F1 so strong highway metrics do not hide sparse rural/VRU weaknesses.")}
+      <div class="table-wrap"><table class="data" aria-label="Per-topology model evaluation breakdown"><thead><tr><th>Topology / Scenario</th><th class="num">PR-AUC</th><th class="num">Recall</th><th class="num">F1</th><th>Provenance</th></tr></thead><tbody>${topoRows}</tbody></table></div>
+    </section>` : "";
+
+  const computePanel = `
+    <section class="panel pad-lg" id="compute-registry-panel" style="margin-top:20px">
+      ${sectionHead("Local Hardware, Compute Profiles & Model Registry", "Runtime environment probe, SQLite model registry & Google Colab training bundle generator.")}
+      <div id="compute-hw-slot"><p class="caption">Loading hardware &amp; model registry…</p></div>
+    </section>
+  `;
+
   root.innerHTML =
-    pageHead("Model Evidence", sub) +
+    pageHead("Models, Evidence & Compute", sub) +
     realSectionHtml +
     kpis(kpiItems, 0) +
     `<div class="grid c2">${caught.html}${alarms.html}</div>` +
     `<div class="grid c2">${cal.html}${ablPanel ? ablPanel.html : ""}</div>` +
-    modelTable + (shap ? shap.html : "") + limits;
+    modelTable + topoTable + (shap ? shap.html : "") + computePanel + limits;
 
   [caught, alarms, cal, ablPanel, shap].forEach((c) => c && c.mount(root, render));
   root.querySelectorAll("table.data").forEach((t) => enhanceTable(t));
+
+  async function loadComputeAndRegistry() {
+    const slot = root.querySelector("#compute-hw-slot");
+    if (!slot) return;
+    try {
+      const [hwR, modR] = await Promise.all([
+        apiRequest("/api/v1/system/hardware"),
+        apiRequest("/api/v1/models"),
+      ]);
+      const hw = hwR.hardware || {};
+      const prof = hwR.active_profile || {};
+      const mods = modR.models || [];
+      slot.innerHTML = `
+        <div class="diag-grid" style="margin-bottom:14px">
+          <div class="diag-card"><div class="diag-lbl">CPU / Threads</div><div class="diag-val">${esc(hw.cpu_logical ?? "—")} logical</div><div class="diag-sub">${esc(hw.processor || "CPU")}</div></div>
+          <div class="diag-card"><div class="diag-lbl">System Memory</div><div class="diag-val num">${esc(hw.ram_total_gb ?? "—")} GB</div><div class="diag-sub">${esc(hw.ram_available_gb ?? "—")} GB free | Disk ${esc(hw.disk_free_gb ?? "—")} GB</div></div>
+          <div class="diag-card"><div class="diag-lbl">CUDA GPU</div><div class="diag-val">${hw.cuda_available ? esc(hw.gpu_name) : "None (CPU-Only)"}</div><div class="diag-sub">${hw.cuda_available ? `${hw.vram_gb} GB VRAM` : "Lightweight/Balanced recommended"}</div></div>
+          <div class="diag-card"><div class="diag-lbl">Active Profile</div><div class="diag-val">${esc(prof.name || "Balanced")}</div><div class="diag-sub">imgsz=${esc(prof.imgsz)} | stride=${esc(prof.frame_stride)}</div></div>
+          <div class="diag-card"><div class="diag-lbl">Colab Offload</div><div class="diag-val">Optional</div><div class="diag-sub"><button type="button" class="btn btn-secondary btn-sm" id="colab-bundle-btn">Prepare Colab Job Spec</button></div></div>
+        </div>
+        <div id="colab-bundle-msg" class="caption" role="status" style="margin-bottom:10px"></div>
+        <div class="table-wrap"><table class="data" aria-label="Registered machine learning and detector models">
+          <thead><tr><th>Model ID</th><th>Type</th><th>Version</th><th>Backend</th><th>Provenance</th><th>Status</th><th>SHA-256</th><th>Action</th></tr></thead>
+          <tbody>
+            ${mods.map((m) => `
+              <tr>
+                <td class="strong">${esc(m.model_id)}</td>
+                <td>${esc(m.model_type)}</td>
+                <td class="num">${esc(m.version)}</td>
+                <td>${esc(m.backend)}</td>
+                <td>${esc(m.provenance)}</td>
+                <td>${pill(m.is_active ? "good" : "info", m.is_active ? "ACTIVE" : "Registered")}</td>
+                <td class="num">${esc(String(m.sha256 || "").slice(0, 12))}</td>
+                <td>${m.is_active ? "—" : `<button type="button" class="btn btn-secondary btn-sm model-act-btn" data-id="${esc(m.model_id)}">Activate</button>`}</td>
+              </tr>
+            `).join("") || `<tr><td colspan="8">No registered models.</td></tr>`}
+          </tbody>
+        </table></div>
+      `;
+
+      const cbBtn = slot.querySelector("#colab-bundle-btn");
+      cbBtn?.addEventListener("click", async () => {
+        const msg = slot.querySelector("#colab-bundle-msg");
+        setButtonBusy(cbBtn, true, "Preparing…");
+        try {
+          const res = await apiRequest("/api/v1/compute/colab-bundle", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ job_type: "retrain_and_export", backend: "auto", dataset: "hybrid" }),
+          });
+          if (msg) msg.textContent = `Prepared reproducible Colab job manifest at ${res.manifest_path}`;
+          showToast(`Prepared Colab manifest (${res.job?.job_id || "spec"})`, "good");
+        } catch (err) {
+          if (msg) msg.textContent = `Error: ${err.message}`;
+          showToast(err.message, "error");
+        } finally {
+          setButtonBusy(cbBtn, false);
+        }
+      });
+
+      slot.querySelectorAll(".model-act-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          setButtonBusy(btn, true, "Activating…");
+          try {
+            await apiRequest("/api/v1/models/activate", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ model_id: btn.dataset.id }),
+            });
+            showToast(`Activated model ${btn.dataset.id}`, "good");
+            await loadComputeAndRegistry();
+          } catch (err) {
+            showToast(err.message, "error");
+            setButtonBusy(btn, false);
+          }
+        });
+      });
+    } catch (err) {
+      slot.innerHTML = `<div class="empty" style="padding:18px;text-align:left">
+        <p style="margin:0 0 4px;font-weight:600;color:var(--ink)">Hardware &amp; Registry Probe Unavailable</p>
+        <p style="margin:0;color:var(--muted);font-size:13px">${esc(err.message || "Start api_server.py to inspect hardware capabilities & SQLite model registry.")}</p>
+      </div>`;
+    }
+  }
+  loadComputeAndRegistry();
 }

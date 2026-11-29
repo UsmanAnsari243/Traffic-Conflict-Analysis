@@ -14,9 +14,20 @@ export function renderHotspots(root) {
     ? `${esc(label)} — spatial vehicle corridor density (0 conflicts detected)`
     : `${esc(label)} — where on the road conflicts pile up`;
 
+  if (!sc) {
+    root.innerHTML =
+      pageHead("Spatial Hotspots", "Ground-plane conflict density and projected corridor occupancy.") +
+      `<div class="empty" role="status" style="padding:36px 24px">
+        <p style="font-weight:700;color:var(--ink);margin:0 0 8px">No analyzed real video loaded yet</p>
+        <p style="margin:0 0 18px;color:var(--muted)">Analyze a real traffic video first to visualize ground-plane trajectories and hotspots.</p>
+        <a class="btn btn-primary btn-sm" href="#/upload">Analyze a Real Video</a>
+      </div>`;
+    return;
+  }
+
   if (!h || h.empty || !h.top?.length) {
     root.innerHTML = pageHead("Spatial Hotspots", sub) +
-      `<div class="empty">No spatial conflict points or vehicle trajectories were recorded in this scene.</div>`;
+      `<div class="empty" role="status">No spatial conflict points or vehicle trajectories were recorded in this video.</div>`;
     return;
   }
 
