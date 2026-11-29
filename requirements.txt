@@ -1,4 +1,4 @@
-# Core
+# Core scientific & video processing dependencies
 numpy>=1.26
 pandas>=2.1
 scipy>=1.11
@@ -7,27 +7,25 @@ opencv-python>=4.9
 pyyaml>=6.0
 tqdm>=4.66
 
-# Detection and tracking (ultralytics ships YOLO + ByteTrack)
+# Detection and tracking (ultralytics ships YOLO26 + BoT-SORT / ByteTrack)
 ultralytics>=8.2
-lap>=0.5.12          # ByteTrack's assignment solver (without it tracking fails)
-supervision>=0.20
+lap>=0.5.12          # Tracker linear assignment solver
 
 # Browser-playable H.264 output (without it annotated videos fall back to mp4v)
 av>=12.0
 
-# Risk models and explainability
+# Risk models, serialization, and SHAP explainability
 scikit-learn>=1.4
+joblib>=1.3
 shap>=0.45
 
 # Simulation: installs the SUMO binaries, traci and sumolib through pip
 eclipse-sumo>=1.20
 
-# Dashboard and plots
-streamlit>=1.50
-plotly>=5.20
+# Plotting & report figure generation
 matplotlib>=3.8
 
-# Dev
+# Development, testing & interactive notebook dependencies (used by run_all.py, CI, and notebooks/)
 pytest>=8.0
 jupyter>=1.0
 

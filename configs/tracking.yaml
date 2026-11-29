@@ -1,6 +1,8 @@
-tracker: botsort          # Camera-Motion-Compensated BoT-SORT (or bytetrack for fast static views)
-max_age: 75
-min_hits: 3
-max_stitch_gap_s: 1.0
-filter_ego_mount: true
-assign_display_ids: true
+# Post-tracking trajectory stitching and fallback tracker selection.
+# Note:
+#   - Detection/tracking profile settings (fast/balanced/accurate/sota, filter_ego_mount, assign_display_ids)
+#     live in configs/detection.yaml.
+#   - Ultralytics tracker algorithm hyperparameters (track_high_thresh, track_buffer, match_thresh, gmc_method)
+#     live in configs/traffic_botsort.yaml and configs/traffic_bytetrack.yaml.
+tracker: botsort          # Fallback tracker preset when profile YAML is not used (botsort or bytetrack)
+max_stitch_gap_s: 1.0     # Maximum occlusion gap (seconds) bridged by stitch_fragmented_tracks()

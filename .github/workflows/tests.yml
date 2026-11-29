@@ -8,5 +8,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install pytest pyyaml numpy pandas scipy matplotlib opencv-python-headless scikit-learn shap joblib pyarrow ultralytics lap av
-      - run: pytest -q
+          cache: "pip"
+      - name: Check frontend JavaScript syntax
+        run: |
+          shopt -s globstar nullglob
+          for f in frontend/assets/js/**/*.js; do
+            node --check "$f"
+          done
+      - run: pip install --upgrade pip && pip install -r requirements.txt
+      - run: pytest -q -p no:cacheprovider

@@ -11,14 +11,14 @@ classes: [person, bicycle, car, motorcycle, bus, truck]
 profiles:
   fast:
     weights: yolo26n.pt
-    weights_fallback: yolo11n.pt
+    weights_fallback: yolo26n.pt
     tracker: configs/traffic_bytetrack.yaml
     imgsz_gpu: 640
     imgsz_cpu: 640
     multiscale: false
   balanced:
     weights: yolo26s.pt
-    weights_fallback: yolo11s.pt
+    weights_fallback: yolo26n.pt
     weights_gpu: yolo26s.pt
     tracker: configs/traffic_botsort.yaml
     imgsz_gpu: 960
@@ -26,7 +26,7 @@ profiles:
     multiscale: true
   accurate:
     weights: yolo26s.pt
-    weights_fallback: yolo11s.pt
+    weights_fallback: yolo26n.pt
     weights_gpu: yolo26s.pt
     tracker: configs/traffic_botsort.yaml
     imgsz_gpu: 1280
@@ -34,7 +34,7 @@ profiles:
     multiscale: true
   sota:
     weights: yolo26s.pt
-    weights_fallback: yolo11s.pt
+    weights_fallback: yolo26n.pt
     weights_gpu: yolo26s.pt
     tracker: configs/traffic_botsort.yaml
     imgsz_gpu: 1280

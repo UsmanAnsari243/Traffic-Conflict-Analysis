@@ -4,13 +4,22 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: traffic_conflict_dashboard
+    environment:
+      - TCA_HOST=0.0.0.0
     ports:
       - "8000:8000"
-      - "8501:8501"
     volumes:
       - ./data:/app/data
       - ./outputs:/app/outputs
       - ./configs:/app/configs
-      - ./models:/app/models          # trained risk model + YOLO weights are not in git
+      # Note: /app/models inside the image contains built-in models/risk/gbm.joblib.
+      # Do NOT blind-mount an empty ./models directory over /app/models; if overriding host detector
+      # or risk weights, mount specific subdirectories or populated weight files (e.g. ./models/detector:/app/models/detector).
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
     restart: unless-stopped
     command: python src/traffic_conflict/server/api_server.py 8000

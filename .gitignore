@@ -17,6 +17,10 @@ data/interim/**/*
 data/processed/**/*
 !data/**/
 !data/**/.gitkeep
+data/*.sqlite
+data/*.sqlite-wal
+data/*.sqlite-shm
+data/backups/
 
 # Model weights
 models/**/*.pt
@@ -34,7 +38,6 @@ outputs/**/*
 *.mp4
 *.avi
 *.mov
-!data/samples/*.mp4
 
 # SUMO generated files
 simulation/**/*.out.xml
@@ -46,9 +49,6 @@ simulation/**/fcd*.xml
 Thumbs.db
 .vscode/
 .idea/
-
-# Impeccable design-detector cache
-.impeccable/hook.cache.json
 
 # run_all.py single-run lock
 .run_all.lock
