@@ -1,0 +1,97 @@
+"""Tests for trajectory prediction, stateful warning lifecycle, and multi-camera isolation."""
+import time
+
+import numpy as np
+import pytest
+
+from traffic_conflict.pipeline.camera_manager import CameraManager
+from traffic_conflict.pipeline.warnings import WarningLifecycleEngine
+from traffic_conflict.trajectory.calibration import detect_calibration_drift
+from traffic_conflict.trajectory.predictor import predict_pair_interaction, predict_single_trajectory
+
+
+def test_trajectory_predictor_modes_and_uncertainty():
+    st = {"x": 0.0, "y": 0.0, "vx": 10.0, "vy": 0.0, "speed": 10.0, "accel": -4.0, "heading": 0.0, "yaw_rate": 0.3}
+    cv = predict_single_trajectory(st, horizon_s=2.0, dt_s=0.5, mode="constant_velocity")
+    kd = predict_single_trajectory(st, horizon_s=2.0, dt_s=0.5, mode="kinematic_damped")
+    ctrv = predict_single_trajectory(st, horizon_s=2.0, dt_s=0.5, mode="ctrv")
+    assert cv["points"][-1]["x"] > kd["points"][-1]["x"]
+    assert ctrv["points"][-1]["y"] > 0.5
+    assert cv["points"][-1]["sigma_m"] > cv["points"][0]["sigma_m"]
+
+    inter = predict_pair_interaction(
+        {"x": 0.0, "y": 0.0, "vx": 12.0, "vy": 0.0, "speed": 12.0, "heading": 0.0},
+        {"x": 16.0, "y": 0.0, "vx": 2.0, "vy": 0.0, "speed": 2.0, "heading": 0.0},
+        horizon_s=2.5,
+    )
+    assert inter["is_prediction"] is True
+    assert inter["min_predicted_dist_m"] < 5.0
+    assert inter["predicted_conflict_prob"] > 0.3
+
+
+def test_warning_lifecycle_dedup_escalation_and_resolution():
+    eng = WarningLifecycleEngine(camera_id="cam_n", persist_frames=2, resolve_grace_s=1.0, expire_after_s=2.5, persist_to_db=False)
+
+    # Single-frame weak flicker below critical does not alert
+    r1 = eng.step(0.0, [{"id_a": 1, "id_b": 2, "risk": 40.0, "confidence": 0.85, "ttc": 2.2}])
+    assert len(r1["active_warnings"]) == 0
+
+    # Second persistent frame activates ONE warning_id
+    r2 = eng.step(0.2, [{"id_a": 1, "id_b": 2, "risk": 44.0, "confidence": 0.85, "ttc": 2.0}])
+    assert len(r2["active_warnings"]) == 1
+    wid = r2["active_warnings"][0]["warning_id"]
+    assert r2["active_warnings"][0]["state"] == "warning"
+
+    # Continuous updates reuse same warning_id & escalate smoothly to critical
+    r3 = eng.step(0.4, [{"id_a": 1, "id_b": 2, "risk": 78.0, "confidence": 0.90, "ttc": 0.9, "vru_involved": True}])
+    assert len(r3["active_warnings"]) == 1
+    assert r3["active_warnings"][0]["warning_id"] == wid
+    assert r3["active_warnings"][0]["state"] == "critical"
+
+    # Risk clears past grace window -> resolved
+    eng.step(1.0, [{"id_a": 1, "id_b": 2, "risk": 5.0, "confidence": 0.90, "ttc": 9.0}])
+    r_res = eng.step(2.1, [{"id_a": 1, "id_b": 2, "risk": 4.0, "confidence": 0.90, "ttc": 9.5}])
+    assert len(r_res["active_warnings"]) == 0
+    assert any(t["state"] == "resolved" for t in r_res["transitions"])
+
+
+def test_calibration_drift_and_multi_camera_isolation(tmp_path):
+    import cv2
+
+    rng = np.random.default_rng(7)
+    base = np.zeros((240, 320, 3), dtype=np.uint8)
+    for _ in range(40):
+        x, y = int(rng.integers(30, 290)), int(rng.integers(20, 120))
+        cv2.circle(base, (x, y), 4, (240, 240, 240), -1)
+
+    same = detect_calibration_drift(base, base.copy())
+    assert same["drift_detected"] is False
+
+    shifted = np.roll(base, shift=25, axis=1)
+    moved = detect_calibration_drift(base, shifted)
+    assert moved["drift_detected"] is True
+
+    # Write a tiny valid 5-frame AVI/MP4 clip and run two independent dummy-detector cameras concurrently
+    clip = tmp_path / "mini.avi"
+    writer = cv2.VideoWriter(str(clip), cv2.VideoWriter_fourcc(*"MJPG"), 10.0, (160, 120))
+    for i in range(6):
+        writer.write(np.full((120, 160, 3), 50 + i * 10, dtype=np.uint8))
+    writer.release()
+
+    class DummyDet:
+        current_fps = 10.0
+        ego_speed_kmh = None
+        camera_mode = "static"
+        latest_tracks = [{"id": 1, "cls": "car", "speed_kmh": 30.0, "distance_m": 12.0, "risk": 0.0, "level": "safe"}]
+
+        def process_frame(self, frame, timestamp=None):
+            return frame, []
+
+    mgr = CameraManager()
+    s1 = mgr.start_camera("cam_a", source=str(clip), detector_factory=lambda **kw: DummyDet(), loop_file=False, max_frames=5)
+    s2 = mgr.start_camera("cam_b", source=str(clip), detector_factory=lambda **kw: DummyDet(), loop_file=False, max_frames=5)
+    time.sleep(0.4)
+    assert s1.snapshot()["camera_id"] == "cam_a"
+    assert s2.snapshot()["camera_id"] == "cam_b"
+    assert s1.snapshot()["frame"] >= 1 and s2.snapshot()["frame"] >= 1
+    mgr.stop_all()

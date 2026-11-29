@@ -1,28 +1,28 @@
-# Architecture — Traffic Conflict & Surrogate Safety Analysis Platform
+# Architecture — Next-Generation Intelligent Traffic Safety & Operations Platform
 
 ```
-video / live stream ─► 01 detect (YOLO26 + Horizon Crop Fusion + Ego-Mount Masking)
-                    ─► 02 track (BoT-SORT CMC / ByteTrack + Track Stitching + Sequential IDs)
-                    ─► 03 geometry & kinematics (Vanishing-Point / 4-Pt Homography + F/B PyrLK Odometry + RTS + Uncertainty)
-SUMO microsimulation ─► trajectories (x, y, vx, vy, speed, accel, heading, pos_sigma_m, vel_sigma_mps, parked)
-                                  │
-                                  ▼
-04 pairwise SSMs & validity gates (TTC_1D/2D, OBB-TTC, MTTC, DRAC, PSD, PET, P_coll, ttc_sigma_s, pair_confidence, carriageway_separated)
-                                  │
-                                  ▼
-05 calibrated risk model (HistGBM / LightGBM + Isotonic Calibration + Kinematic Plausibility & Uncertainty Gating)
-                                  │
-                                  ├──► 06 conflict taxonomy (rear_end, head_on, crossing, unsafe_lane_merge, VRU subtypes)
-                                  ├──► 07 explainability (TreeSHAP local/global attributions + EVT POT declustering)
-                                  ├──► 08 counterfactuals (slow_down, delay, minimum_slowdown + secondary rear-end guard)
-                                  └──► 09 studio_bridge.py ─► Unified Web Studio (frontend/ + api_server.py)
+video / RTSP / webcam ─► CameraManager (bounded 2-frame queue, stale drop, reconnect backoff)
+                      ─► 01 Perception (YOLO26 + Horizon Crop Fusion + Ego-Mount Masking)
+                      ─► 02 Tracking (BoT-SORT CMC / ByteTrack + Stitching + Sequential IDs)
+                      ─► 03 Calibration, Odometry & Uncertainty (RANSAC Homography, VP, PyrLK, Drift)
+                      ─► 04 Multi-Horizon Predictor (CV, Damped Accel, CTRV Yaw, Lane-Constrained)
+                                    │
+                                    ▼
+05 Pairwise SSMs & Validity Gates (TTC_1D/2D, OBB-TTC, MTTC, DRAC, PSD, PET, Ego-Target Guard)
+                                    │
+                                    ├──► 06 Stateful Warning Engine (developing -> warning -> critical -> resolved)
+                                    ├──► 07 Risk Model & EVT (HistGBM/LightGBM + Isotonic + Kinematic Gate + POT GPD)
+                                    ├──► 08 Intersection & Signal Intelligence (Movements, Matrix, Queues, ROI Signals)
+                                    ├──► 09 Traffic Operations & History (Volumes, V85, Headways, SQLite Trends)
+                                    ├──► 10 Counterfactuals (Slow-down, Delay, IDM Follower-Wave, Signal Offsets)
+                                    └──► 11 Unified Web Studio & /api/v1/* (Security, Compute Profiles, Registry)
 ```
 
-## Key Design Decisions
+## Subsystems
 
-- **Real-Time Traffic Perception (`yolo26` / `yolo11` fallback):** `configs/detection.yaml` defaults CPU and GPU profiles to NMS-free `yolo26n.pt` / `yolo26s.pt` with upper-horizon multi-scale crop fusion (`compute_horizon_crop_rect` + WBF) for distant small objects and ego-mount/handlebar/mirror masking (`is_ego_mount_box`, `estimate_ego_hood_mask`).
-- **Trajectory Continuity & Clean Identities:** Intra-frame duplicate suppression (`IoU >= 0.62`, `IoS >= 0.86`), tracklet stitching (`stitch_fragmented_tracks`), ghost-duplicate pruning, and deterministic sequential display IDs (`#1..#N`) independent of internal Ultralytics candidate IDs.
-- **Moving-Camera Compensation & Depth Fusion:** Forward-backward PyrLK optical flow (`fb_err <= 1.5 px`) + RANSAC/Huber IRLS translation/rotation chaining recovers host odometry without mistaking stationary roadside cars or same-speed lead vehicles for false crashes. Ground-plane pinhole depth and class-width apparent-size depth fuse via inverse-variance weighting (`src/traffic_conflict/trajectory/uncertainty.py`), propagating `pos_sigma_m`, `vel_sigma_mps`, and `ttc_sigma_s` end-to-end.
-- **Scientifically Validated SSMs & Risk Gating:** Separated opposing carriageways and horizon-compressed ambiguous far-field pairs are flagged (`carriageway_separated`, `pair_validity`) and suppressed from false head-on/crossing overrides. EVT fits Peak-Over-Threshold GPD over runs-method temporally declustered exceedances (`min_gap_s = 1.5 s`) with strict short-clip extrapolation guards (`annualized_crash_valid`).
-- **Explicit Dataset Provenance & Zero-Leakage Splits:** All SUMO training/validation/test scenes (`44 train / 7 val / 7 test`) are tagged explicitly as `synthetic_sumo`, verified disjoint by `validate_scene_splits`, and separated from out-of-domain real-world evaluation clips in `data/manifests/dataset_manifest.json`.
-- **Unified Web Studio (`studio_bridge.py`):** Analyzed real videos can be promoted directly from the Upload view into the interactive 7-tab Studio Dashboard (`Load into Studio Dashboard`) with live provenance badges and calibration/uncertainty diagnostics while preserving quick reset to the SUMO baseline.
+- **Persistence (`src/traffic_conflict/storage/db.py`):** WAL-mode SQLite (`data/app_state.sqlite`) persisting `cameras`, `intersections`, `jobs`, `reports`, `warning_events`, `historical_metrics`, `signal_observations`, `model_registry`, and `compute_jobs` across restarts.
+- **Security (`src/traffic_conflict/server/security.py`):** Default `127.0.0.1` loopback bind (`TCA_HOST`), strict localhost/configured CORS, timing-safe `TCA_API_TOKEN` bearer auth enforced consistently across `/api/*` and `/api/v1/*` when configured, sliding-window rate limits, path sanitization, and SSRF validation on both initial registration and camera reconnect.
+- **Hardware & Compute (`src/traffic_conflict/compute/hardware.py`):** Automatic CPU/RAM/CUDA probing (`lightweight`, `balanced`, `high_performance`, `custom` profiles) with explicit degradation disclosure on resource-constrained hosts.
+- **Multi-Camera Live & Warnings (`src/traffic_conflict/pipeline/`):** Isolated per-camera workers (`CameraManager` / `CameraSession`) with true timestamp cadence paired with stateful `WarningLifecycleEngine` (persistence filtering, deduplication without flooding, immediate severity escalation).
+- **Intersection, Signal & History (`src/traffic_conflict/analytics/`):** Visual world-plane geometry, movement classification, movement conflict matrices, queue/crosswalk blockage detection, HSV ROI signal-head monitoring with cautious screening disclaimers, and historical aggregation.
+- **Model Registry (`src/traffic_conflict/models/registry.py`):** Path confinement strictly under `models/`, SHA-256 verification, automated smoke testing, provenance tracking, activation, and rollback persisted in SQLite (`data/app_state.sqlite` table `model_registry`).

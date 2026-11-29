@@ -38,3 +38,22 @@ def test_classify_vru_subtypes_and_preserves_car_types():
     got = list(classify(f))
     assert got == ["vru_crossing", "vru_right_hook", "vru_merge", "vru_rear_end", "crossing", "safe"]
     assert list(classify(f, include_vru=False)) == ["crossing", "crossing", "unsafe_lane_merge", "rear_end", "crossing", "safe"]
+
+
+def test_confirmed_conflict_event_is_never_classified_safe():
+    """Extracted conflicts above threshold must keep their geometric type even if peak closing_speed crosses 0."""
+    f = pd.DataFrame({
+        "scene_id": ["s"] * 4,
+        "pair_id": ["1_2"] * 4,
+        "t": [0.0, 0.1, 0.2, 0.3],
+        "risk": [55.0, 72.0, 86.0, 62.0],
+        "ttc": [1.2, 1.1, float("inf"), float("inf")],
+        "closing_speed": [6.0, 3.0, -0.5, -1.5],
+        "distance": [4.0, 3.0, 2.8, 3.2],
+        "heading_diff": [172.0, 172.0, 172.0, 172.0],
+        "abs_lat": [0.5, 0.4, 0.3, 0.4],
+        "lateral_closing": [0.0, 0.0, 0.0, 0.0],
+    })
+    ev = extract_events(f, threshold=30)
+    assert len(ev) == 1
+    assert ev.iloc[0]["conflict_type"] == "head_on"

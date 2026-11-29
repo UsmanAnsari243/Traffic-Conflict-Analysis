@@ -80,7 +80,7 @@ def test_report_includes_evt_timeline_and_bev_map():
         "x_a": 10.0, "y_a": 0.0, "x_b": 12.0, "y_b": 0.2,
         "conflict_type": "head_on", "summary": "High risk head on",
     }])
-    rep = _build_report_dict("j_evt", "clip.mp4", events, pairs, traj, fps=25.0, detector="yolo11n+botsort")
+    rep = _build_report_dict("j_evt", "clip.mp4", events, pairs, traj, fps=25.0, detector="yolo26n+botsort")
     assert rep["class_breakdown"] == {"car": 1}
     assert rep["evt_metrics"]["max_drac_ms2"] == 18.0
     assert len(rep["timeline"]) == 2
@@ -90,9 +90,9 @@ def test_report_includes_evt_timeline_and_bev_map():
     assert rep["events"][0]["delta_v_kmh"] == 32.0
 
 
-def test_resolve_weights_finds_yolo11():
-    resolved = resolve_weights("yolo11n.pt")
-    assert resolved.endswith("yolo11n.pt")
+def test_resolve_weights_finds_yolo26():
+    resolved = resolve_weights("yolo26n.pt")
+    assert resolved.endswith("yolo26n.pt")
 
 
 def test_deduplicate_overlapping_tracks_drops_duplicate():

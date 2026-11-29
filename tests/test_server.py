@@ -6,7 +6,6 @@ import pytest
 
 from traffic_conflict.server.api_server import (
     _build_report_dict,
-    _fallback_motion_tracks,
     generate_markdown_report,
     REPORTS,
 )
@@ -170,21 +169,41 @@ def test_short_high_risk_moment_becomes_an_event():
     assert len(ev) == 1 and ev.iloc[0].min_ttc == 0.5
 
 
-def test_fallback_motion_tracks(tmp_path):
-    import cv2
+def test_api_upload_deduplicates_and_blocks_annotated(tmp_path, monkeypatch):
+    import io
+    import json
+    from unittest.mock import MagicMock
+    from traffic_conflict.server import api_server
+    from traffic_conflict.server.api_server import TrafficApiHandler
 
-    vid = tmp_path / "moving_rect.mp4"
-    vw = cv2.VideoWriter(str(vid), cv2.VideoWriter_fourcc(*"mp4v"), 15.0, (640, 360))
-    for f in range(18):
-        im = np.full((360, 640, 3), 30, dtype=np.uint8)
-        cx = 100 + f * 18
-        cv2.rectangle(im, (cx - 40, 140), (cx + 40, 220), (220, 220, 220), -1)
-        vw.write(im)
-    vw.release()
-    tracks = _fallback_motion_tracks(str(vid), "test_job", 15.0, 640, 360)
-    assert len(tracks) > 0
-    assert "track_id" in tracks.columns
-    assert "x1" in tracks.columns
+    monkeypatch.setattr(api_server, "ROOT", tmp_path)
+    boundary = "----TestBoundaryDedup"
+
+    def _upload_req(fname: str, content: bytes):
+        body = (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="video"; filename="{fname}"\r\n'
+            "Content-Type: video/mp4\r\n\r\n"
+        ).encode("latin1") + content + f"\r\n--{boundary}--\r\n".encode("latin1")
+        h = TrafficApiHandler.__new__(TrafficApiHandler)
+        h.headers = {"Content-Type": f"multipart/form-data; boundary={boundary}", "Content-Length": str(len(body))}
+        h.rfile = io.BytesIO(body)
+        h.wfile = io.BytesIO()
+        h.send_response = MagicMock()
+        h.send_header = MagicMock()
+        h.end_headers = MagicMock()
+        h._handle_upload()
+        return h, json.loads(h.wfile.getvalue().decode("utf-8"))
+
+    _, r1 = _upload_req("first.mp4", b"identical_mp4_payload_12345")
+    _, r2 = _upload_req("second_copy.mp4", b"identical_mp4_payload_12345")
+    assert r1["filename"] == r2["filename"]
+    assert r2["deduplicated"] is True
+    assert len(list((tmp_path / "data/raw/videos").glob("*.mp4"))) == 1
+
+    h_ann, r_ann = _upload_req("annotated_conflict_video_123_abc.mp4", b"other_bytes")
+    h_ann.send_response.assert_called_with(400)
+    assert "annotated" in r_ann["error"].lower()
 
 
 def test_api_upload_multipart(tmp_path, monkeypatch):
@@ -336,17 +355,43 @@ def test_render_video_multi_vehicle_hud(tmp_path):
     assert out_mp4.stat().st_size > 0
 
 
-def test_fallback_motion_tracks_blank_video_returns_empty(tmp_path):
-    """A static blank video must return 0 tracks rather than injecting a fake collision."""
+def test_empty_detections_on_blank_video_report_zero_vehicles(tmp_path, monkeypatch):
+    """A video with 0 YOLO detections must report 0 vehicles/conflicts rather than inventing dummy boxes."""
     import cv2
+    from unittest.mock import MagicMock, patch
+    from traffic_conflict.server import api_server
+
+    monkeypatch.setattr(api_server, "ROOT", tmp_path)
+    (tmp_path / "models/risk").mkdir(parents=True)
+    (tmp_path / "models/risk/gbm.joblib").write_bytes(b"stub")
     blank = tmp_path / "blank.mp4"
     vw = cv2.VideoWriter(str(blank), cv2.VideoWriter_fourcc(*"mp4v"), 10, (320, 240))
     frame = np.zeros((240, 320, 3), dtype=np.uint8)
-    for _ in range(20):
+    for _ in range(12):
         vw.write(frame)
     vw.release()
-    tracks = _fallback_motion_tracks(str(blank), "blank_job", 10.0, 320, 240)
-    assert tracks.empty
+
+    orig_jobs = dict(api_server.JOBS)
+    orig_reports = dict(api_server.REPORTS)
+    try:
+        empty_tracks = pd.DataFrame(columns=["scene_id", "frame", "track_id", "cls", "conf", "x1", "y1", "x2", "y2"])
+        with (
+            patch.object(api_server, "_get_yolo", return_value=MagicMock()),
+            patch.object(api_server, "track_video", return_value=(empty_tracks, 10.0)),
+            patch.object(api_server, "_get_scorer", return_value=None),
+            patch.object(api_server, "_get_explainer", return_value=None),
+            patch.object(api_server, "analyse", return_value=(pd.DataFrame(), pd.DataFrame())),
+            patch.object(api_server, "render_video"),
+        ):
+            api_server.run_pipeline_worker("blank_job", str(blank), calib_path=None, mode="fast")
+        rep = api_server.REPORTS["blank_job"]
+        assert rep["vehicles_analyzed"] == 0
+        assert rep["total_conflicts"] == 0
+    finally:
+        api_server.JOBS.clear()
+        api_server.JOBS.update(orig_jobs)
+        api_server.REPORTS.clear()
+        api_server.REPORTS.update(orig_reports)
 
 
 def test_api_predict_and_disk_report_persistence(tmp_path, monkeypatch):

@@ -26,7 +26,7 @@ Activate the environment in **every new terminal**:
 pip install -r requirements.txt
 ```
 
-The install includes PyTorch, Eclipse SUMO, Ultralytics YOLO26/YOLO11, scikit-learn, SHAP, and PyAV, so it can take a few minutes. Note on Windows PowerShell: if launching scripts directly without activating the environment, ensure `.venv\Scripts` is on `PATH` so `sumo` / `netgenerate` binaries resolve cleanly.
+The install includes PyTorch, Eclipse SUMO, Ultralytics YOLO26, scikit-learn, SHAP, and PyAV, so it can take a few minutes. Note on Windows PowerShell: if launching scripts directly without activating the environment, ensure `.venv\Scripts` is on `PATH` so `sumo` / `netgenerate` binaries resolve cleanly.
 
 **VS Code users:** press `Ctrl+Shift+P`, choose **Python: Select Interpreter**, then pick the `.venv` interpreter.
 
@@ -36,78 +36,78 @@ The install includes PyTorch, Eclipse SUMO, Ultralytics YOLO26/YOLO11, scikit-le
 pytest -q -p no:cacheprovider
 ```
 
-**Expected:** `76 passed`. GitHub Actions also runs the test suite on pushes and pull requests.
+**Expected:** `177+ passed` (covering core physics/SSM, EVT, pipeline/stream, server/API, SQLite persistence, SSRF/CORS/auth hardening, multi-camera warning FSM, intersection/signal diagnostics, history rollups, IDM follower-wave counterfactuals, and overhaul regression scenarios). `tests/conftest.py` automatically isolates `TCA_DB_PATH` to a temporary SQLite database during `pytest` runs so `data/app_state.sqlite` is never contaminated by test fixtures. GitHub Actions also runs the test suite on pushes and pull requests.
 
 ## 3. Generate simulation data
 
-Build the multi-topology SUMO scenarios and simulate the disjoint `train`, `val`, and `test` splits defined in `configs/splits.yaml`:
+Build the multi-topology + mixed-VRU SUMO scenarios and simulate the disjoint `train`, `val`, and `test` splits defined in `configs/splits.yaml`:
 
 ```bash
 python scripts/build_scenarios.py
-python scripts/run_all_scenarios.py --split train val test
+python scripts/build_extra_scenarios.py --with-vru --simulate --end 300
+python scripts/run_all_scenarios.py --split train val test --include-extra
 ```
 
 **Check:**
-- `data/processed/trajectories/` holds **28 CSV files** (7 seeds × 4 scenarios), such as `near_miss_s1.csv`.
-- `data/processed/ground_truth/` holds **28 SUMO SSM CSV files**, such as `near_miss_s3.csv`.
+- `scripts/run_all_scenarios.py` writes `data/processed/trajectories/*.csv` and `data/processed/ground_truth/*.csv` (such as `near_miss_s3.csv`) for the 4 base `urban_grid` scenarios (`28` scenes).
+- `scripts/build_extra_scenarios.py --with-vru --simulate --end 300` writes raw SUMO XMLs (`data/raw/simulation/`) and `.parquet` feature tables (`data/processed/features/scenes/`) directly for the extra topologies (`highway_cutin`, `rural_opposing`, `arterial_cross`), bringing the cache to all `58` scenes across the 7 topologies.
 
 ## 4. Train and evaluate the risk models
 
-Feature extraction caches one parquet file per scene inside `data/processed/features/scenes/`. `scripts/train_risk.py` reads split assignments directly from `configs/splits.yaml` and fits calibrated `GradientBoostingClassifier` + `IsotonicRegression` models:
+Feature extraction caches one parquet file per scene inside `data/processed/features/scenes/`. `scripts/train_risk.py` reads split assignments directly from `configs/splits.yaml` and fits calibrated `HistGradientBoostingClassifier` + `IsotonicRegression` models:
 
 ```bash
-python scripts/build_dataset.py
-python scripts/train_risk.py
-python scripts/train_risk.py --label label --out models/risk/gbm_ttc.joblib
-python scripts/evaluate.py
+python scripts/build_dataset.py --include-extra
+python scripts/train_risk.py --include-extra
+python scripts/train_risk.py --label label --include-extra --out models/risk/gbm_ttc.joblib
+python scripts/evaluate.py --include-extra
 python scripts/evaluate_benchmark.py
 ```
 
-Optional full model & feature-group ablation benchmark (~6–8 minutes):
+Optional full model & feature-group ablation benchmark (~3–6 minutes):
 
 ```bash
-python scripts/compare_models.py --fresh
+python scripts/compare_models.py --include-extra --fresh
 python scripts/make_figures.py
 ```
 
 **Check:**
-- `data/processed/features/scenes/` contains 28 `.parquet` scene feature tables.
+- `data/processed/features/scenes/` contains the 58 `.parquet` scene feature tables (`44` train / `7` val / `7` test) and `data/manifests/dataset_manifest.json` (`is_synthetic_only_training = true`, `real_trajectory_scenes = 0`).
 - `models/risk/gbm.joblib`, `models/risk/gbm.json`, `models/risk/gbm_ttc.joblib`, and `models/risk/gbm_ttc.json` exist.
 - `evaluation/results/event_level_vs_sumo.csv`, `risk_vs_baseline_sumo_labels.csv`, `risk_vs_baseline.csv`, `calibration_sumo_labels.csv`, and `benchmark_comparison.csv` were updated.
 
-**Reference results (held-out test seed 3, 152 SUMO conflicts across 20 min):**
+**Reference results (held-out test seed 3 + 105, 172 SUMO conflicts across 35 min):**
 
 Event-level performance (`evaluation/results/event_level_vs_sumo.csv`):
 
-| Method | Caught / 170 | Event Recall | Event Precision | False Alarms / min | Median Lead |
+| Method | Caught / 172 | Event Recall | Event Precision | False Alarms / min | Median Lead |
 |---|---|---|---|---|---|
-| Baseline: TTC < 1.5 s | 62 | 0.365 | 0.133 | 9.514 | 1.40 s |
-| Baseline: TTC < 2.5 s | 92 | 0.541 | 0.095 | 22.314 | 2.30 s |
-| Rule-based score (thr 52) | 88 | 0.518 | 0.092 | 20.800 | 2.15 s |
-| **ML risk score (SUMO-trained, thr 33)** | **135** | **0.794** | **0.573** | **2.829** | **1.90 s** |
+| Baseline: TTC < 1.5 s | 64 | 0.372 | 0.134 | 9.771 | 1.40 s |
+| Baseline: TTC < 2.5 s | 95 | 0.552 | 0.098 | 22.829 | 2.30 s |
+| Rule-based score (thr 55) | 87 | 0.506 | 0.098 | 19.771 | 2.00 s |
+| **ML risk score (SUMO-trained, thr 29)** | **133** | **0.773** | **0.679** | **1.686** | **1.80 s** |
 
 Moment-level PR-AUC, ROC-AUC, Calibration & F1 (`evaluation/results/comprehensive_metrics.json`):
-- **SUMO labels** (`risk_vs_baseline_sumo_labels.csv`): ML risk score reaches PR-AUC **0.673**, ROC-AUC **0.990**, F1 **0.639** (Precision `0.606`, Recall `0.675`, ECE `0.0004`, Brier `0.0016`) vs Baseline `TTC < 1.5 s` PR-AUC **0.077**, F1 **0.193**.
-- **Future-TTC labels** (`risk_vs_baseline.csv`): Future-TTC ML model reaches PR-AUC **0.683**, ROC-AUC **0.993**, F1 **0.678** (Precision `0.635`, Recall `0.727`, ECE `0.0055`) vs Baseline `TTC < 1.5 s` PR-AUC **0.372**, F1 **0.419**.
-- **Calibration** (`calibration_sumo_labels.csv`): observed SUMO conflict rate rises monotonically across score bands: `0.001` (`[0, 10]`), `0.160` (`(10, 30]`), `0.380` (`(30, 60]`), `0.728` (`(60, 80]`), `0.952` (`(80, 100]`).
+- **SUMO labels** (`risk_vs_baseline_sumo_labels.csv`): ML risk score reaches PR-AUC **0.6675**, ROC-AUC **0.9891**, F1 **0.6449** (Precision `0.6923`, Recall `0.6036`, ECE `0.0005`, Brier `0.0016`) vs Baseline `TTC < 1.5 s` PR-AUC **0.083**, F1 **0.200**.
+- **VRU subset (`vru_subset_ssm_eval`, 14,230 rows):** Precision **0.5769**, Recall **0.7143**, F1 **0.6383**, PR-AUC **0.6107**, ROC-AUC **0.9993** (`vru_involved` global TreeSHAP `0.030`).
+- **Calibration** (`calibration_sumo_labels.csv`): observed SUMO conflict rate rises monotonically across score bands: `0.001` (`[0, 10]`), `0.178` (`(10, 30]`), `0.539` (`(30, 60]`), `0.767` (`(60, 80]`), `0.953` (`(80, 100]`).
 - **Canonical benchmark suite** (`benchmark_comparison.csv`): `benchmark_highway_rear_end`, `benchmark_junction_crossing`, and `benchmark_highway_cut_in` all return `ml_caught = True`.
 
 ## 5. Exports and Unified Web Studio API Server
 
-Export the multi-topology synthetic SUMO baseline assets (`data/manifests/dataset_manifest.json` + `frontend/data/dashboard.json`) and start the Web Studio server:
+Export clean evidence JSON + real-video workspace shell (`frontend/data/dashboard.json`) and start the hardened Web Studio server (`127.0.0.1:8000` default bind, SQLite persistence at `data/app_state.sqlite`):
 
 ```bash
-python scripts/build_dataset.py --include-extra
 python scripts/export_dashboard_data.py
 python src/traffic_conflict/server/api_server.py 8000
 ```
 
-**Check:** `evaluation/results/comprehensive_metrics.json` and `data/manifests/dataset_manifest.json` are generated cleanly with `leakage_check_passed = true` and `demo_scene_count = 0`.
+**Check:** `evaluation/results/comprehensive_metrics.json` and `data/manifests/dataset_manifest.json` are generated cleanly with `leakage_check = true`, `synthetic_scenes = 58`, and `real_trajectory_scenes = 0`.
 
 **UI & behavioral checks:**
-- [ ] All unified web views (**Overview**, **Event Explorer**, **Spatial Hotspots**, **What-If Mitigations**, **Scenario Compare**, **Model Evidence**, **Upload & Real Video Studio Bridge**) and Live Stream telemetry load cleanly at `http://localhost:8000`.
-- [ ] Analyzed real videos in **Upload** display calibration/uncertainty diagnostics and promote directly into the full 7-tab Studio Dashboard via **Load into Studio Dashboard** (`data_source.source_type = "real_video"`).
-- [ ] Interactive **Playground** calls `POST /api/predict` for live ML risk probabilities and TreeSHAP feature contributions.
+- [ ] All Web Studio views (**Overview**, **Event Explorer**, **Spatial Hotspots**, **What-If Mitigations**, **Video Compare**, **Intersections & Signals**, **Traffic Ops & History**, **Models, Evidence & Compute**, **Upload**, and **Live Stream**) load cleanly at `http://localhost:8000`.
+- [ ] Analyzed real videos in **Upload** display calibration/uncertainty diagnostics and promote directly into the Studio Dashboard via **Load into Studio Dashboard** (`data_source.source_type = "real_video"`), while persisting rollups into SQLite (`data/app_state.sqlite`).
+- [ ] Interactive **Playground** (`What-If` sandbox) hydrates from the loaded event and calls `POST /api/predict` for live ML risk probabilities and TreeSHAP feature contributions.
 
 ## 6. Video pipeline & live stream (optional, requires footage)
 
@@ -120,7 +120,7 @@ python scripts/run_video.py --video data/raw/videos/junction1.mp4 --calib config
 python scripts/stream_conflict.py --source data/raw/videos/junction1.mp4 --calib configs/calib_junction1.json --out outputs/live_junction1.mp4
 ```
 
-You can also upload video files (with an optional calibration JSON) directly through the **Upload** page of `api_server.py` at `http://localhost:8000`. Reports persist to `outputs/<job_id>/report.json` and export to Markdown (`GET /api/export-report?job_id=<id>&format=md`) or JSON.
+You can also upload video files (with an optional calibration JSON) directly through the **Upload** page or configure registered cameras and intersections via `/api/v1/cameras` and `/api/v1/intersections`. Reports persist to `outputs/<job_id>/report.json` and SQLite (`data/app_state.sqlite`), and export to Markdown (`GET /api/export-report?job_id=<id>&format=md`) or JSON.
 
 ## Troubleshooting
 
@@ -130,5 +130,5 @@ You can also upload video files (with an optional calibration JSON) directly thr
 | `sumo` / `netgenerate` not found on Windows | Activate `.venv` or add `.venv\Scripts` to `PATH`. |
 | `Could not read a frame from ...mp4` | Verify the video path exists and is readable by OpenCV / PyAV. |
 | `FileNotFoundError` for scene features or `gbm.joblib` | Run steps 3, 4, and 5 in order (or `python run_all.py`). |
-| Dashboard shows missing data or stale counts | Re-run step 5 (`export_dashboard_data.py` + `export_simulation_data.py`). |
+| Dashboard shows empty real workspace or stale counts | Analyze a clip under **Upload** (or select an analyzed clip), and re-run `python scripts/export_dashboard_data.py` if evaluation metrics changed. |
 | PowerShell blocks `Activate.ps1` | Run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once. |

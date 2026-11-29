@@ -218,20 +218,20 @@ def test_get_device_spec_and_resolve_exported_weights(tmp_path):
     from traffic_conflict.tracking.tracker import get_device_spec, resolve_weights
 
     with patch("traffic_conflict.tracking.tracker.torch.cuda.is_available", return_value=False):
-        assert get_device_spec("yolo11n.pt") == {"device": "cpu", "half": False}
+        assert get_device_spec("yolo26n.pt") == {"device": "cpu", "half": False}
     with patch("traffic_conflict.tracking.tracker.torch.cuda.is_available", return_value=True):
-        assert get_device_spec("yolo11n.pt") == {"device": 0, "half": True}
-        assert get_device_spec("yolo11n_openvino_model") == {"device": "cpu", "half": False}
+        assert get_device_spec("yolo26n.pt") == {"device": 0, "half": True}
+        assert get_device_spec("yolo26n_openvino_model") == {"device": "cpu", "half": False}
 
-    pt = tmp_path / "yolo11n.pt"
+    pt = tmp_path / "yolo26n.pt"
     pt.write_bytes(b"pt")
-    onnx_f = tmp_path / "yolo11n.onnx"
+    onnx_f = tmp_path / "yolo26n.onnx"
     onnx_f.write_bytes(b"onnx")
-    ov_dir = tmp_path / "yolo11n_openvino_model"
+    ov_dir = tmp_path / "yolo26n_openvino_model"
     ov_dir.mkdir()
 
     # Default keeps .pt
-    assert resolve_weights(str(pt)).endswith("yolo11n.pt")
+    assert resolve_weights(str(pt)).endswith("yolo26n.pt")
 
     # prefer_exported=True on CPU prefers OpenVINO if openvino is installed, else ONNX if onnxruntime is installed
     with patch("traffic_conflict.tracking.tracker.torch.cuda.is_available", return_value=False):
