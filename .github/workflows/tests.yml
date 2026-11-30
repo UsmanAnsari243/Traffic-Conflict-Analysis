@@ -15,5 +15,8 @@ jobs:
           for f in frontend/assets/js/**/*.js; do
             node --check "$f"
           done
-      - run: pip install --upgrade pip && pip install -r requirements.txt
+      - name: Install CPU-only PyTorch
+        run: pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+      - name: Install project dependencies
+        run: pip install --upgrade pip && pip install -r requirements.txt
       - run: pytest -q -p no:cacheprovider
