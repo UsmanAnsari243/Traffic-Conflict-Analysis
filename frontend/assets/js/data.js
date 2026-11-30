@@ -202,63 +202,61 @@ function _normalizeConflictType(rawType) {
 
 export function computeCalibrationDiagnostics(report) {
   if (!report || typeof report !== "object") return null;
-  if (report.calibration_diagnostics && report.calibration_diagnostics.calibration_status) {
+  if (report.calibration_diagnostics?.diagnostics_schema_version === 2) {
     return report.calibration_diagnostics;
   }
-  const warnings = Array.isArray(report.warnings) ? report.warnings.map(String) : [];
-  const warnJoined = warnings.join(" ").toLowerCase();
   const autoCalib = Boolean(report.auto_calibrated);
-  const hasManualCalib = !autoCalib && !warnJoined.includes("no camera calibration supplied");
+  const modeRaw = String(report.calibration_mode || "").trim().toLowerCase();
+  const statusRaw = String(report.calibration_status || "").trim();
+  const hasManualCalib = ["manual_4pt_homography", "manual_homography"].includes(modeRaw) || /manual/i.test(statusRaw);
 
-  let calibStatus, calibMode, depthConf, groundValidity, baseUncM;
+  let calibStatus, calibMode;
   if (hasManualCalib) {
-    calibStatus = "Manual 4-Point Homography";
+    calibStatus = statusRaw || "Manual Homography (quality unverified)";
     calibMode = "manual_4pt_homography";
-    depthConf = 0.92;
-    groundValidity = "Verified Ground Quad (High Metric Fidelity)";
-    baseUncM = 0.35;
   } else if (autoCalib) {
-    calibStatus = "Auto Vanishing-Point Homography";
+    calibStatus = statusRaw || "Automatic Calibration (quality unverified)";
     calibMode = "auto_vp_pinhole";
-    depthConf = 0.78;
-    groundValidity = "Auto-Estimated Horizon & Lane Scale (Valid Planar Approximation)";
-    baseUncM = 0.85;
   } else {
-    calibStatus = "Default Perspective Prior";
-    calibMode = "default_perspective_prior";
-    depthConf = 0.58;
-    groundValidity = "Unverified Generic Perspective (Approximate Scale)";
-    baseUncM = 1.45;
+    calibStatus = statusRaw || "Calibration not reported";
+    calibMode = modeRaw || "unknown";
   }
 
-  const cameraMode = String(report.camera || "static").toLowerCase();
-  const egoMotion = String(report.ego_motion || "none").toLowerCase();
+  const cameraMode = String(report.camera || "unknown").toLowerCase();
+  const egoMotion = String(report.ego_motion || "unknown").toLowerCase();
   const egoSpeed = _rnd(report.ego_speed_kmh, 1);
-  const isVfr = Boolean(report.vfr);
+  const isVfr = report.vfr == null ? null : Boolean(report.vfr);
 
-  let egoConf, camStability;
+  let camStability;
   if (cameraMode === "static" || egoMotion === "none" || egoMotion === "static") {
-    egoConf = 0.96;
-    camStability = !isVfr ? "Locked Static Camera (High Stability)" : "Static Camera (VFR Timestamp Jitter)";
+    camStability = "Static camera reported; stability score not reported";
   } else if (egoMotion === "visual_odometry") {
-    egoConf = egoSpeed != null ? 0.82 : 0.74;
     camStability = egoSpeed != null
       ? `Moving Host Compensated (~${egoSpeed} km/h Optical Odometry)`
       : "Moving Camera (Visual Odometry Active)";
-  } else {
-    egoConf = 0.68;
+  } else if (cameraMode !== "unknown" || egoMotion !== "unknown") {
     camStability = "Moving Camera (Uncompensated Residual Ego Motion)";
-  }
-
-  if (isVfr) {
-    egoConf = _rnd(Math.max(0.45, egoConf - 0.08), 2);
-    depthConf = _rnd(Math.max(0.45, depthConf - 0.06), 2);
+  } else {
+    camStability = "Camera stability not reported";
   }
 
   const bevTracks = report.bev_map?.tracks || [];
   const validTracks = Number(report.vehicles_analyzed ?? bevTracks.filter((t) => !t.is_ego).length);
+  const measuredConfidence = (value) => {
+    const n = _rnd(value, 2);
+    return n != null && n > 0 && n <= 1 ? n : null;
+  };
+  const egoConf = measuredConfidence(report.ego_motion_confidence);
+  const depthConf = measuredConfidence(report.depth_confidence);
+  const rawUncertainty = _rnd(report.baseline_uncertainty_m, 2);
+  const baseUncM = rawUncertainty != null && rawUncertainty > 0 ? rawUncertainty : null;
+  const groundValidity = String(report.ground_plane_validity || "Not measured / not reported");
+  const uncertaintySummary = baseUncM != null
+    ? `Baseline localization uncertainty: ±${baseUncM.toFixed(2)} m.`
+    : "Baseline localization uncertainty not measured.";
 
   return {
+    diagnostics_schema_version: 2,
     calibration_status: calibStatus,
     calibration_mode: calibMode,
     camera_mode: cameraMode,
@@ -266,12 +264,12 @@ export function computeCalibrationDiagnostics(report) {
     ego_speed_kmh: egoSpeed,
     ego_motion_confidence: _rnd(egoConf, 2),
     depth_confidence: _rnd(depthConf, 2),
-    camera_stability: camStability,
+    camera_stability: String(report.camera_stability || camStability),
     ground_plane_validity: groundValidity,
-    baseline_uncertainty_m: _rnd(baseUncM, 2),
+    baseline_uncertainty_m: baseUncM,
     valid_tracks: validTracks,
     vfr_detected: isVfr,
-    uncertainty_summary: `±${baseUncM.toFixed(2)} m baseline localization uncertainty (${calibStatus}); depth confidence ${Math.round(depthConf * 100)}%, ego-motion confidence ${Math.round(egoConf * 100)}%.`,
+    uncertainty_summary: uncertaintySummary,
   };
 }
 
@@ -282,20 +280,20 @@ export function convertVideoReportToStudioDashboard(report, baselineDashboard = 
   const videoFilename = String(report.video_filename || jobId);
   const cleanName = _cleanDisplayName(videoFilename);
   const durationS = Number(report.video_duration_s || 0);
-  const fps = Number(report.fps || 30);
+  const reportedFps = Number(report.fps);
+  const fps = Number.isFinite(reportedFps) && reportedFps > 0 ? reportedFps : null;
   const vehiclesAnalyzed = Number(report.vehicles_analyzed || 0);
-  const detector = String(report.detector || "yolo26s+botsort");
-  const device = String(report.device || "cpu");
+  const detector = report.detector ? String(report.detector) : null;
+  const device = report.device ? String(report.device) : null;
 
   const calibDiag = computeCalibrationDiagnostics(report);
-  const baseUncM = Number(calibDiag.baseline_uncertainty_m || 0.85);
-  const baseConf = _rnd(0.5 * Number(calibDiag.depth_confidence || 0.78) + 0.5 * Number(calibDiag.ego_motion_confidence || 0.82), 2);
+  const baseUncM = Number(calibDiag.baseline_uncertainty_m);
 
   // Synthesize time-stamped trajectory points from report.bev_map.tracks
   const bevTracks = report.bev_map?.tracks || [];
-  const bevPins = report.bev_map?.pins || [];
-  const meanSpdKmh = Number(report.traffic_analytics?.speeds_kmh?.mean || 30);
-  const defaultSpdMs = Math.max(0, meanSpdKmh / 3.6);
+  const meanSpdKmh = report.traffic_analytics?.speeds_kmh?.mean;
+  const defaultSpdMs = meanSpdKmh != null && Number.isFinite(Number(meanSpdKmh))
+    ? Math.max(0, Number(meanSpdKmh) / 3.6) : null;
   const dur = Math.max(durationS, 1.0);
 
   const trajSamples = [];
@@ -308,17 +306,18 @@ export function convertVideoReportToStudioDashboard(report, baselineDashboard = 
     const list = [];
     pts.forEach((pt, idx) => {
       if (!Array.isArray(pt) || pt.length < 2) return;
-      const tEst = nPts > 1 ? _rnd((idx / (nPts - 1)) * dur, 2) : 0;
-      const xVal = _rnd(pt[0], 2) ?? 0;
-      const yVal = _rnd(pt[1], 2) ?? 0;
+      const tEst = nPts > 1 ? _rnd((idx / (nPts - 1)) * dur, 2) : null;
+      const xVal = _rnd(pt[0], 2);
+      const yVal = _rnd(pt[1], 2);
+      if (xVal == null || yVal == null) return;
       let spd = defaultSpdMs;
-      if (idx > 0 && nPts > 1) {
+      if (idx > 0 && nPts > 1 && tEst != null) {
         const dt = Math.max(dur / (nPts - 1), 0.05);
         const dx = xVal - (_rnd(pts[idx - 1][0], 2) ?? 0);
         const dy = yVal - (_rnd(pts[idx - 1][1], 2) ?? 0);
         spd = Math.min(45, Math.hypot(dx, dy) / dt);
       }
-      const sample = { t: tEst, track_id: tid, x: xVal, y: yVal, speed: _rnd(spd, 3), cls: String(tr.cls || "car") };
+      const sample = { t: tEst, track_id: tid, x: xVal, y: yVal, speed: _rnd(spd, 3), cls: tr.cls ? String(tr.cls) : "unknown" };
       trajSamples.push(sample);
       list.push(sample);
     });
@@ -330,8 +329,10 @@ export function convertVideoReportToStudioDashboard(report, baselineDashboard = 
   (report.primary_factors || []).forEach((f) => {
     const feat = String(f.feature || f.factor || "");
     const m = String(f.impact || "").match(/(\d+(?:\.\d+)?)\s*%/);
-    const pct = m ? parseFloat(m[1]) : 25;
-    if (feat) primaryFactorsMap[feat] = _rnd(pct / 25, 3);
+    const pct = m ? parseFloat(m[1]) : null;
+    if (feat && pct != null && /of SHAP risk attribution/i.test(String(f.impact || ""))) {
+      primaryFactorsMap[feat] = _rnd(pct / 100, 4);
+    }
   });
 
   const interventionsByEvent = {};
@@ -365,23 +366,17 @@ export function convertVideoReportToStudioDashboard(report, baselineDashboard = 
     const drac = _rnd(ev.drac, 2);
     const psd = _rnd(ev.psd, 2);
     const deltaVKmh = _rnd(ev.delta_v_kmh, 1);
-    const minDist = _rnd(ev.distance_m ?? ev.distance ?? 0, 2) ?? 0;
+    const minDist = _rnd(ev.distance_m ?? ev.distance, 2);
     const closingKmh = _rnd(ev.closing_speed_kmh, 1);
-    const closingMs = _rnd(closingKmh != null ? closingKmh / 3.6 : ev.closing_speed, 3) ?? 0;
+    const closingMs = _rnd(closingKmh != null ? closingKmh / 3.6 : ev.closing_speed, 3);
 
     const ctypePretty = _normalizeConflictType(ev.conflict_type);
     const subtype = String(ev.subtype || ctypePretty.toLowerCase().replace(/[-\s]+/g, "_"));
     const kinOverride = Boolean(ev.kinematic_override);
     const vruInvolved = Boolean(ev.vru_involved || ["person", "bicycle", "motorcycle"].includes(trackACls) || ["person", "bicycle", "motorcycle"].includes(trackBCls));
-    const reason = String(ev.reason || "Elevated conflict proximity and rapid closing rate.");
+    const reason = String(ev.reason || "No explanation was included in the source report.");
 
     let xA = _rnd(ev.x_a, 2), yA = _rnd(ev.y_a, 2), xB = _rnd(ev.x_b, 2), yB = _rnd(ev.y_b, 2);
-    if ((xA == null || yA == null) && idx < bevPins.length) {
-      xA = _rnd(bevPins[idx].x, 2);
-      yA = _rnd(bevPins[idx].y, 2);
-      xB = _rnd((bevPins[idx].x ?? 0) + 1.5, 2);
-      yB = _rnd((bevPins[idx].y ?? 0) + 1.5, 2);
-    }
     if (xA == null && tracksById.has(trackA)) {
       const listA = tracksById.get(trackA);
       if (listA.length) { xA = listA[0].x; yA = listA[0].y; }
@@ -393,21 +388,20 @@ export function convertVideoReportToStudioDashboard(report, baselineDashboard = 
 
     const facDict = (ev.factors && typeof ev.factors === "object" && Object.keys(ev.factors).length)
       ? { ...ev.factors }
-      : (Object.keys(primaryFactorsMap).length ? { ...primaryFactorsMap } : { ttc_obb_capped: 1.8, psd: 1.2, distance: 0.9 });
-    const primFac = Object.keys(facDict).sort((a, b) => facDict[b] - facDict[a])[0] || "ttc_capped";
+      : (Object.keys(primaryFactorsMap).length ? { ...primaryFactorsMap } : {});
+    const primFac = Object.keys(facDict).sort((a, b) => facDict[b] - facDict[a])[0] || null;
 
     const trajWindow = trajSamples.filter(
       (p) => (p.track_id === trackA || p.track_id === trackB) && p.t >= tStart - 3.5 && p.t <= tEnd + 3.5
     );
 
-    const distFactor = Math.max(1.0, minDist / 18.0);
-    const evUncM = _rnd(baseUncM * distFactor, 2);
-    const evConf = _rnd(Math.max(0.45, Math.min(0.98, baseConf - 0.04 * (distFactor - 1.0))), 2);
-    const evValidity = calibDiag.calibration_mode === "manual_4pt_homography"
-      ? "calibrated_homography"
+    const evUncM = _rnd(ev.uncertainty_m, 2) ?? (Number.isFinite(baseUncM) && baseUncM > 0 ? baseUncM : null);
+    const evConf = measuredConfidence(ev.confidence);
+    const evValidity = ev.validity || (calibDiag.calibration_mode === "manual_4pt_homography"
+      ? "manual_homography_quality_unverified"
       : calibDiag.calibration_mode === "auto_vp_pinhole"
-        ? "auto_vp_verified"
-        : "perspective_approximate";
+        ? "auto_vp_estimated_quality_unverified"
+        : "not_reported");
 
     const evCfs = interventionsByEvent[eid] || (idx === 0 ? report.interventions || [] : []);
 

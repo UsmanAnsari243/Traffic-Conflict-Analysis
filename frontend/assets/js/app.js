@@ -222,7 +222,7 @@ function syncProvenanceBanner() {
     const egoPct = diag.ego_motion_confidence != null ? `${Math.round(diag.ego_motion_confidence * 100)}%` : "—";
     const depthPct = diag.depth_confidence != null ? `${Math.round(diag.depth_confidence * 100)}%` : "—";
     const validTrk = diag.valid_tracks ?? ds.vehicles_analyzed ?? 0;
-    const rawCalib = diag.calibration_status || "Auto VP Homography";
+    const rawCalib = diag.calibration_status || "Calibration not reported";
     const shortCalib = rawCalib.replace(/Auto Vanishing-Point Homography/i, "Auto VP");
 
     badgesEl.innerHTML = [

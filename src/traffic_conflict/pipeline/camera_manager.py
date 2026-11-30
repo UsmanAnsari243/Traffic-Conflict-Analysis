@@ -399,8 +399,8 @@ class CameraSession:
                     pred = predict_pair_interaction(ta, tb, horizon_s=2.0)
                 enriched.append({
                     **c,
-                    "confidence": float(c.get("confidence", 0.78)),
-                    "uncertainty_m": float(c.get("uncertainty_m", 0.85)),
+                    "confidence": float(c["confidence"]) if c.get("confidence") is not None else None,
+                    "uncertainty_m": float(c["uncertainty_m"]) if c.get("uncertainty_m") is not None else None,
                     "cls_a": ta.get("cls", "car"),
                     "cls_b": tb.get("cls", "car"),
                     "prediction": pred,

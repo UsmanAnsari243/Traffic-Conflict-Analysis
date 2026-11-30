@@ -1192,7 +1192,7 @@ export function renderUpload(root) {
 
     const factorBars = (rep.primary_factors || []).map((f) => {
       const m = String(f.impact || "").match(/(\d+(?:\.\d+)?)%/);
-      const share = m ? Math.min(100, parseFloat(m[1])) : 50;
+      const share = m ? Math.min(100, parseFloat(m[1])) : 0;
       return `
         <div class="shap-item">
           <div class="shap-row">
@@ -1204,7 +1204,7 @@ export function renderUpload(root) {
     }).join("");
 
     const kpiItems = [
-      { label: "Peak Conflict Risk", value: `<span class="num">${peakConflictScore}%</span>`, note: "calibrated surrogate severity (non-crash probability)", tone: isHigh ? "danger" : "" },
+      { label: "Peak Conflict Risk", value: `<span class="num">${peakConflictScore}%</span>`, note: "surrogate conflict score; not a crash probability", tone: isHigh ? "danger" : "" },
       { label: "Critical Events", value: `<span class="num">${rep.total_conflicts}</span>`, note: "Near-miss incidents flagged" },
       { label: "Closest TTC", value: `<span class="num">${minTtc !== null ? minTtc + " s" : "—"}</span>`, note: "Danger below 1.5 s", tone: minTtc !== null && minTtc < 1.5 ? "danger" : "" },
       { label: "Peak Closing Speed", value: `<span class="num">${maxClosing !== null ? maxClosing + " km/h" : "—"}</span>`, note: rep.analysis_seconds ? `Analyzed in ${rep.analysis_seconds} s` : `${rep.vehicles_analyzed} road users` },
@@ -1218,9 +1218,6 @@ export function renderUpload(root) {
     const limitText = Array.isArray(diag.calibration_limitations)
       ? diag.calibration_limitations.join("; ")
       : (diag.calibration_limitations ? String(diag.calibration_limitations) : "");
-    const baseUncM = Number(diag.baseline_uncertainty_m ?? 0.85);
-    const baseConf = 0.5 * Number(diag.depth_confidence ?? 0.78) + 0.5 * Number(diag.ego_motion_confidence ?? 0.82);
-
     const eventsRows = (rep.events || []).map((e) => {
       const aBase = e.track_a_label || (e.track_a === 0 ? "Host Vehicle" : `#${e.track_a}`);
       const bBase = e.track_b_label || (e.track_b === 0 ? "Host Vehicle" : `#${e.track_b}`);
@@ -1240,10 +1237,8 @@ export function renderUpload(root) {
         : "";
 
       const tSec = Number(e.time_s ?? 0);
-      const distVal = Number(e.distance_m ?? 0);
-      const distFactor = Math.max(1.0, distVal / 18.0);
-      const evUncM = e.uncertainty_m != null ? Number(e.uncertainty_m) : +(baseUncM * distFactor).toFixed(2);
-      const evConf = e.confidence != null ? Number(e.confidence) : Math.max(0.45, Math.min(0.98, baseConf - 0.04 * (distFactor - 1.0)));
+      const evUncM = e.uncertainty_m != null ? Number(e.uncertainty_m) : null;
+      const evConf = e.confidence != null ? Number(e.confidence) : null;
       const instTtcVal = e.instantaneous_ttc ?? e.ttc_obb ?? e.min_ttc;
 
       return `
@@ -1260,7 +1255,7 @@ export function renderUpload(root) {
         <td class="num ${e.psd != null && e.psd < 1.0 ? "danger" : ""}" data-sort="${e.psd ?? 999}">${e.psd != null ? e.psd : "—"}</td>
         <td class="num" data-sort="${e.delta_v_kmh ?? 0}">${e.delta_v_kmh != null ? e.delta_v_kmh + " km/h" : "—"}</td>
         <td class="num" data-sort="${e.distance_m}">${e.distance_m} m</td>
-        <td class="num" data-sort="${evConf}" style="font-size:11.5px">${Math.round(evConf * 100)}% (&plusmn;${evUncM.toFixed(2)} m)</td>
+        <td class="num" data-sort="${evConf ?? -1}" style="font-size:11.5px">${evConf != null ? `${Math.round(evConf * 100)}%` : "Not reported"} (${evUncM != null ? `&plusmn;${evUncM.toFixed(2)} m` : "uncertainty not measured"})</td>
         <td style="font-size:12px">${esc(e.reason)}</td>
       </tr>`;
     }).join("");
@@ -1321,8 +1316,8 @@ export function renderUpload(root) {
           <div class="diag-grid">
             <div class="diag-card">
               <div class="diag-lbl">Calibration Status</div>
-              <div class="diag-val">${esc(diag.calibration_status || "Auto VP Homography")}</div>
-              <div class="diag-sub">Mode: <code>${esc(diag.calibration_mode || "auto_vp_pinhole")}</code>${esc(mountMeta)}</div>
+              <div class="diag-val">${esc(diag.calibration_status || "Calibration not reported")}</div>
+              <div class="diag-sub">Mode: <code>${esc(diag.calibration_mode || "unknown")}</code>${esc(mountMeta)}</div>
             </div>
             <div class="diag-card">
               <div class="diag-lbl">Ego-Motion Confidence</div>
@@ -1332,16 +1327,16 @@ export function renderUpload(root) {
             <div class="diag-card">
               <div class="diag-lbl">Depth Estimation Confidence</div>
               <div class="diag-val num">${diag.depth_confidence != null ? Math.round(diag.depth_confidence * 100) + "%" : "—"}</div>
-              <div class="diag-sub">Baseline uncertainty &plusmn;${baseUncM.toFixed(2)} m</div>
+              <div class="diag-sub">Baseline uncertainty ${diag.baseline_uncertainty_m != null ? `&plusmn;${Number(diag.baseline_uncertainty_m).toFixed(2)} m` : "not measured"}</div>
             </div>
             <div class="diag-card">
               <div class="diag-lbl">Camera Stability</div>
-              <div class="diag-val">${esc(diag.camera_stability || "Locked Static Camera")}</div>
-              <div class="diag-sub">${diag.vfr_detected ? "VFR timestamp compensation" : "Constant frame rate stream"}</div>
+              <div class="diag-val">${esc(diag.camera_stability || "Camera stability not reported")}</div>
+              <div class="diag-sub">${diag.vfr_detected == null ? "Frame timing not reported" : diag.vfr_detected ? "VFR timestamp compensation" : "No VFR timing flagged"}</div>
             </div>
             <div class="diag-card" ${limitText ? `title="${esc(limitText)}"` : ""}>
               <div class="diag-lbl">Ground-Plane Validity</div>
-              <div class="diag-val">${esc(diag.ground_plane_validity || "Valid Planar Approximation")}</div>
+              <div class="diag-val">${esc(diag.ground_plane_validity || "Not measured / not reported")}</div>
               <div class="diag-sub">${diag.valid_tracks ?? rep.vehicles_analyzed ?? 0} valid road-user tracks${limitText ? ` — ${esc(limitText)}` : ""}</div>
             </div>
           </div>

@@ -128,7 +128,7 @@ export function renderOperations(root) {
         </div>
         <h3 style="margin:18px 0 8px;font-size:14px">Logged Safety Warnings &amp; Lifecycle</h3>
         <div class="table-wrap"><table class="data" aria-label="Logged safety warnings">
-          <thead><tr><th>Warning</th><th>Camera</th><th>State</th><th>Type</th><th class="num" title="Calibrated surrogate severity (non-crash probability)">Surrogate Conflict Score</th><th class="num">Min TTC</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Warning</th><th>Camera</th><th>State</th><th>Type</th><th class="num" title="Surrogate conflict score; not a crash probability">Surrogate Conflict Score</th><th class="num">Min TTC</th><th>Actions</th></tr></thead>
           <tbody>
             ${warns.map((w) => `
               <tr>

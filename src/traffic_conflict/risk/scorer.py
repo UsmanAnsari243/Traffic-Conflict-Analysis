@@ -82,7 +82,13 @@ def _prior_shift(prob: np.ndarray, keep_rate: float) -> np.ndarray:
 
 
 class MLScorer:
-    """Gradient-boosting risk model. score() returns 0-100; after calibrate() that is a real probability."""
+    """Gradient-boosting conflict scorer.
+
+    ``score()`` returns a 0–100 scale. ``calibrate()`` calibrates that score
+    against the labels supplied during training (currently synthetic SUMO SSM
+    labels in the default workflow); it does not make the score a real-world
+    crash probability.
+    """
 
     def __init__(self, backend: str = "auto", feature_cols: list[str] | None = None):
         self.backend = _resolve_backend(backend)

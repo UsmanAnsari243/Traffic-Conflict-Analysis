@@ -157,59 +157,45 @@ def _normalize_conflict_type(raw_type: Any) -> str:
 def compute_calibration_diagnostics(report: dict[str, Any]) -> dict[str, Any]:
     """Derive comprehensive calibration, ego-motion, depth, and spatial uncertainty diagnostics."""
     existing = report.get("calibration_diagnostics")
-    if isinstance(existing, dict) and existing.get("calibration_status"):
+    if isinstance(existing, dict) and existing.get("diagnostics_schema_version") == 2:
         return existing
 
-    warnings = [str(w) for w in (report.get("warnings") or [])]
-    warn_joined = " ".join(warnings).lower()
     auto_calib = bool(report.get("auto_calibrated", False))
-    has_manual_calib = not auto_calib and ("no camera calibration supplied" not in warn_joined)
+    mode_raw = str(report.get("calibration_mode") or "").strip().lower()
+    status_raw = str(report.get("calibration_status") or "").strip()
+    manual_calib = mode_raw in {"manual_4pt_homography", "manual_homography"} or "manual" in status_raw.lower()
 
-    if has_manual_calib:
-        calib_status = str(report.get("calibration_status") or "Manual 4-Point Homography")
+    if manual_calib:
+        calib_status = status_raw or "Manual Homography (quality unverified)"
         calib_mode = "manual_4pt_homography"
-        default_depth_conf = 0.92
-        ground_validity = str(report.get("ground_plane_validity") or "Verified Ground Quad (High Metric Fidelity)")
-        default_unc_m = 0.35
     elif auto_calib:
-        calib_status = str(report.get("calibration_status") or "Auto Vanishing-Point Homography")
+        calib_status = status_raw or "Automatic Calibration (quality unverified)"
         calib_mode = "auto_vp_pinhole"
-        default_depth_conf = 0.78
-        ground_validity = str(report.get("ground_plane_validity") or "Auto-Estimated Horizon & Lane Scale (Valid Planar Approximation)")
-        default_unc_m = 0.85
     else:
-        calib_status = str(report.get("calibration_status") or "Default Perspective Prior")
-        calib_mode = "default_perspective_prior"
-        default_depth_conf = 0.58
-        ground_validity = str(report.get("ground_plane_validity") or "Unverified Generic Perspective (Approximate Scale)")
-        default_unc_m = 1.45
+        calib_status = status_raw or "Calibration not reported"
+        calib_mode = mode_raw or "unknown"
+    ground_validity = str(report.get("ground_plane_validity") or "Not measured / not reported")
 
-    camera_mode = str(report.get("camera") or "static").lower()
-    ego_motion = str(report.get("ego_motion") or "none").lower()
+    camera_mode = str(report.get("camera") or "unknown").lower()
+    ego_motion = str(report.get("ego_motion") or "unknown").lower()
     ego_speed = _rnd(report.get("ego_speed_kmh"), 1)
-    is_vfr = bool(report.get("vfr", False))
+    is_vfr = report.get("vfr")
 
     if camera_mode == "static" or ego_motion == "static_camera":
-        default_ego_conf = 0.96
-        default_cam_stability = "Locked Static Camera (High Stability)" if not is_vfr else "Static Camera (VFR Timestamp Jitter)"
+        default_cam_stability = "Static camera reported; stability score not reported"
     elif ego_motion == "visual_odometry":
-        default_ego_conf = 0.82 if ego_speed is not None else 0.74
         default_cam_stability = f"Moving Host Compensated (~{ego_speed} km/h Optical Odometry)" if ego_speed is not None else "Moving Camera (Visual Odometry Active)"
     elif ego_motion == "parked_reference":
-        default_ego_conf = 0.72
         default_cam_stability = f"Moving Host (~{ego_speed} km/h via Parked Vehicle Ref)" if ego_speed is not None else "Moving Camera (Parked Reference)"
-    else:
-        default_ego_conf = 0.68
+    elif camera_mode != "unknown" or ego_motion != "unknown":
         default_cam_stability = "Moving Camera (Odometry Fallback — Camera-Relative Kinematics)"
-
-    if is_vfr:
-        default_ego_conf = round(max(0.45, default_ego_conf - 0.08), 2)
-        default_depth_conf = round(max(0.45, default_depth_conf - 0.06), 2)
+    else:
+        default_cam_stability = "Camera stability not reported"
 
     rep_ego_conf = _rnd(report.get("ego_motion_confidence"), 2)
     rep_depth_conf = _rnd(report.get("depth_confidence"), 2)
-    ego_conf = rep_ego_conf if (rep_ego_conf is not None and 0.0 < rep_ego_conf <= 1.0) else default_ego_conf
-    depth_conf = rep_depth_conf if (rep_depth_conf is not None and 0.0 < rep_depth_conf <= 1.0) else default_depth_conf
+    ego_conf = rep_ego_conf if (rep_ego_conf is not None and 0.0 < rep_ego_conf <= 1.0) else None
+    depth_conf = rep_depth_conf if (rep_depth_conf is not None and 0.0 < rep_depth_conf <= 1.0) else None
     cam_stability = str(report.get("camera_stability") or default_cam_stability)
 
     ev_unc_vals = [
@@ -223,27 +209,32 @@ def compute_calibration_diagnostics(report: dict[str, Any]) -> dict[str, Any]:
     elif ev_unc_vals:
         base_unc_m = round(float(np.median(ev_unc_vals)), 2)
     else:
-        base_unc_m = default_unc_m
+        base_unc_m = None
 
     bev_tracks = (report.get("bev_map") or {}).get("tracks") or []
     valid_tracks = int(report.get("vehicles_analyzed") or len([t for t in bev_tracks if not t.get("is_ego")]))
 
     uncertainty_summary = (
-        f"±{base_unc_m:.2f} m baseline localization uncertainty ({calib_status}); "
-        f"depth confidence {int(round(depth_conf * 100))}%, ego-motion confidence {int(round(ego_conf * 100))}%."
+        f"Baseline localization uncertainty: ±{base_unc_m:.2f} m." if base_unc_m is not None
+        else "Baseline localization uncertainty not measured."
     )
+    if depth_conf is not None:
+        uncertainty_summary += f" Depth confidence: {int(round(depth_conf * 100))}%."
+    if ego_conf is not None:
+        uncertainty_summary += f" Ego-motion confidence: {int(round(ego_conf * 100))}%."
 
     return {
+        "diagnostics_schema_version": 2,
         "calibration_status": calib_status,
         "calibration_mode": calib_mode,
         "camera_mode": camera_mode,
         "ego_motion": ego_motion,
         "ego_speed_kmh": ego_speed,
-        "ego_motion_confidence": round(ego_conf, 2),
-        "depth_confidence": round(depth_conf, 2),
-        "camera_stability": cam_stability,
+        "ego_motion_confidence": ego_conf,
+        "depth_confidence": depth_conf,
+        "camera_stability": str(report.get("camera_stability") or cam_stability),
         "ground_plane_validity": ground_validity,
-        "baseline_uncertainty_m": round(base_unc_m, 2),
+        "baseline_uncertainty_m": base_unc_m,
         "valid_tracks": valid_tracks,
         "vfr_detected": is_vfr,
         "uncertainty_summary": uncertainty_summary,
@@ -284,9 +275,11 @@ def _build_traj_from_report_bev(report: dict[str, Any]) -> list[dict[str, Any]]:
     """Synthesize time-stamped trajectory points from `report['bev_map']['tracks']` when CSV is unavailable."""
     bev = report.get("bev_map") or {}
     tracks = bev.get("tracks") or []
-    dur = float(report.get("video_duration_s") or 10.0)
-    mean_spd_kmh = float(((report.get("traffic_analytics") or {}).get("speeds_kmh") or {}).get("mean") or 30.0)
-    default_spd_ms = max(0.0, mean_spd_kmh / 3.6)
+    dur = _rnd(report.get("video_duration_s"), 2)
+    mean_spd_kmh = _rnd(((report.get("traffic_analytics") or {}).get("speeds_kmh") or {}).get("mean"), 2)
+    default_spd_ms = max(0.0, mean_spd_kmh / 3.6) if mean_spd_kmh is not None else None
+    if dur is None or dur <= 0:
+        return []
 
     traj_rows: list[dict[str, Any]] = []
     for tr in tracks:
@@ -303,13 +296,15 @@ def _build_traj_from_report_bev(report: dict[str, Any]) -> list[dict[str, Any]]:
             if not isinstance(pt, (list, tuple)) or len(pt) < 2:
                 continue
             t_est = round((idx / max(n_pts - 1, 1)) * dur, 2) if n_pts > 1 else 0.0
-            x_val = _rnd(pt[0], 2) or 0.0
-            y_val = _rnd(pt[1], 2) or 0.0
+            x_val = _rnd(pt[0], 2)
+            y_val = _rnd(pt[1], 2)
+            if x_val is None or y_val is None:
+                continue
             if idx > 0 and n_pts > 1:
                 dt = max(dur / max(n_pts - 1, 1), 0.05)
-                dx = x_val - ( _rnd(pts[idx - 1][0], 2) or 0.0 )
-                dy = y_val - ( _rnd(pts[idx - 1][1], 2) or 0.0 )
-                spd = min(45.0, math.hypot(dx, dy) / dt)
+                prev_x = _rnd(pts[idx - 1][0], 2)
+                prev_y = _rnd(pts[idx - 1][1], 2)
+                spd = min(45.0, math.hypot(x_val - prev_x, y_val - prev_y) / dt) if prev_x is not None and prev_y is not None else default_spd_ms
             else:
                 spd = default_spd_ms
             traj_rows.append({
@@ -317,7 +312,7 @@ def _build_traj_from_report_bev(report: dict[str, Any]) -> list[dict[str, Any]]:
                 "track_id": tid_val,
                 "x": x_val,
                 "y": y_val,
-                "speed": round(float(spd), 3),
+                "speed": round(float(spd), 3) if spd is not None else None,
                 "cls": str(tr.get("cls") or "car"),
             })
     return traj_rows
@@ -342,34 +337,20 @@ def _factors_from_primary(report: dict[str, Any], ev_dict: dict[str, Any]) -> tu
     for item in (report.get("primary_factors") or []):
         if not isinstance(item, dict):
             continue
-        feat = str(item.get("feature") or item.get("factor") or "")
-        imp = str(item.get("impact") or "")
-        m = re.search(r"(\d+(?:\.\d+)?)\s*%", imp)
-        pct = float(m.group(1)) if m else 25.0
-        if feat:
-            out[feat] = round(pct / 25.0, 3)
-
+        feat = str(item.get("feature") or "")
+        impact = str(item.get("impact") or "")
+        match = re.search(r"(\d+(?:\.\d+)?)\s*%\s*of\s*SHAP\s*risk\s*attribution", impact, re.IGNORECASE)
+        if feat and match:
+            out[feat] = round(float(match.group(1)) / 100.0, 4)
     if out:
-        primary = max(out, key=out.get)
+        top_k = max(out, key=out.get)
         ev_dict["attribution_source"] = "tree_shap"
-        return primary, out, "tree_shap"
+        return top_k, out, "tree_shap"
 
-    if ev_dict.get("min_ttc") is not None and float(ev_dict["min_ttc"]) < 1.5:
-        out["ttc_capped"] = 1.85
-    if ev_dict.get("ttc_obb") is not None and float(ev_dict["ttc_obb"]) < 1.5:
-        out["ttc_obb_capped"] = 1.65
-    if ev_dict.get("psd") is not None and float(ev_dict["psd"]) < 1.2:
-        out["psd"] = 1.25
-    if ev_dict.get("distance_m") is not None and float(ev_dict["distance_m"]) < 8.0:
-        out["distance"] = 1.10
-    if ev_dict.get("closing_speed_kmh") is not None and float(ev_dict["closing_speed_kmh"]) > 15.0:
-        out["closing_speed"] = 0.95
-    if not out:
-        out["distance"] = 0.85
-
-    primary = max(out, key=out.get) if out else "ttc_capped"
-    ev_dict["attribution_source"] = "kinematic_rule_estimate"
-    return primary, out, "kinematic_rule_estimate"
+    # Text-only importance percentages are not SHAP values, and absent attributions
+    # must not be replaced with hand-authored factor magnitudes.
+    ev_dict["attribution_source"] = "not_reported"
+    return "", {}, "not_reported"
 
 
 def convert_video_report_to_studio_dashboard(
@@ -400,12 +381,8 @@ def convert_video_report_to_studio_dashboard(
     device = str(report.get("device") or "cpu")
 
     calib_diag = compute_calibration_diagnostics(report)
-    base_unc_m = float(calib_diag.get("baseline_uncertainty_m") or 0.85)
-    base_conf = round(
-        0.5 * float(calib_diag.get("depth_confidence", 0.78))
-        + 0.5 * float(calib_diag.get("ego_motion_confidence", 0.82)),
-        2,
-    )
+    raw_unc = _rnd(calib_diag.get("baseline_uncertainty_m"), 2)
+    base_unc_m = raw_unc if raw_unc is not None and raw_unc > 0 else None
 
     ev_csv_df, traj_csv_df, cf_csv_df = _load_disk_artifacts(job_id)
 
@@ -437,7 +414,6 @@ def convert_video_report_to_studio_dashboard(
         tracks_by_id[tid_k].sort(key=lambda p: p["t"])
 
     bev_tracks = ((report.get("bev_map") or {}).get("tracks") or [])
-    bev_pins = ((report.get("bev_map") or {}).get("pins") or [])
 
     # Lookup map from CSV events if available
     csv_events_by_id: dict[str, dict[str, Any]] = {}
@@ -510,7 +486,7 @@ def convert_video_report_to_studio_dashboard(
         drac = _rnd(ev.get("drac", csv_row.get("drac")), 2)
         psd = _rnd(ev.get("psd", csv_row.get("psd")), 2)
         delta_v_kmh = _rnd(ev.get("delta_v_kmh", csv_row.get("delta_v_kmh")), 1)
-        min_distance = _rnd(ev.get("distance_m", csv_row.get("distance", 0.0)), 2) or 0.0
+        min_distance = _rnd(ev.get("distance_m", csv_row.get("distance")), 2)
         closing_speed_kmh = _rnd(ev.get("closing_speed_kmh"), 1)
         if closing_speed_kmh is None and csv_row.get("closing_speed") is not None:
             closing_speed_kmh = _rnd(abs(float(csv_row["closing_speed"])) * 3.6, 1)
@@ -520,19 +496,13 @@ def convert_video_report_to_studio_dashboard(
         subtype = str(ev.get("subtype") or csv_row.get("subtype") or ctype_pretty.lower().replace(" ", "_").replace("-", "_"))
         kin_override = bool(ev.get("kinematic_override", csv_row.get("kinematic_override", False)))
         vru_involved = bool(ev.get("vru_involved", csv_row.get("vru_involved", track_a_cls in ("person", "bicycle", "motorcycle") or track_b_cls in ("person", "bicycle", "motorcycle"))))
-        reason = str(ev.get("reason") or csv_row.get("summary") or "Elevated conflict proximity and rapid closing rate.")
+        reason = str(ev.get("reason") or csv_row.get("summary") or "No explanation was included in the source report.")
 
         # Coordinates at peak risk
         x_a = _rnd(csv_row.get("x_a"), 2)
         y_a = _rnd(csv_row.get("y_a"), 2)
         x_b = _rnd(csv_row.get("x_b"), 2)
         y_b = _rnd(csv_row.get("y_b"), 2)
-        if (x_a is None or y_a is None) and idx < len(bev_pins):
-            pin = bev_pins[idx]
-            x_a = _rnd(pin.get("x"), 2)
-            y_a = _rnd(pin.get("y"), 2)
-            x_b = _rnd((pin.get("x") or 0.0) + 1.5, 2)
-            y_b = _rnd((pin.get("y") or 0.0) + 1.5, 2)
         if x_a is None and track_a in tracks_by_id and tracks_by_id[track_a]:
             nearest_a = min(tracks_by_id[track_a], key=lambda p: abs(p["t"] - t_peak))
             x_a, y_a = nearest_a["x"], nearest_a["y"]
@@ -560,21 +530,29 @@ def convert_video_report_to_studio_dashboard(
                 if tr.get("id") in (track_a, track_b):
                     pts = tr.get("points") or []
                     for p_i, pt in enumerate(pts):
+                        if not isinstance(pt, (list, tuple)) or len(pt) < 2:
+                            continue
+                        px = _rnd(pt[0], 2)
+                        py = _rnd(pt[1], 2)
+                        if px is None or py is None:
+                            continue
                         traj_window.append({
                             "t": round(t_start + (p_i / max(len(pts) - 1, 1)) * max(t_end - t_start, 1.0), 2),
                             "track_id": tr.get("id"),
-                            "x": _rnd(pt[0], 2) or 0.0,
-                            "y": _rnd(pt[1], 2) or 0.0,
-                            "speed": round(closing_speed_ms, 2),
+                            "x": px,
+                            "y": py,
+                            "speed": closing_speed_ms,
                         })
 
         # Distance-scaled uncertainty & measurement confidence
-        dist_factor = max(1.0, min_distance / 18.0)
-        ev_unc_m = round(base_unc_m * dist_factor, 2)
-        ev_conf = round(max(0.45, min(0.98, base_conf - 0.04 * (dist_factor - 1.0))), 2)
-        ev_validity = "calibrated_homography" if calib_diag["calibration_mode"] == "manual_4pt_homography" else (
-            "auto_vp_verified" if calib_diag["calibration_mode"] == "auto_vp_pinhole" else "perspective_approximate"
-        )
+        raw_ev_unc = _rnd(ev.get("uncertainty_m", csv_row.get("uncertainty_m")), 2)
+        ev_unc_m = raw_ev_unc if raw_ev_unc is not None else base_unc_m
+        ev_conf = _rnd(ev.get("confidence", csv_row.get("confidence")), 2)
+        ev_validity = str(ev.get("validity") or csv_row.get("validity") or (
+            "manual_homography_quality_unverified" if calib_diag["calibration_mode"] == "manual_4pt_homography"
+            else "auto_vp_estimated_quality_unverified" if calib_diag["calibration_mode"] == "auto_vp_pinhole"
+            else "not_reported"
+        ))
 
         ev_cfs = interventions_by_event.get(eid) or (report.get("interventions") if idx == 0 else []) or []
 

@@ -8,7 +8,7 @@ function renderCalibrationDiagnosticsCard(diag, ds) {
   if (!diag) return "";
   const egoPct = diag.ego_motion_confidence != null ? `${Math.round(diag.ego_motion_confidence * 100)}%` : "—";
   const depthPct = diag.depth_confidence != null ? `${Math.round(diag.depth_confidence * 100)}%` : "—";
-  const uncM = diag.baseline_uncertainty_m != null ? `±${Number(diag.baseline_uncertainty_m).toFixed(2)} m` : "±0.85 m";
+  const uncM = diag.baseline_uncertainty_m != null ? `±${Number(diag.baseline_uncertainty_m).toFixed(2)} m` : "Not measured";
   const validTracks = diag.valid_tracks ?? ds?.vehicles_analyzed ?? 0;
   const mountMeta = diag.camera_mount_type ? ` | Mount: ${diag.camera_mount_type}` : "";
   const limitText = Array.isArray(diag.calibration_limitations)
@@ -22,13 +22,13 @@ function renderCalibrationDiagnosticsCard(diag, ds) {
       ${sectionHead(
         "Calibration, Uncertainty & Measurement Confidence Diagnostics",
         diagFind,
-        pill(diag.calibration_mode === "manual_4pt_homography" ? "good" : "info", diag.calibration_status || "Auto VP Homography")
+        pill("info", diag.calibration_status || "Calibration not reported")
       )}
       <div class="diag-grid">
         <div class="diag-card">
           <div class="diag-lbl">Calibration Status</div>
-          <div class="diag-val">${esc(diag.calibration_status || "Auto VP Homography")}</div>
-          <div class="diag-sub">Mode: <code>${esc(diag.calibration_mode || "auto_vp_pinhole")}</code>${esc(mountMeta)}</div>
+          <div class="diag-val">${esc(diag.calibration_status || "Calibration not reported")}</div>
+          <div class="diag-sub">Mode: <code>${esc(diag.calibration_mode || "unknown")}</code>${esc(mountMeta)}</div>
         </div>
         <div class="diag-card">
           <div class="diag-lbl">Ego-Motion Confidence</div>
@@ -42,12 +42,12 @@ function renderCalibrationDiagnosticsCard(diag, ds) {
         </div>
         <div class="diag-card">
           <div class="diag-lbl">Camera Stability</div>
-          <div class="diag-val">${esc(diag.camera_stability || "Locked Static Camera")}</div>
-          <div class="diag-sub">${diag.vfr_detected ? "VFR timestamp compensation active" : "Constant frame rate stream"}</div>
+          <div class="diag-val">${esc(diag.camera_stability || "Stability not reported")}</div>
+          <div class="diag-sub">${diag.vfr_detected == null ? "Frame timing not reported" : diag.vfr_detected ? "VFR timestamp compensation active" : "No VFR timing flagged"}</div>
         </div>
         <div class="diag-card" ${limitText ? `title="${esc(limitText)}"` : ""}>
           <div class="diag-lbl">Ground-Plane Validity</div>
-          <div class="diag-val">${esc(diag.ground_plane_validity || "Valid Planar Approximation")}</div>
+          <div class="diag-val">${esc(diag.ground_plane_validity || "Not measured / not reported")}</div>
           <div class="diag-sub">${validTracks} valid road-user trajectory tracks${limitText ? ` — ${esc(limitText)}` : ""}</div>
         </div>
       </div>
@@ -87,8 +87,8 @@ export function renderOverview(root) {
     const safeKpis = [
       { label: "Overall Safety Rating", value: `<span class="num">${esc(ov.overall_rating || "SAFE")}</span>`, note: "0 near-miss conflicts flagged" },
       { label: "Road Users Tracked", value: `<span class="num">${fmtInt(ov.vehicles)}</span>`, note: `Analyzed across ${durNote}` },
-      { label: "Peak Conflict Risk", value: `<span class="num">${safePeakScore}%</span>`, note: "calibrated surrogate severity (non-crash probability)" },
-      { label: "Baseline Uncertainty", value: `<span class="num">${diag?.baseline_uncertainty_m != null ? `±${diag.baseline_uncertainty_m} m` : "±0.85 m"}</span>`, note: diag?.calibration_status || "Planar Ground Projection" },
+      { label: "Peak Conflict Risk", value: `<span class="num">${safePeakScore}%</span>`, note: "surrogate conflict score; not a crash probability" },
+      { label: "Baseline Uncertainty", value: `<span class="num">${diag?.baseline_uncertainty_m != null ? `±${diag.baseline_uncertainty_m} m` : "Not measured"}</span>`, note: diag?.calibration_status || "Calibration not reported" },
     ];
     root.innerHTML =
       pageHead("Overview", `${esc(label)} — 0 conflicts detected (${fmtInt(ov.vehicles)} vehicles tracked)`) +
@@ -109,7 +109,7 @@ export function renderOverview(root) {
     { label: "High-risk events", value: `<span class="num">${fmtInt(ov.n_high)}</span>`, note: `of ${fmtInt(n)} conflicts`, tone: "danger" },
     { label: "Conflicts / min", value: `<span class="num">${ov.conflicts_per_min}</span>`, note: `scene frequency | ${per1k} per 1k veh` },
     { label: "Event Window Min TTC", value: `<span class="num">${fmtTtc(ov.closest_ttc)}</span>`, note: "closest call in window", tone: ov.closest_ttc != null && ov.closest_ttc < danger ? "danger" : "" },
-    { label: "Median Peak Risk", value: `<span class="num">${ov.median_risk}%</span>`, note: "calibrated surrogate severity (non-crash probability)" },
+    { label: "Median Peak Risk", value: `<span class="num">${ov.median_risk}%</span>`, note: "surrogate conflict score; not a crash probability" },
     { label: "Dominant type", value: esc(ov.top_type.name), note: `${pctOf(ov.top_type.count, n)} share` },
   ];
 
@@ -157,9 +157,9 @@ export function renderOverview(root) {
       const winTtc = e.ttc != null ? `${Number(e.ttc).toFixed(2)} s` : "—";
       const instTtcVal = e.instantaneous_ttc ?? e.ttc_obb ?? e.ttc;
       const instTtc = instTtcVal != null ? `${Number(instTtcVal).toFixed(2)} s` : "—";
-      const confStr = e.confidence != null
-        ? `${Math.round(Number(e.confidence) * 100)}% (±${Number(e.uncertainty_m ?? 0.85).toFixed(2)} m)`
-        : (realVideo ? `80% (±${Number(diag?.baseline_uncertainty_m ?? 0.85).toFixed(2)} m)` : "SIM Ground Truth");
+      const confStr = realVideo
+        ? `${e.confidence != null ? `${Math.round(Number(e.confidence) * 100)}%` : "Confidence not reported"} (${e.uncertainty_m != null ? `±${Number(e.uncertainty_m).toFixed(2)} m` : "uncertainty not measured"})`
+        : "Ground truth (simulation)";
       return `<tr class="row-click" data-rank="${idx}" title="Inspect event #${idx + 1} in Event Explorer">
         <td style="width:145px" data-sort="${e.risk}">${meter(e.risk, e.level)}</td>
         <td>${pill(e.level, capitalize(e.level))}</td>

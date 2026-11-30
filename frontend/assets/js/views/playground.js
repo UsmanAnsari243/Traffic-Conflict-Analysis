@@ -160,7 +160,7 @@ export function renderPlayground(root) {
         </div>
 
         <div class="panel pad-lg">
-          ${sectionHead("TreeSHAP Attribution", "Server-computed feature attributions for predicted collision probability")}
+          ${sectionHead("TreeSHAP Attribution", "Server-computed feature contributions to the surrogate conflict score")}
           <div id="factor-chart" class="chart" style="height:200px"></div>
         </div>
       </div>

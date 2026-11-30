@@ -404,7 +404,7 @@ export function renderIntersection(root) {
         <section class="panel pad-lg">
           ${sectionHead("Movement Conflict Matrix", "Cross-movement hazard density & VRU involvement (Peak Surrogate Conflict Score)")}
           <div class="table-wrap"><table class="data" aria-label="Cross-movement conflict matrix">
-            <thead><tr><th>Movement A</th><th>Movement B</th><th class="num">Conflicts</th><th class="num">VRU</th><th class="num">Min TTC</th><th title="Calibrated surrogate severity (non-crash probability)">Peak Conflict Risk</th></tr></thead>
+            <thead><tr><th>Movement A</th><th>Movement B</th><th class="num">Conflicts</th><th class="num">VRU</th><th class="num">Min TTC</th><th title="Surrogate conflict score; not a crash probability">Peak Conflict Risk</th></tr></thead>
             <tbody>${matRows || `<tr><td colspan="6">Zero cross-movement conflicts recorded.</td></tr>`}</tbody>
           </table></div>
         </section>

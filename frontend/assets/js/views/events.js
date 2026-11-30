@@ -56,10 +56,10 @@ export function renderEvents(root) {
   }
 
   if (!events.length) {
-    root.innerHTML =
+      root.innerHTML =
       pageHead("Event Explorer", `${esc(label)}`) +
-      `<div class="empty" role="status"><p style="font-weight:600;color:var(--ink)">No conflicts were detected in this footage.</p>
-       <p style="margin:6px 0 14px;color:var(--muted)">Every tracked road user maintained safe time-to-collision and stopping distance margins.</p>
+      `<div class="empty" role="status"><p style="font-weight:600;color:var(--ink)">No conflict events were flagged by this analysis.</p>
+       <p style="margin:6px 0 14px;color:var(--muted)">This means no event met the configured alert criteria; it does not establish that the footage is conflict-free.</p>
        <a class="btn btn-secondary btn-sm" href="#/overview">Return to Overview</a></div>`;
     return;
   }
@@ -140,11 +140,11 @@ export function renderEvents(root) {
 
     const confPct = e.confidence != null
       ? `${Math.round(Number(e.confidence) * 100)}%`
-      : (realVideo ? `${Math.round(((diag?.depth_confidence ?? 0.78) * 100))}%` : "100% (SIM)");
+      : (realVideo ? "Not reported" : "Ground truth (simulation)");
     const uncStr = e.uncertainty_m != null
       ? `±${Number(e.uncertainty_m).toFixed(2)} m`
-      : (realVideo ? `±${Number(diag?.baseline_uncertainty_m ?? 0.85).toFixed(2)} m` : "±0.00 m");
-    const validityLbl = e.validity || (realVideo ? (diag?.calibration_status || "Auto VP Verified") : "Exact SUMO Coordinates");
+      : (realVideo ? "Not measured" : "Simulation coordinates");
+    const validityLbl = e.validity || (realVideo ? (diag?.calibration_status || "Not reported") : "Simulation ground truth");
 
     const kpiItems = [
       { label: "Peak Risk Score", value: `<span class="num">${peakRisk}%</span>`, note: `${e.risk_level} risk tier`, tone: e.risk_level === "high" ? "danger" : "" },

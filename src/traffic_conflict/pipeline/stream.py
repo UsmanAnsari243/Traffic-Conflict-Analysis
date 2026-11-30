@@ -666,8 +666,8 @@ class LiveConflictDetector:
                         "psd": float(getattr(p, "psd", 99.0)),
                         "delta_v_kmh": float(getattr(p, "delta_v_kmh", 0.0)),
                         "vru_involved": is_vru,
-                        "confidence": float(getattr(p, "pair_confidence", 0.78)),
-                        "uncertainty_m": float(getattr(p, "distance_sigma_m", 0.85)),
+                        "confidence": float(p.pair_confidence) if getattr(p, "pair_confidence", None) is not None else None,
+                        "uncertainty_m": float(p.distance_sigma_m) if getattr(p, "distance_sigma_m", None) is not None else None,
                         "validity": p_val,
                     })
                 for tid in (id_a, id_b):
