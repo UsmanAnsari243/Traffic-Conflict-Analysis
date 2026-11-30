@@ -1046,8 +1046,8 @@ def _build_report_dict(
                 "delta_v_kmh": _finite_opt(getattr(r, "delta_v_kmh", None), 1),
                 "distance_m": round(float(r.distance), 1),
                 "closing_speed_kmh": round(abs(float(r.closing_speed)) * 3.6, 1),
-                "confidence": pair_conf if pair_conf is not None else 0.78,
-                "uncertainty_m": dist_sig if dist_sig is not None else 1.2,
+                "confidence": pair_conf,
+                "uncertainty_m": dist_sig,
                 "validity": pair_val,
                 "conflict_type": raw_ctype.replace("_", " ").title(),
                 "subtype": raw_subtype,
@@ -1140,7 +1140,7 @@ def generate_markdown_report(report: dict[str, Any]) -> str:
     """Format safety analysis results into an official engineering audit report."""
     job_id = report.get("job_id", "N/A")
     filename = report.get("video_filename", "N/A")
-    risk = report.get("accident_probability", 0.0)
+    risk = report.get("surrogate_conflict_score", report.get("accident_probability", 0.0))
     rating = report.get("overall_rating", "SAFE")
     total_conflicts = report.get("total_conflicts", 0)
     vehicles = report.get("vehicles_analyzed", 0)
@@ -1168,14 +1168,14 @@ def generate_markdown_report(report: dict[str, Any]) -> str:
         "",
         f"**Report ID:** `{job_id}`  ",
         f"**Source Footage / Scenario:** `{filename}`  ",
-        f"**Overall Assessment:** **{rating}** ({risk}% Peak Collision Probability)  ",
+        f"**Overall Assessment:** **{rating}** ({risk}% Peak Surrogate Conflict Score)  ",
         f"**Audit Status:** Completed — Automated AI Safety Inspection  ",
         "",
         "---",
         "",
         "## 1. Executive Summary",
         "",
-        f"- **Peak Collision Risk Score:** {risk}%",
+        f"- **Peak Surrogate Conflict Score:** {risk}%",
         f"- **Safety Classification Level:** {rating}",
         f"- **Total Near-Miss Conflicts Flagged:** {total_conflicts}",
         f"- **Total Interacting Vehicles Analyzed:** {vehicles} ({cls_summary})",
@@ -1190,7 +1190,7 @@ def generate_markdown_report(report: dict[str, Any]) -> str:
         "",
         "## 2. Primary Causal Factors (SHAP Feature Attribution)",
         "",
-        "The AI surrogate safety model evaluated kinematic and geometric risk vectors. The top contributing factors to elevated collision probability were:",
+        "The AI surrogate safety model evaluated kinematic and geometric risk vectors. The top factors associated with the surrogate conflict score were:",
         "",
     ]
 
@@ -2347,6 +2347,12 @@ def _prewarm_models():
 
 def run_server(port: int = 8000, host: str | None = None):
     bind_host = host if host is not None else default_bind_host()
+    if bind_host not in {"127.0.0.1", "localhost", "::1"}:
+        api_token = os.environ.get("TCA_API_TOKEN", "").strip()
+        if not api_token:
+            raise RuntimeError("Refusing non-loopback bind without TCA_API_TOKEN. Configure a strong token or bind to localhost.")
+        if len(api_token.encode("utf-8")) < 32:
+            raise RuntimeError("Refusing non-loopback bind: TCA_API_TOKEN must be at least 32 bytes. Generate a random secret or bind to localhost.")
     server = socketserver.ThreadingTCPServer((bind_host, port), TrafficApiHandler)
     server.daemon_threads = True
     server.allow_reuse_address = True

@@ -31,7 +31,7 @@ RUN pip install --no-cache-dir --upgrade pip && \
 COPY . .
 
 # Ensure dashboard data is exported
-RUN python scripts/export_dashboard_data.py || true
+RUN python scripts/export_dashboard_data.py
 
 # Expose port 8000 (Unified Web Studio & API)
 EXPOSE 8000

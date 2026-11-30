@@ -2,12 +2,12 @@
 
 ## 1. Local Deployment Security Defaults
 
-- **Network Bind:** `api_server.py` defaults strictly to `127.0.0.1` (loopback only). Set `TCA_HOST=0.0.0.0` explicitly only inside isolated containers (`docker-compose.yml`) or trusted LAN segments.
-- **Authentication (`TCA_API_TOKEN`):** When `TCA_API_TOKEN` is set in the environment, both `/api/*` mutating routes (`POST`, `DELETE`) and `/api/v1/*` routes enforce `Authorization: Bearer <token>` using constant-time verification.
+- **Network Bind:** `api_server.py` defaults to `127.0.0.1`. A non-loopback bind requires `TCA_API_TOKEN` with at least 32 UTF-8 bytes. Docker Compose binds the container port to host loopback (`127.0.0.1`) by default and requires the token because the service listens on the container interface. Set `TCA_PORT` to choose a local host port. Remote access should go through a trusted reverse proxy that provides TLS and access controls; do not publish the app port directly to an untrusted network.
+- **Authentication (`TCA_API_TOKEN`):** All `/api/*` requests except the intentionally public health probes, `/outputs/*`, and protected data-file reads enforce `Authorization: Bearer <token>` (or `X-API-Key`) using constant-time comparison when a token is configured. This includes GET endpoints that return reports or operational state. Health probes remain public for container/orchestrator checks. Generate a random secret of at least 32 bytes; CORS is a browser policy and is not a substitute for authentication.
 - **CORS (`TCA_CORS_ORIGINS`):** Defaults strictly to local browser origins (`localhost` / `127.0.0.1`). Comma-separate custom trusted origins via `TCA_CORS_ORIGINS`.
 - **SSRF Protection on Live Streams & Reconnects:** Unregistered loopback (`127.0.0.1`, `::1`), cloud metadata (`169.254.x.x`), and RFC1918 private IPs (`10.x`, `172.16-31.x`, `192.168.x`) are blocked on arbitrary stream URLs and re-validated on every camera reconnect (`CameraSession`). Legitimate LAN IP cameras must be explicitly registered via **Live Stream -> Register Camera** (`allow_private_network: true`) or enabled via `TCA_ALLOW_PRIVATE_CAMERAS=1`.
 - **Model Registry Path Confinement:** `src/traffic_conflict/models/registry.py` confines all registered model artifact paths strictly within `models/` and persists metadata in SQLite (`data/app_state.sqlite` table `model_registry`).
-- **Error Sanitization & Rate Limiting:** Public API 500 JSON responses redact internal host paths, and expensive upload/analyze endpoints apply per-client sliding-window rate limits.
+- **Error Sanitization & Rate Limiting:** API 500 JSON responses redact internal host paths, and expensive upload/analyze endpoints apply per-client sliding-window rate limits. The built-in server is a local prototype, not a hardened multi-tenant or internet-facing service.
 
 ## 2. Database Backup & Integrity
 
@@ -20,7 +20,14 @@
 - On CPU laptops with <= 8 GB RAM (no CUDA), **Lightweight** (`640px`, `ByteTrack`) or **Balanced** (`yolo26s`, `BoT-SORT` GMC) are recommended.
 - Heavy workloads (detector fine-tuning on KITTI/VisDrone, multi-topology retraining, FP16 ONNX export) can be offloaded optionally via `scripts/colab_train_and_serve.py` without making live local operation depend on Colab.
 
-## 4. Analytical Scope & Safety Disclaimers
+## 4. Model Artifact Provisioning
+
+- Detector weights (`models/detector/*.pt`) and the risk estimator (`models/risk/gbm.joblib`) are ignored by Git. A clean clone or build may not contain them; the checked-in risk JSON is metadata only and cannot perform scoring.
+- Download the generic detector weights with `python scripts/download_weights.py --all`. Train or provision the risk estimator with the documented dataset/model workflow. Video audit requests fail with a clear missing-model error if the risk model is absent.
+- Keep model source, license, version and SHA-256 with any distributed artifact. Training metadata and evaluation run provenance record hashes; the evidence page marks old artifacts unverified until hashes match.
+- Before cleaning a workspace, inspect local assets with `python scripts/audit_artifacts.py` (read-only; `--summary` gives category/Git-state totals; `--json` includes details and totals). It reports file paths, sizes, categories and Git state without opening contents or deleting anything. Generated SUMO outputs have their own category. Decide retention only after checking provenance, license, purpose and backups.
+
+## 5. Analytical Scope & Safety Disclaimers
 
 - Outputs are probabilistic traffic safety and operational analytics, not certified enforcement or traffic-signal control signals.
 - Signal-head ROI monitoring flags *potential* red/yellow crossings only when configured geometry and contrast confidence meet strict thresholds, and estimated cycles are visual observations rather than authoritative controller data.
