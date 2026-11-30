@@ -7,6 +7,7 @@ __pycache__/
 
 # Environments
 .venv/
+.venv-py311/
 venv/
 env/
 .env
