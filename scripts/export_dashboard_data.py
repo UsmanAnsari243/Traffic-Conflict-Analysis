@@ -9,7 +9,9 @@ Out:  frontend/data/dashboard.json
 from __future__ import annotations
 
 import json
+import hashlib
 import math
+import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,6 +21,16 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 DEST = ROOT / "frontend" / "data" / "dashboard.json"
+
+
+def sha256_file(path: Path) -> str | None:
+    if not path.is_file():
+        return None
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 sys.path.insert(0, str(ROOT / "src"))
 from traffic_conflict.utils.config import get  # noqa: E402
@@ -97,18 +109,52 @@ def build_evidence() -> dict | None:
                 "train_rows": raw_m.get("train_rows"),
                 "is_synthetic_only": raw_m.get("is_synthetic_only", True),
                 "data_provenance": raw_m.get("data_provenance"),
+                "training_run_id": raw_m.get("training_run_id"),
+                "dataset_manifest_sha256": raw_m.get("dataset_manifest_sha256"),
                 "threshold": rnd(raw_m.get("threshold"), 2),
                 "val_f1": rnd(raw_m.get("val_f1"), 3),
+                "artifact_sha256": raw_m.get("artifact_sha256"),
                 "metrics": raw_m.get("metrics"),
             }
         except ValueError:
             pass
 
     comp_metrics = {}
+    evaluation_run = None
     cm_p = res / "comprehensive_metrics.json"
     if cm_p.is_file():
         try:
             cm_raw = json.loads(cm_p.read_text(encoding="utf-8"))
+            evaluation_run = cm_raw.get("evaluation_run") or {}
+            expected_results = evaluation_run.get("results_sha256") or {}
+            result_hashes_match = bool(expected_results) and all(
+                sha256_file(res / name) == expected_hash
+                for name, expected_hash in expected_results.items()
+            )
+            model_path = ROOT / "models" / "risk" / "gbm.joblib"
+            actual_model_sha = sha256_file(model_path)
+            metadata_model_sha = model_meta.get("artifact_sha256")
+            evaluation_model_sha = evaluation_run.get("model_sha256")
+            model_hashes_match = bool(
+                actual_model_sha
+                and metadata_model_sha
+                and evaluation_model_sha
+                and actual_model_sha == metadata_model_sha == evaluation_model_sha
+            )
+            manifest_path = ROOT / "data" / "manifests" / "dataset_manifest.json"
+            manifest_sha = sha256_file(manifest_path)
+            manifest_hashes_match = bool(
+                manifest_sha
+                and manifest_sha == model_meta.get("dataset_manifest_sha256")
+                and manifest_sha == evaluation_run.get("dataset_manifest_sha256")
+            )
+            evaluation_run["export_integrity"] = {
+                "model_hashes_match": model_hashes_match,
+                "dataset_manifest_hashes_match": manifest_hashes_match,
+                "result_hashes_match": result_hashes_match,
+                "pairing_status": "matched" if model_hashes_match and manifest_hashes_match and result_hashes_match else "unverified",
+                "checks": "model binary + train metadata + evaluation record; dataset manifest; evaluation CSVs",
+            }
             sumo_m = (cm_raw.get("models") or {}).get("ML risk score (trained on SUMO label)", {})
             if "sumo_ssm_label_eval" in sumo_m:
                 comp_metrics["sumo_ssm"] = {
@@ -126,6 +172,11 @@ def build_evidence() -> dict | None:
 
     return {
         "model_meta": model_meta,
+        "evaluation_run": evaluation_run or {
+            "model_artifact_match": "unverified",
+            "notice": "Evaluation files predate run-level artifact provenance. Re-run scripts/evaluate.py to bind results to a model and dataset manifest.",
+        },
+        "auxiliary_results_provenance": "unverified_historical_artifacts",
         "comprehensive": comp_metrics,
         "event_level": table("event_level_vs_sumo.csv", "method"),
         "moment_level": table("risk_vs_baseline_sumo_labels.csv", "method"),
@@ -160,7 +211,9 @@ def main() -> None:
     }
 
     DEST.parent.mkdir(parents=True, exist_ok=True)
-    DEST.write_text(json.dumps(payload, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
+    temp_dest = DEST.with_name(f".{DEST.name}.tmp")
+    temp_dest.write_text(json.dumps(payload, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
+    os.replace(temp_dest, DEST)
     size_kb = DEST.stat().st_size / 1024
     print(f"Wrote {DEST.relative_to(ROOT)}  ({size_kb:.1f} KB, clean evidence + real-video workspace shell)")
 

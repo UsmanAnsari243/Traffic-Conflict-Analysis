@@ -13,15 +13,17 @@ function renderRealVideoEvidenceSection(realEv, diag, ds) {
   const d = diag || realEv?.calibration_diagnostics || {};
   const egoPct = d.ego_motion_confidence != null ? `${Math.round(d.ego_motion_confidence * 100)}%` : "—";
   const depthPct = d.depth_confidence != null ? `${Math.round(d.depth_confidence * 100)}%` : "—";
-  const uncM = d.baseline_uncertainty_m != null ? `±${Number(d.baseline_uncertainty_m).toFixed(2)} m` : "±0.85 m";
+  const uncM = d.baseline_uncertainty_m != null ? `±${Number(d.baseline_uncertainty_m).toFixed(2)} m` : "Not measured";
   const name = cleanDisplayName(realEv?.video_filename || ds?.video_filename || ds?.job_id || "Real Video");
   const factors = realEv?.primary_factors || [];
+  const rating = realEv?.overall_rating || ds?.overall_rating || "Not reported";
+  const score = realEv?.surrogate_conflict_score ?? realEv?.peak_risk ?? ds?.surrogate_conflict_score ?? ds?.accident_probability;
 
   const facHtml = factors.length
     ? `<div class="shap-bar-list" style="margin-top:12px">
         ${factors.map((f) => {
           const m = String(f.impact || "").match(/(\d+(?:\.\d+)?)%/);
-          const share = m ? Math.min(100, parseFloat(m[1])) : 40;
+          const share = m ? Math.min(100, parseFloat(m[1])) : 0;
           return `
             <div class="shap-item">
               <div class="shap-row">
@@ -38,24 +40,24 @@ function renderRealVideoEvidenceSection(realEv, diag, ds) {
     <section class="panel pad-lg" style="margin-bottom:20px">
       ${sectionHead(
         `Active Real Video Audit Evidence — ${name}`,
-        "Empirical calibration fidelity, optical ego-motion confidence, depth uncertainty bounds & TreeSHAP attribution on the loaded footage.",
-        pill(d.calibration_mode === "manual_4pt_homography" ? "good" : "info", d.calibration_status || "Auto VP Homography")
+        "Calibration and uncertainty values appear only when reported by the analysis; missing measurements remain unknown.",
+        pill("info", d.calibration_status || "Calibration not reported")
       )}
       <div class="diag-grid" style="margin-bottom:14px">
         <div class="diag-card">
           <div class="diag-lbl">Detector &amp; Tracker</div>
-          <div class="diag-val">${esc(realEv?.detector || ds?.detector || "yolo26s+botsort")}</div>
-          <div class="diag-sub">Device: ${esc((realEv?.device || ds?.device || "cpu").toUpperCase())} | ${realEv?.fps ?? ds?.fps ?? 30} FPS</div>
+          <div class="diag-val">${esc(realEv?.detector || ds?.detector || "Not reported")}</div>
+          <div class="diag-sub">Device: ${esc((realEv?.device || ds?.device || "Not reported").toUpperCase())} | ${realEv?.fps ?? ds?.fps ?? "FPS not reported"}${realEv?.fps != null || ds?.fps != null ? " FPS" : ""}</div>
         </div>
         <div class="diag-card">
           <div class="diag-lbl">Calibration Status</div>
-          <div class="diag-val">${esc(d.calibration_status || "Auto VP Homography")}</div>
-          <div class="diag-sub">${esc(d.ground_plane_validity || "Planar Ground Projection")}</div>
+          <div class="diag-val">${esc(d.calibration_status || "Calibration not reported")}</div>
+          <div class="diag-sub">${esc(d.ground_plane_validity || "Not measured / not reported")}</div>
         </div>
         <div class="diag-card">
           <div class="diag-lbl">Ego-Motion Confidence</div>
           <div class="diag-val num">${esc(egoPct)}</div>
-          <div class="diag-sub">${esc(d.camera_stability || "Static Camera")}</div>
+          <div class="diag-sub">${esc(d.camera_stability || "Stability not reported")}</div>
         </div>
         <div class="diag-card">
           <div class="diag-lbl">Depth &amp; Localization Bound</div>
@@ -64,8 +66,8 @@ function renderRealVideoEvidenceSection(realEv, diag, ds) {
         </div>
         <div class="diag-card">
           <div class="diag-lbl">Audit Verdict (Surrogate Conflict Score)</div>
-          <div class="diag-val num">${esc(realEv?.overall_rating || ds?.overall_rating || "SAFE")} (${realEv?.surrogate_conflict_score ?? realEv?.peak_risk ?? ds?.surrogate_conflict_score ?? ds?.accident_probability ?? 0}%)</div>
-          <div class="diag-sub">${realEv?.total_conflicts ?? ds?.total_conflicts ?? 0} conflict events flagged — calibrated surrogate severity (non-crash probability)</div>
+          <div class="diag-val num">${esc(rating)} (${score != null ? `${score}%` : "score not reported"})</div>
+          <div class="diag-sub">${realEv?.total_conflicts ?? ds?.total_conflicts ?? 0} conflict events flagged — surrogate score calibrated against synthetic conflict labels, not crashes</div>
         </div>
       </div>
       ${facHtml}
@@ -80,8 +82,8 @@ export function renderEvidence(root) {
   const realAudit = ev?.real_video_audit;
 
   const sub = realVideo
-    ? `Empirical calibration & uncertainty evidence for ${esc(cleanDisplayName(ds.video_filename || ds.job_id))}, plus held-out ML risk model validation.`
-    : "How well the risk score works on simulations it never saw, judged by SUMO's own conflict log.";
+      ? `Video diagnostics for ${esc(cleanDisplayName(ds.video_filename || ds.job_id))}. Benchmark panels below are separate synthetic SUMO results, not results from this video.`
+      : "Synthetic SUMO benchmark only: held-out simulator-generated scenarios judged by SUMO's conflict log.";
 
   const realSectionHtml = realVideo ? renderRealVideoEvidenceSection(realAudit, diag, ds) : "";
 
@@ -120,12 +122,12 @@ export function renderEvidence(root) {
   });
 
   const cal = chartPanel({
-    title: "Does 'risk 80%' mean 80%?",
+    title: "Score bands vs SUMO conflict rate",
     find: "Real conflict rate inside each predicted risk band, on unseen scenes.",
     height: 230,
     option: barList(ev.calibration.map((c) => String(c.band).replace("(-0.001", "[0").replace("100.01", "100").replace(/\.0\b/g, "")),
       ev.calibration.map((c) => Math.round(c.conflict_rate * 1000) / 10), { suffix: "%", dp: 0 }),
-    caption: "A bar close to its band's middle (5, 20, 45, 70, 90) means the score can be read as a probability.",
+    caption: "Observed SUMO conflict rate in held-out simulated moments for each score band. This is not a real-world crash probability.",
   });
   const abl = (ev.ablation || []).filter((a) => a.variant.startsWith("without"));
   const ablPanel = abl.length ? chartPanel({
@@ -155,11 +157,17 @@ export function renderEvidence(root) {
 
   const limits = callout(
     realVideo
-      ? `<span class="lede">Real Video + Simulation Validation:</span> Top diagnostics come from your uploaded video clip. Evaluation benchmarks verify the calibrated risk scorer on disjoint SUMO logs (` +
-        (ev.model_meta?.is_synthetic_only ? "synthetic_sumo training only — out-of-domain kinematic gating active on real footage" : "mixed real+synthetic training") +
-        `).`
-      : `<span class="lede">Read with care:</span> Evaluation tables reflect the active risk model (${esc(ev.model_meta?.backend || "hist_gbm")}, ${esc(ev.model_meta?.features ?? 18)} features).`
+      ? `<span class="lede">Separate evidence sources:</span> The video diagnostics above belong to this clip. The tables and charts below show synthetic held-out SUMO evaluation only; they do not measure this video's performance or real crash probability.`
+      : `<span class="lede">Synthetic benchmark only:</span> These held-out SUMO results do not measure real-world crash probability or current video performance (${esc(ev.model_meta?.backend || "hist_gbm")}, ${esc(ev.model_meta?.features ?? 18)} features).`
   );
+  const provenance = ev.evaluation_run || {};
+  const provenanceMatched = provenance.model_artifact_match === "matched"
+    && provenance.dataset_manifest_match === "matched"
+    && provenance.export_integrity?.pairing_status === "matched";
+  const provenanceNote = provenanceMatched
+    ? `Evaluation used model ${String(provenance.model_sha256 || "").slice(0, 12)}… and dataset manifest ${String(provenance.dataset_manifest_sha256 || "").slice(0, 12)}…; ${esc(provenance.evaluation_split || "held-out test")} scenes: ${Number(provenance.test_scenes?.length || 0)}.`
+    : "Model and dataset hashes are not both matched. These result files do not prove which exact model binary and dataset snapshot produced the displayed metrics.";
+  const provenancePanel = `<section class="panel pad-lg" style="margin-top:20px">${sectionHead("Evaluation provenance", provenanceNote, pill(provenanceMatched ? "good" : "info", provenanceMatched ? "HASHES MATCHED" : "UNVERIFIED"))}</section>`;
 
   const compPerScenario = ev.comprehensive?.per_scenario || {};
   const topoRows = Object.entries(compPerScenario).map(([sc, sd]) => `
@@ -189,7 +197,7 @@ export function renderEvidence(root) {
     kpis(kpiItems, 0) +
     `<div class="grid c2">${caught.html}${alarms.html}</div>` +
     `<div class="grid c2">${cal.html}${ablPanel ? ablPanel.html : ""}</div>` +
-    modelTable + topoTable + (shap ? shap.html : "") + computePanel + limits;
+    modelTable + topoTable + (shap ? shap.html : "") + provenancePanel + computePanel + limits;
 
   [caught, alarms, cal, ablPanel, shap].forEach((c) => c && c.mount(root, render));
   root.querySelectorAll("table.data").forEach((t) => enhanceTable(t));

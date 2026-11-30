@@ -237,8 +237,14 @@ def build_dataset_manifest(
     test_scenes: list[str] | None = None,
     feature_dir: Path | None = None,
     out_path: Path | None = None,
+    persist: bool = True,
 ) -> dict[str, Any]:
-    """Scan cached feature parquets and real evaluation videos to build a complete Dataset Provenance Manifest."""
+    """Scan cached feature parquets and real evaluation videos to build a Dataset Provenance Manifest.
+
+    By default, write the result to the canonical manifest (or ``out_path``).
+    Consumers that only need an in-memory report can set ``persist=False`` to
+    avoid changing the training data snapshot as a side effect.
+    """
     fdir = Path(feature_dir) if feature_dir is not None else FEATURE_DIR
     s_cfg = cfg("splits")
     ex_sc = s_cfg.get("extra_train_scenarios") or []
@@ -374,7 +380,8 @@ def build_dataset_manifest(
         "scenes": scene_records,
     }
 
-    target_path = Path(out_path) if out_path is not None else DEFAULT_MANIFEST_PATH
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    target_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    if persist:
+        target_path = Path(out_path) if out_path is not None else DEFAULT_MANIFEST_PATH
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        target_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return manifest

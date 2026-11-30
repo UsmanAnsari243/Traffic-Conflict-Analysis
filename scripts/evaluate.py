@@ -8,8 +8,14 @@ Writes evaluation/results/:
   classification_check.csv          do 'unsafe lane merge' events really involve lane changes?
 """
 import argparse
+import hashlib
+from importlib.metadata import PackageNotFoundError, version as package_version
 import json
+import os
+import platform
+import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -152,7 +158,7 @@ chk.to_csv(OUT / "classification_check.csv")
 print(f"\nShare of events where a vehicle changed lane in the last 2 s, by predicted type:\n", chk.to_string())
 
 # Comprehensive metrics report (PR-AUC, ROC-AUC, ECE, Brier Score, Confusion Matrix, per-scenario breakdown) & provenance manifest
-manifest = build_dataset_manifest(val_scenes=val_scenes, test_scenes=test_scenes)
+manifest = build_dataset_manifest(val_scenes=val_scenes, test_scenes=test_scenes, persist=False)
 comp_report = {
     "data_provenance": manifest["data_provenance"],
     "is_synthetic_only_training": manifest["is_synthetic_only_training"],
@@ -181,5 +187,108 @@ for name in score_cols:
                 threshold=thr_ssm,
                 scenes=te.loc[vru_mask, "scene_id"],
             )
-(OUT / "comprehensive_metrics.json").write_text(json.dumps(comp_report, indent=2), encoding="utf-8")
-print(f"\nSaved comprehensive evaluation report & provenance summary to {(OUT / 'comprehensive_metrics.json').relative_to(ROOT)}")
+# Bind the evaluation output to the exact model, dataset manifest, code revision and result tables.
+def _sha256(path: Path) -> str | None:
+    if not path.is_file():
+        return None
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+model_path = ROOT / "models/risk/gbm.joblib"
+model_meta_path = ROOT / "models/risk/gbm.json"
+manifest_path = ROOT / "data/manifests/dataset_manifest.json"
+try:
+    git_revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, stderr=subprocess.DEVNULL).strip()
+except (OSError, subprocess.CalledProcessError):
+    git_revision = None
+model_sha = _sha256(model_path)
+meta = json.loads(model_meta_path.read_text(encoding="utf-8")) if model_meta_path.is_file() else {}
+trained_sha = meta.get("artifact_sha256")
+evaluation_scenes = sorted(set(val_scenes + test_scenes))
+feature_scene_hashes = {
+    scene: _sha256(FEATURE_DIR / f"{scene}.parquet")
+    for scene in evaluation_scenes
+}
+result_files = (
+    "risk_vs_baseline.csv", "risk_vs_baseline_sumo_labels.csv", "event_level_vs_sumo.csv",
+    "calibration.csv", "calibration_sumo_labels.csv", "classification_check.csv",
+)
+result_hashes = {name: _sha256(OUT / name) for name in result_files if (OUT / name).is_file()}
+evaluation_code_paths = [
+    ROOT / "scripts" / "evaluate.py",
+    ROOT / "evaluation" / "metrics.py",
+    ROOT / "evaluation" / "baselines" / "ttc_pet_baseline.py",
+]
+evaluation_code_paths.extend(sorted((ROOT / "src" / "traffic_conflict" / "risk").glob("*.py")))
+evaluation_code_paths.extend(
+    ROOT / "configs" / name
+    for name in ("default.yaml", "risk.yaml", "simulation.yaml", "splits.yaml")
+    if (ROOT / "configs" / name).is_file()
+)
+evaluation_code_hashes = {
+    path.relative_to(ROOT).as_posix(): _sha256(path)
+    for path in evaluation_code_paths
+    if path.is_file()
+}
+runtime_versions = {"python": platform.python_version()}
+for package in ("numpy", "pandas", "scikit-learn", "joblib", "lightgbm"):
+    try:
+        runtime_versions[package] = package_version(package)
+    except PackageNotFoundError:
+        runtime_versions[package] = None
+run_key = json.dumps({
+    "model_sha256": model_sha,
+    "dataset_manifest_sha256": _sha256(manifest_path),
+    "feature_scene_hashes": feature_scene_hashes,
+    "git_revision": git_revision,
+    "test_scenes": test_scenes,
+    "label": "label_ssm",
+    "training_run_id": meta.get("training_run_id"),
+    "result_hashes": result_hashes,
+    "evaluation_code_hashes": evaluation_code_hashes,
+    "runtime_versions": runtime_versions,
+}, sort_keys=True, separators=(",", ":"))
+dataset_sha = _sha256(manifest_path)
+trained_feature_hashes = meta.get("feature_scene_hashes") or {}
+feature_hashes_match = bool(feature_scene_hashes) and all(
+    feature_scene_hashes.get(scene) and feature_scene_hashes.get(scene) == trained_feature_hashes.get(scene)
+    for scene in evaluation_scenes
+)
+primary_eval = (comp_report.get("models") or {}).get(PRIMARY_MODEL_NAME, {}).get("sumo_ssm_label_eval", {})
+comp_report["evaluation_run"] = {
+    "schema_version": 1,
+    "run_id": hashlib.sha256(run_key.encode("utf-8")).hexdigest(),
+    "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    "git_revision": git_revision,
+    "evaluation_code_hashes": evaluation_code_hashes,
+    "runtime_versions": runtime_versions,
+    "model_path": "models/risk/gbm.joblib" if model_sha else None,
+    "model_sha256": model_sha,
+    "training_metadata_sha256": _sha256(model_meta_path),
+    "training_run_id": meta.get("training_run_id"),
+    "training_model_sha256": trained_sha,
+    "model_artifact_match": "matched" if model_sha and trained_sha and model_sha == trained_sha else "unverified",
+    "training_dataset_manifest_sha256": meta.get("dataset_manifest_sha256"),
+    "dataset_manifest_sha256": dataset_sha,
+    "dataset_manifest_match": "matched" if dataset_sha and meta.get("dataset_manifest_sha256") == dataset_sha and feature_hashes_match else "unverified",
+    "evaluation_feature_scene_hashes": feature_scene_hashes,
+    "feature_columns": meta.get("feature_cols"),
+    "training_label": meta.get("label"),
+    "evaluation_label": "SUMO SSM conflict label",
+    "threshold_selection_split": "validation",
+    "thresholds": {name: values.get("sumo_ssm_label_eval", {}).get("threshold") for name, values in comp_report.get("models", {}).items()},
+    "primary_model_test_threshold": primary_eval.get("threshold"),
+    "evaluation_split": "held_out_test",
+    "test_scenes": test_scenes,
+    "test_rows": int(len(te)),
+    "results_sha256": result_hashes,
+}
+comp_path = OUT / "comprehensive_metrics.json"
+temp_comp_path = comp_path.with_name(f".{comp_path.name}.tmp")
+temp_comp_path.write_text(json.dumps(comp_report, indent=2), encoding="utf-8")
+os.replace(temp_comp_path, comp_path)
+print(f"\nSaved comprehensive evaluation report and provenance summary to {(OUT / 'comprehensive_metrics.json').relative_to(ROOT)}")

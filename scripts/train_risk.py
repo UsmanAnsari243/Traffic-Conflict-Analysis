@@ -5,7 +5,12 @@ Scenes come from configs/splits.yaml. --label picks what 'conflict' means:
   label_ssm  SUMO's own surrogate-safety log flags the pair within the next 2 s (independent of our code)
 """
 import argparse
+import hashlib
+from importlib.metadata import PackageNotFoundError, version as package_version
 import json
+import os
+import platform
+import subprocess
 import sys
 from pathlib import Path
 
@@ -40,6 +45,16 @@ def _topology_group(scene_series: pd.Series) -> pd.Series:
     base = scene_series.astype(str).str.rsplit("_s", n=1).str[0]
     grid_set = set(cfg("splits").get("scenarios") or [])
     return base.where(~base.isin(grid_set), "urban_grid")
+
+
+def _runtime_versions() -> dict[str, str | None]:
+    versions = {"python": platform.python_version()}
+    for package in ("numpy", "pandas", "scikit-learn", "joblib", "lightgbm"):
+        try:
+            versions[package] = package_version(package)
+        except PackageNotFoundError:
+            versions[package] = None
+    return versions
 
 
 def _stratified_weights(df: pd.DataFrame, max_boost: float = 6.0, vru_boost: float = 2.0) -> np.ndarray:
@@ -170,8 +185,68 @@ def main() -> None:
 
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    scorer.save(out_path)
+    temp_model_path = out_path.with_name(f".{out_path.name}.tmp")
+    scorer.save(temp_model_path)
+    os.replace(temp_model_path, out_path)
+    def _sha256(path: Path) -> str | None:
+        if not path.is_file():
+            return None
+        digest = hashlib.sha256()
+        with path.open("rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+
+    model_sha256 = _sha256(out_path)
+    dataset_manifest_path = ROOT / "data/manifests/dataset_manifest.json"
+    dataset_manifest_sha256 = _sha256(dataset_manifest_path)
+    feature_scene_hashes = {}
+    for scene in sorted(set(all_train_scenes + all_val_scenes + all_test_scenes)):
+        scene_path = FEATURE_DIR / f"{scene}.parquet"
+        if scene_path.is_file():
+            feature_scene_hashes[scene] = _sha256(scene_path)
+    training_code_paths = [ROOT / "scripts" / "train_risk.py"]
+    training_code_paths.extend(sorted((ROOT / "src" / "traffic_conflict" / "risk").glob("*.py")))
+    training_code_paths.extend(
+        ROOT / "configs" / name
+        for name in ("default.yaml", "risk.yaml", "simulation.yaml", "splits.yaml")
+        if (ROOT / "configs" / name).is_file()
+    )
+    training_code_hashes = {
+        path.relative_to(ROOT).as_posix(): _sha256(path)
+        for path in training_code_paths
+        if path.is_file()
+    }
+    try:
+        git_revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, stderr=subprocess.DEVNULL).strip()
+    except (OSError, subprocess.CalledProcessError):
+        git_revision = None
+    training_identity = {
+        "artifact_sha256": model_sha256,
+        "dataset_manifest_sha256": dataset_manifest_sha256,
+        "feature_scene_hashes": feature_scene_hashes,
+        "training_code_hashes": training_code_hashes,
+        "git_revision": git_revision,
+        "runtime_versions": _runtime_versions(),
+        "threshold": best,
+        "label": args.label,
+        "backend": scorer.backend,
+        "feature_cols": scorer.feature_cols,
+        "train_scenes": all_train_scenes,
+        "val_scenes": all_val_scenes,
+        "test_scenes": all_test_scenes,
+    }
+    training_run_id = hashlib.sha256(
+        json.dumps(training_identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
     meta = {
+        "training_run_id": training_run_id,
+        "artifact_sha256": model_sha256,
+        "dataset_manifest_sha256": dataset_manifest_sha256,
+        "feature_scene_hashes": feature_scene_hashes,
+        "training_code_hashes": training_code_hashes,
+        "git_revision": git_revision,
+        "runtime_versions": _runtime_versions(),
         "threshold": best,
         "val_f1": float(f1[:-1].max()) if len(f1) > 1 else 0.0,
         "label": args.label,
@@ -191,7 +266,10 @@ def main() -> None:
         "train_schema_check": validate_feature_dataframe(train),
         "metrics": val_metrics,
     }
-    out_path.with_suffix(".json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    meta_path = out_path.with_suffix(".json")
+    temp_meta_path = meta_path.with_name(f".{meta_path.name}.tmp")
+    temp_meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    os.replace(temp_meta_path, meta_path)
     print(
         f"saved {args.out} (backend={scorer.backend}, features={len(scorer.feature_cols)}); "
         f"label={args.label}; best threshold {best:.1f} (val F1 {meta['val_f1']:.2f}, "
