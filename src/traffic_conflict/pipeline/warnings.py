@@ -111,7 +111,10 @@ class WarningLifecycleEngine:
             conf = float(raw_conf) if raw_conf is not None else 0.0
             if not math.isfinite(conf):
                 conf = 0.0
-            unc_m = float(item.get("uncertainty_m", 0.5))
+            raw_uncertainty = item.get("uncertainty_m")
+            unc_m = float(raw_uncertainty) if raw_uncertainty is not None else None
+            if unc_m is not None and (not math.isfinite(unc_m) or unc_m < 0.0):
+                unc_m = None
             ttc_raw = item.get("ttc")
             ttc = float(ttc_raw) if ttc_raw is not None and math.isfinite(float(ttc_raw)) else None
             vru = bool(item.get("vru_involved", False))
@@ -152,7 +155,11 @@ class WarningLifecycleEngine:
                 "prediction": item.get("prediction"),
                 "escalation_rate_per_s": round(esc_rate, 2),
                 "statement_type": "predictive_risk_warning" if conf < 0.8 else "high_confidence_hazard_warning",
-                "uncertainty_note": f"Localization uncertainty ±{unc_m:.2f} m; calibrated probabilistic alert, not certainty.",
+                "uncertainty_note": (
+                    f"Localization uncertainty ±{unc_m:.2f} m; calibrated probabilistic alert, not certainty."
+                    if unc_m is not None
+                    else "Localization uncertainty was not measured; alert is probabilistic, not certainty."
+                ),
             }
 
             if cur is None:
@@ -167,7 +174,7 @@ class WarningLifecycleEngine:
                     "severity": sev,
                     "risk_score": round(risk, 1),
                     "confidence": round(conf, 3),
-                    "uncertainty_m": round(unc_m, 3),
+                    "uncertainty_m": round(unc_m, 3) if unc_m is not None else None,
                     "track_a": key[0],
                     "track_b": key[1],
                     "cls_a": str(item.get("cls_a") or ""),
@@ -197,7 +204,7 @@ class WarningLifecycleEngine:
                 cur["severity"] = sev if escalated or cur["state"] not in ("acknowledged", "suppressed") else cur["severity"]
                 cur["risk_score"] = round(max(float(cur["risk_score"]), risk) if target_state != "developing_risk" else risk, 1)
                 cur["confidence"] = round(conf, 3)
-                cur["uncertainty_m"] = round(unc_m, 3)
+                cur["uncertainty_m"] = round(unc_m, 3) if unc_m is not None else None
                 if ttc is not None:
                     cur["min_ttc"] = round(min(ttc, float(cur["min_ttc"])) if cur.get("min_ttc") is not None else ttc, 2)
                 if item.get("distance") is not None:

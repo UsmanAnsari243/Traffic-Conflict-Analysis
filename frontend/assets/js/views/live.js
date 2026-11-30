@@ -330,7 +330,7 @@ export function renderLive(root) {
                   <span class="strong">${esc(w.event_type)} (#${w.track_a} vs #${w.track_b})</span>
                   <span>${pill(w.state === "critical" ? "high" : "medium", `${w.state} · ${w.risk_score}%`)}</span>
                 </div>
-                <div class="viol-row-detail">Confidence ${(Number(w.confidence || 0) * 100).toFixed(0)}% | ±${w.uncertainty_m}m
+                <div class="viol-row-detail">Confidence ${(Number(w.confidence || 0) * 100).toFixed(0)}% | ${w.uncertainty_m != null ? `±${Number(w.uncertainty_m).toFixed(2)} m` : "uncertainty not measured"}
                   <button type="button" class="btn btn-secondary btn-sm live-ack-btn" data-id="${esc(w.warning_id)}" style="margin-left:8px">Acknowledge</button>
                 </div>
               </div>

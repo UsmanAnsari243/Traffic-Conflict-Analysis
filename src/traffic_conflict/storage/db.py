@@ -749,7 +749,7 @@ def upsert_warning(warn: dict[str, Any], db_path: Path | None = None) -> None:
                 str(warn.get("severity") or "medium"),
                 float(warn.get("risk_score", 0.0) or 0.0),
                 float(warn.get("confidence", 0.0) or 0.0),
-                float(warn.get("uncertainty_m", 0.0) or 0.0),
+                float(warn["uncertainty_m"]) if warn.get("uncertainty_m") is not None else None,
                 warn.get("track_a"),
                 warn.get("track_b"),
                 str(warn.get("cls_a") or ""),
