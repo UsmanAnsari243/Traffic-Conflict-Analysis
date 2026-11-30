@@ -36,7 +36,7 @@ The install includes PyTorch, Eclipse SUMO, Ultralytics YOLO26, scikit-learn, SH
 pytest -q -p no:cacheprovider
 ```
 
-**Expected:** `177+ passed` (covering core physics/SSM, EVT, pipeline/stream, server/API, SQLite persistence, SSRF/CORS/auth hardening, multi-camera warning FSM, intersection/signal diagnostics, history rollups, IDM follower-wave counterfactuals, and overhaul regression scenarios). `tests/conftest.py` automatically isolates `TCA_DB_PATH` to a temporary SQLite database during `pytest` runs so `data/app_state.sqlite` is never contaminated by test fixtures. GitHub Actions also runs the test suite on pushes and pull requests.
+**Last recorded expectation:** `177+ passed` (covering core physics/SSM, EVT, pipeline/stream, server/API, SQLite persistence, SSRF/CORS/auth hardening, multi-camera warning FSM, intersection/signal diagnostics, history rollups, IDM follower-wave counterfactuals, and overhaul regression scenarios). This count is historical and is not a guarantee that the current checkout passes. `tests/conftest.py` isolates `TCA_DB_PATH` to a temporary SQLite database during `pytest` runs. GitHub Actions runs the suite on pushes and pull requests.
 
 ## 3. Generate simulation data
 
