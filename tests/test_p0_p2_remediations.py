@@ -165,28 +165,36 @@ def test_model_registry_rejects_traversal_outside_paths_urls_and_invalid_extensi
 
 
 def test_model_registry_failed_smoke_test_preserves_active_model_and_sync_preserves_metrics(tmp_path):
+    import joblib
+    from sklearn.dummy import DummyClassifier
+
     db_file = tmp_path / "reg_persist.sqlite"
     risk_dir = MODELS_ROOT / "risk"
     risk_dir.mkdir(parents=True, exist_ok=True)
 
-    # Register a valid active model first (with run_smoke=False and custom metrics)
+    # Model artifacts are intentionally gitignored. Create a small valid fixture on clean CI clones.
     gbm_path = risk_dir / "gbm.joblib"
-    assert gbm_path.is_file()
-    reg_active = register_model(
-        gbm_path,
-        model_type="risk",
-        version="v_custom_active",
-        metrics={"pr_auc": 0.942, "custom_tag": "keep_me"},
-        activate=True,
-        run_smoke=False,
-        db_path=db_file,
-    )
-    assert reg_active["is_active"] is True
+    created_fixture = not gbm_path.is_file()
+    if created_fixture:
+        fixture = DummyClassifier(strategy="prior").fit([[0], [1]], [0, 1])
+        joblib.dump(fixture, gbm_path)
 
     # Create a temporary corrupt .joblib inside models/risk/ and verify smoke test failure
     corrupt_path = risk_dir / f"_tmp_corrupt_{uuid.uuid4().hex[:8]}.joblib"
     valid_alt_path = risk_dir / f"_tmp_alt_{uuid.uuid4().hex[:8]}.joblib"
     try:
+        # Register a valid active model first (with run_smoke=False and custom metrics)
+        reg_active = register_model(
+            gbm_path,
+            model_type="risk",
+            version="v_custom_active",
+            metrics={"pr_auc": 0.942, "custom_tag": "keep_me"},
+            activate=True,
+            run_smoke=False,
+            db_path=db_file,
+        )
+        assert reg_active["is_active"] is True
+
         corrupt_path.write_bytes(b"not a valid joblib archive")
         with pytest.raises(ValueError, match="smoke test failed"):
             register_model(corrupt_path, model_type="risk", activate=True, run_smoke=True, db_path=db_file)
@@ -218,6 +226,8 @@ def test_model_registry_failed_smoke_test_preserves_active_model_and_sync_preser
     finally:
         corrupt_path.unlink(missing_ok=True)
         valid_alt_path.unlink(missing_ok=True)
+        if created_fixture:
+            gbm_path.unlink(missing_ok=True)
 
 
 # ==============================================================================
@@ -323,6 +333,7 @@ def test_camera_session_enriches_ego_vehicle_conflicts_with_prediction(tmp_path,
                     "id_a": EGO_TRACK_ID,
                     "id_b": 5,
                     "risk": 78.0,
+                    "confidence": 0.9,
                     "level": "high",
                     "ttc": 0.9,
                     "distance": 14.0,

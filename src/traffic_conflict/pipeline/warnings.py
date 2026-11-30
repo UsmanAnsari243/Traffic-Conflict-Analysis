@@ -107,7 +107,10 @@ class WarningLifecycleEngine:
             seen_keys.add(key)
 
             risk = float(item.get("risk", 0.0))
-            conf = float(item.get("confidence", 0.8))
+            raw_conf = item.get("confidence")
+            conf = float(raw_conf) if raw_conf is not None else 0.0
+            if not math.isfinite(conf):
+                conf = 0.0
             unc_m = float(item.get("uncertainty_m", 0.5))
             ttc_raw = item.get("ttc")
             ttc = float(ttc_raw) if ttc_raw is not None and math.isfinite(float(ttc_raw)) else None
