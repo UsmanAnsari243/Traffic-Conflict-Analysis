@@ -712,7 +712,7 @@ def test_bounded_executor_fifo_and_disk_pruning(tmp_path, monkeypatch):
         api_server.REPORTS.clear()
         api_server.REPORTS.update(orig_reports)
 
-    # Test disk pruning on data/raw/videos without touching outputs/
+    # Only stale partial uploads are cleaned; user files survive and outputs/ is untouched
     raw_dir = tmp_path / "data/raw/videos"
     raw_dir.mkdir(parents=True)
     out_dir = tmp_path / "outputs/keep_job"
@@ -728,8 +728,12 @@ def test_bounded_executor_fifo_and_disk_pruning(tmp_path, monkeypatch):
     fresh_part = raw_dir / ".tmp_fresh.part"
     fresh_part.write_bytes(b"part")
 
+    notes = raw_dir / "field_notes.txt"
+    notes.write_text("user file", encoding="utf-8")
+    os.utime(notes, (old_ts, old_ts))
+
     base_t = time.time() - 100
-    for idx in range(api_server.MAX_RAW_VIDEOS + 4):
+    for idx in range(19):
         vf = raw_dir / f"vid_{idx:02d}.mp4"
         vf.write_bytes(b"v")
         os.utime(vf, (base_t + idx, base_t + idx))
@@ -738,8 +742,8 @@ def test_bounded_executor_fifo_and_disk_pruning(tmp_path, monkeypatch):
     assert not stale_part.exists()
     assert fresh_part.exists()
     remaining_vids = sorted(p.name for p in raw_dir.glob("vid_*.mp4"))
-    assert len(remaining_vids) == api_server.MAX_RAW_VIDEOS
-    assert remaining_vids[0] == "vid_04.mp4" and remaining_vids[-1] == f"vid_{api_server.MAX_RAW_VIDEOS + 3:02d}.mp4"
+    assert remaining_vids == [f"vid_{i:02d}.mp4" for i in range(19)], "user videos must never be pruned"
+    assert notes.exists()
     assert (out_dir / "report.json").exists() and (out_dir / "annotated.mp4").exists()
 
 

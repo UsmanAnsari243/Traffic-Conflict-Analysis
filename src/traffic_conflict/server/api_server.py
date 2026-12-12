@@ -75,7 +75,6 @@ from traffic_conflict.utils.visualization import render_video
 MAX_UPLOAD_BYTES = 500 * 1024 * 1024
 MAX_JSON_BODY_BYTES = 10 * 1024 * 1024
 MAX_MEMORY_JOBS = 50
-MAX_RAW_VIDEOS = 15
 STALE_PART_AGE_S = 3600.0
 MAX_WORKERS = max(1, int(os.environ.get("TCA_MAX_WORKERS", "2")))
 
@@ -190,32 +189,18 @@ def _store_report(job_id: str, report: dict[str, Any]) -> None:
 
 
 def _prune_raw_uploads() -> None:
-    """Prune stale .tmp_*.part uploads (>1 h) and keep only the newest raw uploads."""
+    """Remove partial uploads left behind by interrupted requests (older than 1 h).
+
+    Finished videos are never deleted here: the folder may hold files the app did not create.
+    """
     upload_dir = ROOT / UPLOAD_DIR
     if not upload_dir.is_dir():
         return
     now = time.time()
-    raw_files: list[tuple[float, Path]] = []
-    for p in upload_dir.iterdir():
-        if not p.is_file():
-            continue
+    for p in upload_dir.glob(".tmp_*.part"):
         try:
-            st = p.stat()
-        except OSError:
-            continue
-        if p.name.startswith(".tmp_") and p.name.endswith(".part"):
-            if (now - st.st_mtime) > STALE_PART_AGE_S:
-                try:
-                    p.unlink(missing_ok=True)
-                except OSError:
-                    pass
-        elif not p.name.startswith("."):
-            raw_files.append((st.st_mtime, p))
-
-    raw_files.sort(key=lambda item: item[0], reverse=True)
-    for _, old_path in raw_files[MAX_RAW_VIDEOS:]:
-        try:
-            old_path.unlink(missing_ok=True)
+            if p.is_file() and (now - p.stat().st_mtime) > STALE_PART_AGE_S:
+                p.unlink(missing_ok=True)
         except OSError:
             pass
 
