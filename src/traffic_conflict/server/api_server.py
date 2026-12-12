@@ -317,9 +317,8 @@ def run_pipeline_worker(
                 densify=True, progress_cb=on_detect_progress, multiscale=multiscale,
             )
         except Exception as exc:
-            traceback.print_exc()
-            tracks = pd.DataFrame()
-            warnings.append(f"YOLO detection failed ({type(exc).__name__}: {exc}).")
+            # a failed detector must fail the job: an empty result would be rated SAFE
+            raise RuntimeError(f"YOLO detection failed ({type(exc).__name__}: {exc}).") from exc
 
         if tracks.empty:
             if not warnings:

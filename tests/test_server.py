@@ -927,3 +927,24 @@ def test_finished_job_is_not_overwritten_by_a_reused_id(monkeypatch):
     monkeypatch.setitem(api_server.REPORTS, "job_done_1", {"job_id": "job_done_1"})
     assert api_server._analysis_job_id("job_done_1") != "job_done_1"
     assert api_server._analysis_job_id("job_fresh_1") == "job_fresh_1"
+
+
+def test_detector_failure_fails_the_job_without_a_report(tmp_path, monkeypatch):
+    from traffic_conflict.server import api_server
+
+    model = tmp_path / "models/risk/gbm.joblib"   # fixture: only its existence is checked
+    model.parent.mkdir(parents=True)
+    model.write_bytes(b"fixture")
+
+    def broken_detector(_weights):
+        raise OSError("weights unavailable")
+
+    monkeypatch.setattr(api_server, "ROOT", tmp_path)
+    monkeypatch.setattr(api_server, "_get_yolo", broken_detector)
+    api_server.run_pipeline_worker("job_nodet_1", str(tmp_path / "missing.mp4"))
+
+    assert api_server.JOBS["job_nodet_1"]["status"] == "failed"
+    assert "detection failed" in api_server.JOBS["job_nodet_1"]["error"]
+    assert "job_nodet_1" not in api_server.REPORTS
+    assert not (tmp_path / "outputs/job_nodet_1/report.json").exists()
+    api_server.JOBS.pop("job_nodet_1", None)
