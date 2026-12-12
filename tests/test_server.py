@@ -919,3 +919,11 @@ def test_run_pipeline_worker_uses_auto_estimate_homography(tmp_path, monkeypatch
 
 
 
+
+
+def test_finished_job_is_not_overwritten_by_a_reused_id(monkeypatch):
+    from traffic_conflict.server import api_server
+
+    monkeypatch.setitem(api_server.REPORTS, "job_done_1", {"job_id": "job_done_1"})
+    assert api_server._analysis_job_id("job_done_1") != "job_done_1"
+    assert api_server._analysis_job_id("job_fresh_1") == "job_fresh_1"

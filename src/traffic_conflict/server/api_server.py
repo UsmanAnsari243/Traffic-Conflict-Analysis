@@ -222,6 +222,14 @@ def _new_job_id(prefix: str = "video") -> str:
     return f"{prefix}_{int(time.time())}_{uuid.uuid4().hex[:6]}"
 
 
+def _analysis_job_id(requested: str) -> str:
+    """Reuse the requested id only while it has no finished report, so results are never overwritten."""
+    job_id = "".join(c for c in requested if c.isalnum() or c in "_-")
+    if not job_id or _get_report(job_id) is not None:
+        return _new_job_id("job")
+    return job_id
+
+
 def _safe_child(base: Path, rel: str) -> Path | None:
     """base / rel, or None if rel escapes base (path traversal) or is empty."""
     if not rel:
@@ -1814,7 +1822,7 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         video = _safe_child(ROOT / UPLOAD_DIR, Path(filename).name) if filename else None
         if video is None or not video.is_file():
             return self._send_json({"error": "Unknown video: upload it first via /api/upload"}, status=400)
-        job_id = "".join(c for c in str(payload.get("job_id") or "") if c.isalnum() or c in "_-") or _new_job_id("job")
+        job_id = _analysis_job_id(str(payload.get("job_id") or ""))
         with _STATE_LOCK:
             if JOBS.get(job_id, {}).get("status") == "processing":
                 return self._send_json({"started": False, "job_id": job_id, "error": "Job already running"}, status=409)
