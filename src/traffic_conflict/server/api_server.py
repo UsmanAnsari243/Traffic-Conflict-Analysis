@@ -10,6 +10,7 @@ import functools
 import hashlib
 import http.server
 import json
+import logging
 import math
 import os
 import re
@@ -18,7 +19,6 @@ import socketserver
 import sys
 import threading
 import time
-import traceback
 import urllib.parse
 import uuid
 from pathlib import Path
@@ -91,6 +91,7 @@ _YOLO_LOCK = threading.Lock()
 _CACHED_YOLO: dict[str, Any] = {}
 _YOLO_IN_USE: set[str] = set()
 _YOLO_THREAD_LOCAL = threading.local()
+_LOG = logging.getLogger("traffic_conflict.server")
 _RATE_LIMITER = SlidingWindowRateLimiter(max_requests=45, window_s=60.0)
 # Google Fonts is the only external origin the Studio loads.
 _CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
@@ -448,7 +449,7 @@ def run_pipeline_worker(
                 traj=traj, pairs=pairs, max_width=1280, progress_cb=on_render_progress, H=H,
             )
         except Exception as exc:
-            traceback.print_exc()
+            _LOG.exception("unhandled error")
             warnings.append(f"Annotated video rendering failed ({safe_error_message(exc, type(exc).__name__)}); showing the original footage.")
             shutil.copyfile(video_path, annotated_mp4)
 
@@ -476,7 +477,7 @@ def run_pipeline_worker(
         )
 
     except Exception as exc:
-        traceback.print_exc()
+        _LOG.exception("unhandled error")
         _store_job(job_id, {
             "status": "failed",
             "progress": 100,
@@ -1284,7 +1285,7 @@ def _guard_route(method):
         except ConnectionError:
             return None
         except Exception as exc:
-            traceback.print_exc()
+            _LOG.exception("unhandled error")
             if isinstance(exc, KeyError):
                 status, msg = 400, f"Missing field: {safe_error_message(exc, 'unknown')}"
             elif isinstance(exc, (ValueError, TypeError)):
@@ -2460,6 +2461,7 @@ def run_server(port: int = 8000, host: str | None = None):
             raise RuntimeError("Refusing non-loopback bind without TCA_API_TOKEN. Configure a strong token or bind to localhost.")
         if len(api_token.encode("utf-8")) < 32:
             raise RuntimeError("Refusing non-loopback bind: TCA_API_TOKEN must be at least 32 bytes. Generate a random secret or bind to localhost.")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     server = _ApiServer((bind_host, port), TrafficApiHandler)
     fail_interrupted_jobs()          # no worker survives a restart, so nothing can still be processing
     threading.Thread(target=_prewarm_models, daemon=True).start()
