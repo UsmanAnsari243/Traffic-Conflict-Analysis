@@ -137,8 +137,7 @@ class WarningLifecycleEngine:
                         cur["last_seen_t"] = ts
                         transitions.append({"warning_id": cur["warning_id"], "state": "resolved", "reason": "risk_cleared"})
                         self._flush_db(cur, force=True)
-                        self._history.append(cur)
-                        self._active.pop(key, None)
+                        self._retire(key)
                 continue
 
             hits, last_hit = self._pending_hits.get(key, (0, ts))
@@ -241,6 +240,10 @@ class WarningLifecycleEngine:
             elif quiet_s >= self.expire_after_s:
                 transitions.append(self._close(key, "expired", "tracks_left_fov"))
 
+        # a pair that stopped appearing would otherwise be remembered for the life of the stream
+        for key in [k for k, (_, last) in self._pending_hits.items() if ts - last > self.resolve_grace_s]:
+            del self._pending_hits[key]
+
         active_list = sorted(
             [
                 {k: v for k, v in rec.items() if k not in ("last_hot_t", "acked_state")}
@@ -258,13 +261,18 @@ class WarningLifecycleEngine:
         }
 
     def _close(self, key: tuple[int, int], state: str, reason: str) -> dict[str, Any]:
-        rec = self._active.pop(key)
+        rec = self._active[key]
         rec["state"] = state
         self._flush_db(rec, force=True)
-        self._history.append(rec)
+        self._retire(key)
         self._pending_hits.pop(key, None)
-        self._last_db_flush.pop(rec["warning_id"], None)
         return {"warning_id": rec["warning_id"], "state": state, "reason": reason}
+
+    def _retire(self, key: tuple[int, int]) -> None:
+        """Move a finished warning to the bounded history and drop its bookkeeping."""
+        rec = self._active.pop(key)
+        self._history.append(rec)
+        self._last_db_flush.pop(rec["warning_id"], None)
 
     def close(self, reason: str = "stream_stopped") -> list[dict[str, Any]]:
         """Expire everything still active, so a stopped stream leaves no open warnings behind."""
@@ -281,7 +289,6 @@ class WarningLifecycleEngine:
                 rec["state"] = new_state
                 self._flush_db(rec, force=True)
                 if new_state == "resolved":
-                    self._history.append(rec)
-                    self._active.pop(key, None)
+                    self._retire(key)
                 return {k: v for k, v in rec.items() if k not in ("last_hot_t", "acked_state")}
         return None

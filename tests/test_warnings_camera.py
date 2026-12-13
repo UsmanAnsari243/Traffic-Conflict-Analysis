@@ -200,3 +200,13 @@ def test_camera_limit_and_crash_after_detection(tmp_path):
 def test_stored_running_state_without_a_session_reads_stopped():
     assert as_offline({"status": "running"})["status"] == "stopped"
     assert as_offline({"status": "failed"})["status"] == "failed"
+
+
+def test_finished_and_vanished_pairs_leave_no_bookkeeping(tmp_path, monkeypatch):
+    monkeypatch.setenv("TCA_DB_PATH", str(tmp_path / "w.sqlite"))
+    eng = WarningLifecycleEngine(camera_id="cam_mem", persist_frames=1, resolve_grace_s=0.5, expire_after_s=1.0)
+    for i in range(40):
+        t = i * 2.0
+        eng.step(t, [{"id_a": i, "id_b": i + 1000, "risk": 40.0, "confidence": 0.9, "ttc": 2.0}])
+    eng.step(1000.0, [])
+    assert not eng._active and not eng._pending_hits and not eng._last_db_flush
