@@ -319,7 +319,7 @@ def _build_traj_from_report_bev(report: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _factors_from_primary(report: dict[str, Any], ev_dict: dict[str, Any]) -> tuple[str, dict[str, float], str]:
-    """Extract per-event SHAP factor dictionary and attribution source from event or report-level `primary_factors`."""
+    """Extract an event's own SHAP factors. Report-level `primary_factors` describe the clip, not each event."""
     if isinstance(ev_dict.get("shap_factors"), dict) and ev_dict["shap_factors"]:
         fac = _parse_factors_str(ev_dict["shap_factors"])
         if fac:
@@ -333,22 +333,7 @@ def _factors_from_primary(report: dict[str, Any], ev_dict: dict[str, Any]) -> tu
             ev_dict["attribution_source"] = "tree_shap"
             return top_k, fac, "tree_shap"
 
-    out: dict[str, float] = {}
-    for item in (report.get("primary_factors") or []):
-        if not isinstance(item, dict):
-            continue
-        feat = str(item.get("feature") or "")
-        impact = str(item.get("impact") or "")
-        match = re.search(r"(\d+(?:\.\d+)?)\s*%\s*of\s*SHAP\s*risk\s*attribution", impact, re.IGNORECASE)
-        if feat and match:
-            out[feat] = round(float(match.group(1)) / 100.0, 4)
-    if out:
-        top_k = max(out, key=out.get)
-        ev_dict["attribution_source"] = "tree_shap"
-        return top_k, out, "tree_shap"
-
-    # Text-only importance percentages are not SHAP values, and absent attributions
-    # must not be replaced with hand-authored factor magnitudes.
+    # Absent attributions must not be replaced with clip-level or hand-authored magnitudes.
     ev_dict["attribution_source"] = "not_reported"
     return "", {}, "not_reported"
 
@@ -511,10 +496,12 @@ def convert_video_report_to_studio_dashboard(
             x_b, y_b = nearest_b["x"], nearest_b["y"]
 
         # Factors
-        if csv_row.get("factors"):
-            fac_dict = _parse_factors_str(csv_row["factors"])
-            prim_fac = str(csv_row.get("primary_factor") or (max(fac_dict, key=fac_dict.get) if fac_dict else "ttc_capped"))
-            attr_src = "tree_shap" if fac_dict else "kinematic_rule_estimate"
+        fac_cell = csv_row.get("factors")          # an empty CSV cell arrives as NaN
+        if isinstance(fac_cell, (str, dict)) and fac_cell:
+            fac_dict = _parse_factors_str(fac_cell)
+            named = csv_row.get("primary_factor")
+            prim_fac = str(named) if isinstance(named, str) and named else (max(fac_dict, key=fac_dict.get) if fac_dict else "")
+            attr_src = "tree_shap" if fac_dict else "not_reported"
         else:
             res_fac = _factors_from_primary(report, ev)
             prim_fac, fac_dict = res_fac[0], res_fac[1]

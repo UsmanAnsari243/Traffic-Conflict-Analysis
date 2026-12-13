@@ -1050,3 +1050,15 @@ def test_studio_payload_reports_unknowns_as_unknown():
     assert source["overall_rating"] == "NOT RATED"
     assert source["surrogate_conflict_score"] is None
     assert out["kpis"]["peak_risk_pct"] is None
+
+
+def test_clip_level_factors_are_not_attributed_to_events():
+    from traffic_conflict.server.studio_bridge import convert_video_report_to_studio_dashboard
+
+    report = {"job_id": "clip", "video_duration_s": 4.0,
+              "primary_factors": [{"factor": "TTC", "feature": "ttc_capped", "impact": "80% of SHAP risk attribution"}],
+              "events": [{"event_id": "clip_1", "track_a": 1, "track_b": 2, "time_s": 1.0, "risk_score": 70}]}
+    out = convert_video_report_to_studio_dashboard(report, baseline_dashboard={})
+    event = out["events"]["clip"]["events"][0]
+    assert event["factors"] == {} and event["primary_factor"] == ""
+    assert event["attribution_source"] == "not_reported"

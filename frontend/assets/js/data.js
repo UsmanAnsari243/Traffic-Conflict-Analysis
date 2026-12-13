@@ -326,16 +326,6 @@ export function convertVideoReportToStudioDashboard(report, baselineDashboard = 
   });
 
   // Primary factors fallback map
-  const primaryFactorsMap = {};
-  (report.primary_factors || []).forEach((f) => {
-    const feat = String(f.feature || f.factor || "");
-    const m = String(f.impact || "").match(/(\d+(?:\.\d+)?)\s*%/);
-    const pct = m ? parseFloat(m[1]) : null;
-    if (feat && pct != null && /of SHAP risk attribution/i.test(String(f.impact || ""))) {
-      primaryFactorsMap[feat] = _rnd(pct / 100, 4);
-    }
-  });
-
   const interventionsByEvent = {};
   (report.interventions || []).forEach((iv) => {
     const eid = String(iv.event_id || "");
@@ -389,7 +379,7 @@ export function convertVideoReportToStudioDashboard(report, baselineDashboard = 
 
     const facDict = (ev.factors && typeof ev.factors === "object" && Object.keys(ev.factors).length)
       ? { ...ev.factors }
-      : (Object.keys(primaryFactorsMap).length ? { ...primaryFactorsMap } : {});
+      : {};   // clip-level primary_factors are not this event's attribution
     const primFac = Object.keys(facDict).sort((a, b) => facDict[b] - facDict[a])[0] || null;
 
     const trajWindow = trajSamples.filter(

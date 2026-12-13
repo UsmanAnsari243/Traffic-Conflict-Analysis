@@ -174,7 +174,7 @@ export function renderEvents(root) {
     const factorPanel = factorKeys.length
       ? chartPanel({
           title: "TreeSHAP Risk Attribution",
-          find: `${FACTOR_NAMES[e.primary_factor] || e.primary_factor || "Short time to collision"} contributed most strongly.`,
+          find: `${FACTOR_NAMES[e.primary_factor || factorKeys[0]] || e.primary_factor || factorKeys[0]} contributed most strongly.`,
           height: Math.max(190, factorKeys.length * 28 + 60),
           option: {
             grid: { left: 4, right: 56, top: 6, bottom: 2, containLabel: true },
