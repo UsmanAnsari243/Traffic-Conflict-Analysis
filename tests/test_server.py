@@ -1005,3 +1005,20 @@ def test_upload_rejects_truncated_or_empty_video(tmp_path, monkeypatch, payload,
     h.send_response.assert_called_with(400)
     assert "cut off" in json.loads(h.wfile.getvalue())["error"]
     assert list((tmp_path / "data/raw/videos").iterdir()) == []
+
+
+def test_prewarmed_detector_is_claimable_by_a_worker(monkeypatch):
+    import threading
+    import ultralytics
+    from traffic_conflict.server import api_server
+
+    monkeypatch.setattr(ultralytics, "YOLO", lambda _path: object())
+    monkeypatch.setattr(api_server, "_CACHED_YOLO", {})
+    monkeypatch.setattr(api_server, "_YOLO_IN_USE", set())
+    monkeypatch.setattr(api_server, "_YOLO_THREAD_LOCAL", threading.local())
+    warmed = []
+    t = threading.Thread(target=lambda: warmed.append(api_server._get_yolo("w.pt", claim=False)))
+    t.start()
+    t.join()
+    assert not api_server._YOLO_IN_USE
+    assert api_server._get_yolo("w.pt") is warmed[0]

@@ -517,7 +517,7 @@ def _get_explainer() -> RiskExplainer | None:
         return _CACHED_SCORER[2] if _CACHED_SCORER is not None else None
 
 
-def _get_yolo(weights_path: str):
+def _get_yolo(weights_path: str, claim: bool = True):
     """Return a thread-isolated YOLO instance so concurrent workers never mutate shared predictor state."""
     key = str(Path(weights_path).resolve())
     tl_cache: dict[str, Any] | None = getattr(_YOLO_THREAD_LOCAL, "models", None)
@@ -526,6 +526,15 @@ def _get_yolo(weights_path: str):
         _YOLO_THREAD_LOCAL.models = tl_cache
     if key in tl_cache:
         return tl_cache[key]
+    if not claim:                       # prewarm: cache the model without binding it to this thread
+        with _YOLO_LOCK:
+            if key in _CACHED_YOLO:
+                return _CACHED_YOLO[key]
+        from ultralytics import YOLO
+
+        model = YOLO(weights_path)
+        with _YOLO_LOCK:
+            return _CACHED_YOLO.setdefault(key, model)
 
     with _YOLO_LOCK:
         # First thread claiming a prewarmed/cached model binds it to its own thread-local cache
@@ -2347,7 +2356,7 @@ def _prewarm_models():
         resolved = resolve_weights(WEIGHTS, prefer_exported=pref_exp, prefer_finetuned=True)
         w_path = Path(resolved) if resolved else (ROOT / WEIGHTS)
         if w_path.is_file() or str(resolved).endswith(("_openvino_model", ".onnx")):
-            _get_yolo(str(w_path))
+            _get_yolo(str(w_path), claim=False)
     except Exception:
         pass
 
