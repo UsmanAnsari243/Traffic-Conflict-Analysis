@@ -345,8 +345,7 @@ def run_pipeline_worker(
             raise RuntimeError(f"YOLO detection failed ({type(exc).__name__}: {exc}).") from exc
 
         if tracks.empty:
-            if not warnings:
-                warnings.append("No road users detected in this video; try Balanced or SOTA Multi-Scale mode.")
+            _note_no_road_users(warnings)
 
         # 2. Camera Homography & Trajectory Smoothing
         _update_job(
@@ -1300,6 +1299,11 @@ def _guard_route(method):
             except OSError:
                 return None
     return wrapper
+
+
+def _note_no_road_users(warnings: list[str]) -> None:
+    """An empty result must say so, whatever other warnings the run already collected."""
+    warnings.append("No road users detected in this video; try Balanced or SOTA Multi-Scale mode.")
 
 
 def _requested_frame_cap(query: dict[str, list[str]]) -> int | None:

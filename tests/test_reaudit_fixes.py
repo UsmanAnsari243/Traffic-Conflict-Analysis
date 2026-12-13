@@ -129,3 +129,9 @@ def test_acknowledging_an_expired_warning_does_not_reopen_it(tmp_path):
     upsert_warning({"warning_id": "w1", "camera_id": "c", "state": "expired", "event_type": "x"}, db_path=db)
     assert update_warning_state("w1", "acknowledged", db_path=db)["state"] == "expired"
     assert update_warning_state("missing", "acknowledged", db_path=db) is None
+
+
+def test_empty_result_is_reported_alongside_other_warnings():
+    warnings = ["Camera motion was large."]
+    api_server._note_no_road_users(warnings)
+    assert len(warnings) == 2 and "No road users" in warnings[-1]
