@@ -854,7 +854,7 @@ def _build_timeline(pairs: pd.DataFrame, traj: pd.DataFrame, max_points: int = 1
         out.append({
             "t": round(float(tb), 2),
             "risk": round(r_max, 1),
-            "min_ttc": round(min(ttc_min, 10.0), 2) if ttc_min is not None else 10.0,
+            "min_ttc": round(min(ttc_min, 10.0), 2) if ttc_min is not None else None,
             "max_drac": round(drac_max, 2),
         })
     return sorted(out, key=lambda x: x["t"])

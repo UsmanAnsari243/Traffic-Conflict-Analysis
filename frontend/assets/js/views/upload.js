@@ -1613,7 +1613,7 @@ export function renderUpload(root) {
         ],
         series: [
           { name: "Peak Risk %", type: "bar", data: tl.map((d) => d.risk), barMaxWidth: 18, itemStyle: { color: C.accent, borderRadius: [4, 4, 0, 0] } },
-          { name: "Min TTC (s)", type: "line", yAxisIndex: 1, data: tl.map((d) => Math.min(d.min_ttc, 6)), smooth: true, showSymbol: false, lineStyle: { color: C.high, width: 2 }, itemStyle: { color: C.high } },
+          { name: "Min TTC (s)", type: "line", yAxisIndex: 1, data: tl.map((d) => (d.min_ttc == null ? null : Math.min(d.min_ttc, 6))), smooth: true, showSymbol: false, lineStyle: { color: C.high, width: 2 }, itemStyle: { color: C.high } },
         ],
       }, 220, "Synchronized video risk and min TTC timeline");
       tlChart?.on("click", (params) => {
