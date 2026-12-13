@@ -4,6 +4,7 @@ from __future__ import annotations
 import hmac
 import ipaddress
 import os
+import re
 import socket
 import threading
 import time
@@ -203,6 +204,7 @@ def safe_error_message(exc: Exception, fallback: str = "Internal request failure
     if not msg:
         return fallback
     # Strip Windows/POSIX absolute paths from public API responses
-    if any(tok in msg for tok in (":\\", "/home/", "/Users/", "C:/", "D:/", "\\src\\")):
+    # any drive letter, UNC share or rooted POSIX path, wherever the server happens to be installed
+    if re.search(r"""(?<![A-Za-z])[A-Za-z]:[\\/]|\\\\|\\src\\|(^|[\s'"(=])/[\w.~-]+/""", msg):
         return fallback
     return msg[:220]

@@ -166,3 +166,15 @@ def test_ml_scorer_failure_is_recorded_and_logged_once(caplog):
     detector._note_ml_failure(ValueError("bad features"))
     assert "rule score" in detector.ml_error
     assert len([r for r in caplog.records if "ML risk scorer" in r.message]) == 1
+
+
+@pytest.mark.parametrize("message", [
+    "cannot open E:\\data\\clip.mp4", "cannot open /opt/app/models/x.pt", "No such file: '/srv/x/y'"])
+def test_error_messages_hide_absolute_paths(message):
+    assert api_server.safe_error_message(ValueError(message), "failed") == "failed"
+
+
+def test_relative_paths_stay_readable_and_absolute_ones_are_shortened():
+    assert "models/risk" in api_server.safe_error_message(ValueError("models/risk/gbm.joblib is missing"))
+    assert api_server._public_path(api_server.ROOT / "data" / "raw" / "a.mp4") == "data/raw/a.mp4"
+    assert api_server._public_path(ROOT.anchor + "elsewhere/b.mp4") == "b.mp4"

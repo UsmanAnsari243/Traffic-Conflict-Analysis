@@ -39,6 +39,18 @@ def as_offline(camera: dict[str, Any]) -> dict[str, Any]:
     return {**camera, "status": "stopped"} if camera.get("status") in LIVE_STATES else camera
 
 
+def _shown_source(source: str | int) -> str:
+    """Hide the server's directory layout; stream URLs and device numbers pass through."""
+    text = str(source)
+    p = Path(text)
+    if "://" in text or not p.is_absolute():
+        return text
+    try:
+        return p.resolve().relative_to(ROOT.resolve()).as_posix()
+    except ValueError:
+        return p.name
+
+
 class CameraSession:
     """Isolated processing worker for a single camera/stream with bounded stale-frame dropping."""
 
@@ -102,7 +114,7 @@ class CameraSession:
             "name": self.name,
             "intersection_id": self.intersection_id,
             "state": "configured",
-            "source": str(source),
+            "source": _shown_source(source),
             "mode": mode,
             "device": "cpu",
             "capture_fps": 0.0,
@@ -243,7 +255,7 @@ class CameraSession:
             if not cap.isOpened():
                 cap.release()
                 if is_file:
-                    self._set_state("failed", f"Unable to open video source: {self.source}")
+                    self._set_state("failed", f"Unable to open video source: {_shown_source(self.source)}")
                     break
                 self._set_state("reconnecting", f"Connection failed; retrying in {backoff_s:.1f}s")
                 self._stop_event.wait(backoff_s)

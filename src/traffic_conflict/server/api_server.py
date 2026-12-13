@@ -284,7 +284,7 @@ def run_pipeline_worker(
             "camera_id": str(camera_id or ""),
             "intersection_id": str(intersection_id or ""),
             "video_filename": Path(video_path).name,
-            "video_path": str(video_path),
+            "video_path": _public_path(video_path),
             "mode": str(mode or "balanced"),
         })
 
@@ -1299,6 +1299,17 @@ def _guard_route(method):
             except OSError:
                 return None
     return wrapper
+
+
+def _public_path(path: str | Path) -> str:
+    """A path as clients may see it: relative to the project, or just the file name."""
+    p = Path(path)
+    if not p.is_absolute():
+        return p.as_posix()
+    try:
+        return p.resolve().relative_to(ROOT.resolve()).as_posix()
+    except ValueError:
+        return p.name
 
 
 def _note_no_road_users(warnings: list[str]) -> None:
