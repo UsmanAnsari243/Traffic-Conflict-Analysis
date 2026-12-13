@@ -103,3 +103,9 @@ def test_previous_model_is_kept_before_retraining(tmp_path):
     run_all.keep_previous_model(model)
     assert model.read_bytes() == b"old"
     assert sorted(p.suffix for p in tmp_path.glob("gbm_previous_*")) == [".joblib", ".json"]
+
+
+def test_live_stream_has_no_frame_limit_unless_asked():
+    assert api_server._requested_frame_cap({"loop": ["1"]}) is None
+    assert api_server._requested_frame_cap({"max_frames": ["2"]}) == 2
+    assert api_server._requested_frame_cap({"max_frames": ["50000"]}) == 50000

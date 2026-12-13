@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import functools
+import itertools
 import hashlib
 import http.server
 import json
@@ -1301,6 +1302,14 @@ def _guard_route(method):
     return wrapper
 
 
+def _requested_frame_cap(query: dict[str, list[str]]) -> int | None:
+    """A live stream has no frame limit unless the client asks for one."""
+    try:
+        return max(1, int(query["max_frames"][0]))
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+
+
 def _finite(value: Any) -> Any:
     if isinstance(value, float) and not math.isfinite(value):
         return None
@@ -2050,11 +2059,7 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         mode_raw = (query.get("mode", ["balanced"])[0] or "balanced").strip().lower()
         mode = mode_raw if mode_raw in ("fast", "balanced", "accurate", "sota") else "fast"
         loop_video = str(query.get("loop", ["0"])[0]).strip().lower() in ("1", "true", "yes")
-        try:
-            max_frames = int(query.get("max_frames", ["3000" if loop_video else "1200"])[0])
-            max_frames = max(1, min(max_frames, 30000))
-        except (TypeError, ValueError):
-            max_frames = 1200
+        max_frames = _requested_frame_cap(query)
 
         cap_src, err_msg, err_status = _resolve_live_source(source_raw)
         if err_msg is not None or cap_src is None:
@@ -2132,7 +2137,9 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
 
         is_file_src = isinstance(cap_src, str) and not cap_src.lower().startswith(("rtsp://", "rtsps://", "http://", "https://"))
         try:
-            for frame_idx in range(1, max_frames + 1):
+            for frame_idx in itertools.count(1):
+                if max_frames is not None and frame_idx > max_frames:
+                    break
                 if _LIVE_STOP_EVENT.is_set():
                     break
                 with _LIVE_LOCK:
