@@ -46,6 +46,8 @@ from traffic_conflict.server.routes_platform import handle_v1_delete, handle_v1_
 from traffic_conflict.server.security import (
     SlidingWindowRateLimiter,
     allowed_cors_origin,
+    cross_site_request,
+    host_allowed,
     check_bearer_auth,
     default_bind_host,
     safe_error_message,
@@ -1336,6 +1338,8 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         url = urllib.parse.urlparse(self.path)
         path = url.path
         query = urllib.parse.parse_qs(url.query)
+        if self._refuse_foreign(path, False):
+            return
 
         # Health check probes (Docker, orchestrators, load balancers)
         if path in ("/health", "/api/health", "/api/v1/health"):
@@ -1493,10 +1497,27 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
+    def _refuse_foreign(self, path: str, changes_state: bool) -> bool:
+        """Answer 403 to DNS rebinding and to other sites' pages driving this server."""
+        headers = self.headers or {}
+        server = getattr(self, "server", None)
+        if server is not None and server.server_address[0] in ("127.0.0.1", "localhost", "::1"):
+            # a public name that resolves to loopback would otherwise look same-origin to the browser
+            if not host_allowed(headers.get("Host")):
+                self._send_json({"error": "Unrecognised Host header; add it to TCA_ALLOWED_HOSTS"}, status=403)
+                return True
+        starts_stream = path == "/api/live-stream" or (path.startswith("/api/v1/cameras/") and path.endswith("/stream"))
+        if (changes_state or starts_stream) and cross_site_request(headers, changes_state):
+            self._send_json({"error": "Cross-site request refused"}, status=403)
+            return True
+        return False
+
     @_guard_route
     def do_DELETE(self):
         url = urllib.parse.urlparse(self.path)
         path = url.path
+        if self._refuse_foreign(path, True):
+            return
         if path.startswith("/api/v1/"):
             ok_auth, auth_err = check_bearer_auth(self.headers)
             if not ok_auth:
@@ -1509,6 +1530,8 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
     def do_POST(self):
         url = urllib.parse.urlparse(self.path)
         path = url.path
+        if self._refuse_foreign(path, True):
+            return
 
         ok_auth, auth_err = check_bearer_auth(self.headers)
         if not ok_auth:

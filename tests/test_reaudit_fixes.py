@@ -1,0 +1,43 @@
+"""Regression tests for defects found by the independent re-audit."""
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from traffic_conflict.server import api_server
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _handler(headers, path="/api/predict", bind="127.0.0.1"):
+    handler = api_server.TrafficApiHandler.__new__(api_server.TrafficApiHandler)
+    handler.path, handler.headers, handler.client_address = path, headers, ("127.0.0.1", 1)
+    handler.server = SimpleNamespace(server_address=(bind, 8000))
+    handler.sent = []
+    handler._send_json = lambda body, status=200: handler.sent.append(status)
+    handler._handle_predict = lambda: handler.sent.append(200)
+    return handler
+
+
+@pytest.mark.parametrize("headers, status", [
+    ({"Host": "localhost:8000"}, 200),
+    ({"Host": "localhost:8000", "Origin": "http://localhost:8000"}, 200),
+    ({"Host": "abc.trycloudflare.com", "Origin": "https://abc.trycloudflare.com"}, 200),
+    ({"Host": "localhost:8000", "Origin": "https://x.colab.googleusercontent.com", "Sec-Fetch-Site": "same-origin"}, 200),
+    ({"Host": "localhost:8000", "Origin": "https://evil.example"}, 403),
+    ({"Host": "localhost:8000", "Origin": "null", "Sec-Fetch-Site": "cross-site"}, 403),
+    ({"Host": "evil.example:8000", "Origin": "http://evil.example:8000"}, 403),
+])
+def test_foreign_pages_cannot_post(headers, status):
+    handler = _handler(headers)
+    handler.do_POST()
+    assert handler.sent == [status]
+
+
+@pytest.mark.parametrize("path", ["/api/live-stream", "/api/v1/cameras/cam1/stream"])
+def test_cross_site_pages_cannot_start_a_stream(path):
+    handler = _handler({"Host": "localhost:8000", "Sec-Fetch-Site": "cross-site"}, path=path)
+    handler.do_GET()
+    assert handler.sent == [403]

@@ -39,6 +39,32 @@ def allowed_cors_origin(request_origin: str | None) -> str | None:
     return None
 
 
+# tunnel and notebook proxies whose DNS an attacker cannot point at this machine
+_PROXY_HOST_SUFFIXES = (".trycloudflare.com", ".googleusercontent.com")
+
+
+def host_allowed(host_header: str | None) -> bool:
+    """True for loopback names, the known notebook/tunnel proxies and TCA_ALLOWED_HOSTS."""
+    if not host_header:
+        return True          # only non-browser clients omit Host
+    host = (urllib.parse.urlparse("//" + host_header).hostname or "").lower()
+    extra = {h.strip().lower() for h in os.environ.get("TCA_ALLOWED_HOSTS", "").split(",") if h.strip()}
+    return host in LOCAL_BIND_HOSTS or host in extra or host.endswith(_PROXY_HOST_SUFFIXES)
+
+
+def cross_site_request(headers: Any, changes_state: bool) -> bool:
+    """True when a browser says the request comes from a page that is not this application."""
+    fetch_site = str(headers.get("Sec-Fetch-Site") or "").lower()
+    if fetch_site in ("same-origin", "none"):
+        return False
+    origin = headers.get("Origin")
+    if origin and allowed_cors_origin(origin):
+        return False
+    if origin and changes_state:
+        return urllib.parse.urlparse(origin).netloc.lower() != str(headers.get("Host") or "").lower()
+    return fetch_site == "cross-site"
+
+
 def check_bearer_auth(headers: Any) -> tuple[bool, str | None]:
     """Verify optional TCA_API_TOKEN via timing-safe comparison when configured."""
     token = os.environ.get("TCA_API_TOKEN", "").strip()
