@@ -234,8 +234,10 @@ def test_model_registry_failed_smoke_test_preserves_active_model_and_sync_preser
 # 3. YOLO Thread-Local Concurrency (server/api_server.py)
 # ==============================================================================
 
-def test_yolo_thread_local_concurrency_returns_isolated_instances():
-    weights_key = str((Path("models/detector/yolo26n.pt")).resolve())
+def test_yolo_thread_local_concurrency_returns_isolated_instances(tmp_path):
+    stub = tmp_path / "yolo26n.pt"
+    stub.write_bytes(b"stub")          # YOLO is mocked; the file only has to exist
+    weights_key = str(stub.resolve())
     barrier = threading.Barrier(2)
     results: list[object] = []
     lock = threading.Lock()

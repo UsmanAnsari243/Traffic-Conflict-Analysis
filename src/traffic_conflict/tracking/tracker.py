@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from importlib.util import find_spec
 from pathlib import Path
+import re
 import shutil
 import time
 from typing import Any, Callable
@@ -409,6 +410,15 @@ def resolve_profile_spec(profile: str = "balanced", prefer_finetuned: bool | Non
         "multiscale": multiscale,
         "conf": conf,
     }
+
+
+def require_local_weights(weights: str) -> None:
+    """Refuse official checkpoint names that are not on disk: Ultralytics would download them."""
+    path = Path(weights)
+    if not path.exists() and re.fullmatch(r"(yolov?\d+[nsmlx]|rtdetr-[lx])\.pt", path.name):
+        raise FileNotFoundError(
+            f"Detector weights {path.name} are not installed. Run: python scripts/download_weights.py --all"
+        )
 
 
 def _load_yolo_into_detector_dir(weights: str) -> YOLO:

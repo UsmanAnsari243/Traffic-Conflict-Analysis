@@ -828,6 +828,7 @@ def test_live_endpoints_telemetry_stream_security_and_stop(tmp_path, monkeypatch
         vw.write(np.zeros((120, 160, 3), dtype=np.uint8))
     vw.release()
 
+    monkeypatch.setattr(api_server, "require_local_weights", lambda _w: None)   # detector is mocked
     with patch.object(api_server, "LiveConflictDetector") as mock_det_cls:
         det = MagicMock()
         det.current_fps = 24.5
@@ -1062,3 +1063,20 @@ def test_clip_level_factors_are_not_attributed_to_events():
     event = out["events"]["clip"]["events"][0]
     assert event["factors"] == {} and event["primary_factor"] == ""
     assert event["attribution_source"] == "not_reported"
+
+
+def test_server_never_downloads_missing_official_weights(tmp_path, monkeypatch):
+    import threading
+
+    import ultralytics
+
+    from traffic_conflict.server import api_server
+
+    loaded = []
+    monkeypatch.setattr(ultralytics, "YOLO", loaded.append)
+    monkeypatch.setattr(api_server, "_CACHED_YOLO", {})
+    monkeypatch.setattr(api_server, "_YOLO_THREAD_LOCAL", threading.local())
+    for claim in (True, False):
+        with pytest.raises(FileNotFoundError, match="download_weights"):
+            api_server._get_yolo(str(tmp_path / "yolo26s.pt"), claim=claim)
+    assert loaded == []

@@ -59,7 +59,7 @@ from traffic_conflict.storage.db import get_job as db_get_job
 from traffic_conflict.storage.db import get_report as db_get_report
 from traffic_conflict.storage.db import save_report as db_save_report
 from traffic_conflict.storage.db import upsert_job as db_upsert_job
-from traffic_conflict.tracking.tracker import get_device_spec, resolve_profile_spec, resolve_weights, track_video
+from traffic_conflict.tracking.tracker import get_device_spec, require_local_weights, resolve_profile_spec, resolve_weights, track_video
 from traffic_conflict.trajectory.calibration import (
     auto_estimate_homography,
     default_homography,
@@ -533,6 +533,7 @@ def _get_yolo(weights_path: str, claim: bool = True):
                 return _CACHED_YOLO[key]
         from ultralytics import YOLO
 
+        require_local_weights(weights_path)
         model = YOLO(weights_path)
         with _YOLO_LOCK:
             return _CACHED_YOLO.setdefault(key, model)
@@ -547,6 +548,7 @@ def _get_yolo(weights_path: str, claim: bool = True):
 
     from ultralytics import YOLO
 
+    require_local_weights(weights_path)
     model = YOLO(weights_path)
     tl_cache[key] = model
     with _YOLO_LOCK:
@@ -2005,6 +2007,7 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
             tracker_cfg = spec["tracker"]
         dev_name = "cuda" if get_device_spec().get("device") != "cpu" else "cpu"
         try:
+            require_local_weights(spec["weights"])
             detector = LiveConflictDetector(
                 weights=spec["weights"],
                 model_path=str(ROOT / "models/risk/gbm.joblib"),
