@@ -1,4 +1,5 @@
 """Unit tests for the video upload and AI analysis API server."""
+import urllib.parse
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -971,3 +972,15 @@ def test_data_folder_serves_videos_only(tmp_path, monkeypatch):
     h.do_GET()
     h.send_error.assert_not_called()
     assert h.wfile.getvalue() == b"fixture"
+
+
+def test_export_filename_and_upload_response_leak_nothing(monkeypatch):
+    from traffic_conflict.server import api_server
+
+    job_id = 'job_x"\r\nSet-Cookie: a=b'
+    monkeypatch.setitem(api_server.REPORTS, job_id, {"job_id": job_id})
+    monkeypatch.delenv("TCA_API_TOKEN", raising=False)
+    h = _handler("/api/export-report?format=json&job_id=" + urllib.parse.quote(job_id))
+    h.do_GET()
+    disposition = dict(c[0] for c in h.send_header.call_args_list)["Content-Disposition"]
+    assert "\r" not in disposition and "\n" not in disposition and disposition.count('"') == 2

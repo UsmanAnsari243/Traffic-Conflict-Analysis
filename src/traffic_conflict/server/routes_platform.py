@@ -19,6 +19,7 @@ from ..analytics.signals import analyze_signal_safety, persist_signal_observatio
 from ..compute.hardware import detect_hardware, resolve_compute_profile
 from ..models.registry import activate_model, list_registered_models, register_model, validate_model_artifact_path
 from ..pipeline.camera_manager import GLOBAL_CAMERA_MANAGER
+from .security import safe_error_message
 from ..storage.db import (
     delete_camera,
     delete_intersection,
@@ -297,7 +298,7 @@ def handle_v1_post(path: str, payload: dict[str, Any]) -> tuple[dict[str, Any], 
             activated = activate_model(mid)
             return {"ok": True, "active_model": activated}, 200
         except (KeyError, FileNotFoundError, ValueError) as exc:
-            return {"error": str(exc)}, 400
+            return {"error": safe_error_message(exc, "Invalid model request")}, 400
 
     if path == "/api/v1/models/register":
         mpath = str(payload.get("path") or "")
@@ -314,7 +315,7 @@ def handle_v1_post(path: str, payload: dict[str, Any]) -> tuple[dict[str, Any], 
             )
             return {"ok": True, "model": reg}, 201
         except (FileNotFoundError, ValueError) as exc:
-            return {"error": str(exc)}, 400
+            return {"error": safe_error_message(exc, "Invalid model request")}, 400
 
     if path == "/api/v1/compute/colab-bundle":
         job_id = f"colab_{int(time.time())}_{uuid.uuid4().hex[:6]}"

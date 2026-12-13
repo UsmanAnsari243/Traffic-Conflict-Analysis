@@ -428,7 +428,7 @@ def run_pipeline_worker(
             )
         except Exception as exc:
             traceback.print_exc()
-            warnings.append(f"Annotated video rendering failed ({exc}); showing the original footage.")
+            warnings.append(f"Annotated video rendering failed ({safe_error_message(exc, type(exc).__name__)}); showing the original footage.")
             shutil.copyfile(video_path, annotated_mp4)
 
         # 5. Build & Persist Final Report (before flagging completion, so /api/report never 404s or loses state)
@@ -459,9 +459,9 @@ def run_pipeline_worker(
             "status": "failed",
             "progress": 100,
             "stage": "failed",
-            "step": f"Error during analysis: {str(exc)}",
+            "step": f"Error during analysis: {safe_error_message(exc, 'see the server log')}",
             "elapsed_s": round(time.time() - t_start, 1),
-            "error": str(exc),
+            "error": safe_error_message(exc, "Analysis failed; see the server log"),
         })
     finally:
         _prune_raw_uploads()
@@ -1370,8 +1370,10 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
             if not report:
                 return self._send_json({"error": "Report not found or not ready"}, status=404)
 
+            # job_id comes from the query string: keep it out of the header syntax
+            file_id = "".join(c if c.isalnum() or c in "_-" else "_" for c in job_id)[:80]
             if fmt == "json":
-                filename = f"Safety_Audit_{job_id}.json"
+                filename = f"Safety_Audit_{file_id}.json"
                 body = json.dumps(report, indent=2).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -1382,7 +1384,7 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
                 self.wfile.write(body)
                 return
             else:
-                filename = f"Safety_Audit_{job_id}.md"
+                filename = f"Safety_Audit_{file_id}.md"
                 md_text = generate_markdown_report(report)
                 body = md_text.encode("utf-8")
                 self.send_response(200)
@@ -1811,7 +1813,7 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
             "success": True,
             "job_id": job_id,
             "filename": saved_filename,
-            "video_path": str(dest_path),
+            "video_path": f"{UPLOAD_DIR}/{dest_path.name}",
             "bytes": dest_path.stat().st_size,
             "deduplicated": deduplicated,
         })
@@ -1971,9 +1973,10 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
             with _LIVE_LOCK:
                 _LIVE_STATE.update({
                     "running": False, "source": source_raw, "mode": mode,
-                    "tracker": spec["tracker_label"], "device": dev_name, "error": str(exc),
+                    "tracker": spec["tracker_label"], "device": dev_name,
+                    "error": safe_error_message(exc, "Detector initialisation failed"),
                 })
-            return self._send_json({"error": f"Failed to initialize detector: {exc}"}, status=500)
+            return self._send_json({"error": f"Failed to initialize detector: {safe_error_message(exc, 'see the server log')}"}, status=500)
 
         with _LIVE_LOCK:
             _LIVE_GEN += 1
