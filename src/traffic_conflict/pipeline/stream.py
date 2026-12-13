@@ -25,6 +25,7 @@ from ..risk.evt import enrich_safety_indicators
 from ..risk.features import add_features
 from ..risk.scorer import MLScorer, kinematic_adjust, risk_tier, rule_score
 from ..tracking.tracker import (
+    require_local_weights,
     MultiScaleTrafficDetector,
     VEHICLE_CLASSES,
     VRU_CLASSES,
@@ -115,9 +116,11 @@ class LiveConflictDetector:
         if YOLO is None:
             raise ImportError("ultralytics is required for LiveConflictDetector. Install with: pip install ultralytics")
         try:
+            require_local_weights(resolved_weights)
             self.detector = YOLO(resolved_weights)
         except Exception:
             fallback_w = resolve_weights("yolo26n.pt", prefer_exported=prefer_exported, prefer_finetuned=False)
+            require_local_weights(fallback_w)
             self.device_spec = get_device_spec(fallback_w)
             self.detector = YOLO(fallback_w)
 

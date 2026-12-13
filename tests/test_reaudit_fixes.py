@@ -41,3 +41,14 @@ def test_cross_site_pages_cannot_start_a_stream(path):
     handler = _handler({"Host": "localhost:8000", "Sec-Fetch-Site": "cross-site"}, path=path)
     handler.do_GET()
     assert handler.sent == [403]
+
+
+def test_camera_start_never_downloads_missing_weights(monkeypatch, tmp_path):
+    from traffic_conflict.pipeline import stream
+
+    loaded = []
+    monkeypatch.setattr(stream, "YOLO", lambda w: loaded.append(w))
+    monkeypatch.setattr(stream, "resolve_weights", lambda w, **k: str(tmp_path / Path(w).name))
+    with pytest.raises(FileNotFoundError, match="not installed"):
+        stream.LiveConflictDetector(weights="yolo26s.pt")
+    assert loaded == []
