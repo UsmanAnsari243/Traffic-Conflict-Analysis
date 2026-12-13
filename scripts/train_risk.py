@@ -112,7 +112,7 @@ def main() -> None:
     ap.add_argument("--include-extra", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--ind-dir", type=str, default=None, help="optional directory of inD/highD track CSVs")
     ap.add_argument("--roco-dir", type=str, default=None, help="optional directory of ROCO/INTERACTION roundabout CSVs")
-    ap.add_argument("--real-benchmark", action="store_true", help="ingest real-world CSVs from --ind-dir or data/raw/")
+    ap.add_argument("--real-benchmark", action="store_true", help="ingest real-world CSVs from --ind-dir / --roco-dir or data/raw/")
     args = ap.parse_args()
 
     train_scenes = list(scenes_for("train"))
