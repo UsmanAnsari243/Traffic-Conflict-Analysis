@@ -147,7 +147,7 @@ class WarningLifecycleEngine:
             evidence = {
                 "frame": int(frame_idx),
                 "ttc_s": round(ttc, 2) if ttc is not None else None,
-                "min_ttc_s": round(min(ttc, float(cur["min_ttc"])) if (cur and cur.get("min_ttc") is not None and ttc is not None) else (ttc if ttc is not None else 99.0), 2) if ttc is not None or (cur and cur.get("min_ttc") is not None) else None,
+                "min_ttc_s": min((round(float(v), 2) for v in (ttc, cur and cur.get("min_ttc")) if v is not None), default=None),
                 "distance_m": item.get("distance"),
                 "closing_speed_mps": item.get("closing_speed"),
                 "psd": item.get("psd"),

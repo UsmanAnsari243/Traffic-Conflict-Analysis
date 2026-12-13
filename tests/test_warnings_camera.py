@@ -95,3 +95,13 @@ def test_calibration_drift_and_multi_camera_isolation(tmp_path):
     assert s2.snapshot()["camera_id"] == "cam_b"
     assert s1.snapshot()["frame"] >= 1 and s2.snapshot()["frame"] >= 1
     mgr.stop_all()
+
+
+def test_evidence_min_ttc_is_never_a_placeholder():
+    eng = WarningLifecycleEngine(camera_id="cam_ttc", persist_frames=1, persist_to_db=False)
+    hot = {"id_a": 1, "id_b": 2, "risk": 70.0, "confidence": 0.9}
+    first = eng.step(0.0, [{**hot, "ttc": None}])["active_warnings"][0]
+    assert first["evidence"]["min_ttc_s"] is None
+    eng.step(0.1, [{**hot, "ttc": 1.1}])
+    later = eng.step(0.2, [{**hot, "ttc": None}])["active_warnings"][0]
+    assert later["evidence"]["min_ttc_s"] == 1.1
