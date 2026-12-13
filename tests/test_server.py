@@ -1022,3 +1022,19 @@ def test_prewarmed_detector_is_claimable_by_a_worker(monkeypatch):
     t.join()
     assert not api_server._YOLO_IN_USE
     assert api_server._get_yolo("w.pt") is warmed[0]
+
+
+@pytest.mark.parametrize("error,status", [(KeyError("state"), 400), (ValueError("bad limit"), 400), (RuntimeError("boom"), 500)])
+def test_unexpected_route_errors_answer_with_json(monkeypatch, error, status):
+    import json
+    from traffic_conflict.server import api_server
+
+    def explode(*_a, **_k):
+        raise error
+
+    monkeypatch.setattr(api_server, "handle_v1_get", explode)
+    monkeypatch.delenv("TCA_API_TOKEN", raising=False)
+    h = _handler("/api/v1/history?limit=x")
+    h.do_GET()
+    h.send_response.assert_called_with(status)
+    assert json.loads(h.wfile.getvalue())["error"]

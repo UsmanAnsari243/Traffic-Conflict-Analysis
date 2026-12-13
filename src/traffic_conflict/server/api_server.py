@@ -6,6 +6,7 @@ and runs the end-to-end AI conflict analysis pipeline asynchronously.
 from __future__ import annotations
 
 import concurrent.futures
+import functools
 import hashlib
 import http.server
 import json
@@ -1247,6 +1248,29 @@ def generate_markdown_report(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _guard_route(method):
+    """Answer an unexpected route error with JSON instead of dropping the connection."""
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        try:
+            return method(self, *args, **kwargs)
+        except ConnectionError:
+            return None
+        except Exception as exc:
+            traceback.print_exc()
+            if isinstance(exc, KeyError):
+                status, msg = 400, f"Missing field: {safe_error_message(exc, 'unknown')}"
+            elif isinstance(exc, (ValueError, TypeError)):
+                status, msg = 400, safe_error_message(exc, "Invalid request")
+            else:
+                status, msg = 500, "Internal server error"
+            try:
+                return self._send_json({"error": msg}, status=status)
+            except OSError:
+                return None
+    return wrapper
+
+
 class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
     """Extends SimpleHTTPRequestHandler to serve both frontend files and AI APIs."""
 
@@ -1261,6 +1285,7 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Expires", "0")
         super().end_headers()
 
+    @_guard_route
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
         path = url.path
@@ -1419,6 +1444,7 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
+    @_guard_route
     def do_DELETE(self):
         url = urllib.parse.urlparse(self.path)
         path = url.path
@@ -1430,6 +1456,7 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
             return self._send_json(body, status=st)
         self.send_error(404, "Unknown endpoint")
 
+    @_guard_route
     def do_POST(self):
         url = urllib.parse.urlparse(self.path)
         path = url.path
