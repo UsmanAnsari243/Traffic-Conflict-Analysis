@@ -14,11 +14,14 @@ export function renderOperations(root) {
   const hw = ta.headways || {};
   const clsMix = curRep.class_breakdown || vol.by_class || {};
 
+  const queues = inter.queues_and_congestion || {};
+  // a missing source object means "not measured", not zero
+  const known = (value, format = (v) => `${v}`) => (value == null ? "—" : format(value));
   const curKpis = [
-    { label: "Analyzed Users", value: `${vol.total_road_users ?? vol.total_users ?? curRep.vehicles_analyzed ?? 0}`, note: `${vol.vru_count ?? 0} VRUs | Flow ${vol.hourly_flow_rate ?? 0} veh/h` },
+    { label: "Analyzed Users", value: known(vol.total_road_users ?? vol.total_users ?? curRep.vehicles_analyzed), note: `${known(vol.vru_count)} VRUs | Flow ${known(vol.hourly_flow_rate)} veh/h` },
     { label: "V85 Speed", value: `${spd.p85_v85 ?? "—"} km/h`, note: `Median V50: ${spd.median_v50 ?? "—"} km/h` },
-    { label: "Median Headway", value: hw.median_headway_s != null ? `${hw.median_headway_s} s` : "—", note: `${hw.tailgating_events ?? 0} short-headway events` },
-    { label: "Congestion Proxy", value: `${(inter.queues_and_congestion?.congestion_index ?? 0).toFixed(2)}`, note: `Max queue ${inter.queues_and_congestion?.max_queue_vehicles ?? 0} vehicles` },
+    { label: "Median Headway", value: hw.median_headway_s != null ? `${hw.median_headway_s} s` : "—", note: `${known(hw.tailgating_events)} short-headway events` },
+    { label: "Congestion Proxy", value: known(queues.congestion_index, (v) => Number(v).toFixed(2)), note: `Max queue ${known(queues.max_queue_vehicles)} vehicles` },
   ];
 
   root.innerHTML = `
