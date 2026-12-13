@@ -433,6 +433,11 @@ class CameraSession:
                     self._set_state("degraded", f"Frame error: {exc}")
                 continue
 
+            ml_error = getattr(detector, "ml_error", None)
+            if ml_error:
+                with self._lock:
+                    self.status["degraded"], self.status["degraded_reason"] = True, ml_error
+
             t_det = time.perf_counter()
             # Enrich interactions with short-horizon trajectory prediction + lifecycle state
             enriched: list[dict[str, Any]] = []

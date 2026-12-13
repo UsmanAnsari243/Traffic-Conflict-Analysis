@@ -7,6 +7,7 @@ live optical-flow camera odometry, confidence-weighted category voting, metric a
 from __future__ import annotations
 
 import collections
+import logging
 import time
 from pathlib import Path
 from typing import Any
@@ -53,6 +54,8 @@ from ..trajectory.motion import (
     is_ego_box,
 )
 from ..utils.config import get
+
+_LOG = logging.getLogger(__name__)
 
 # BGR color palette
 COLORS = {
@@ -142,11 +145,12 @@ class LiveConflictDetector:
 
         # Load ML Scorer if present
         self.ml_scorer = None
+        self.ml_error: str | None = None
         if model_path and Path(model_path).exists():
             try:
                 self.ml_scorer = MLScorer.load(model_path)
-            except Exception:
-                self.ml_scorer = None
+            except Exception as exc:
+                self._note_ml_failure(exc)
 
         # Per-track rolling kinematic & category voting state
         self.tracks_history: dict[int, collections.deque] = collections.defaultdict(
@@ -368,6 +372,12 @@ class LiveConflictDetector:
         if np.isfinite(ox) and np.isfinite(oy):
             return ox, oy
         return 0.0, 0.0
+
+    def _note_ml_failure(self, exc: Exception) -> None:
+        """Say once that live risk is coming from the rule score instead of the trained model."""
+        if getattr(self, "ml_error", None) is None:
+            _LOG.warning("ML risk scorer failed, using the rule score: %s: %s", type(exc).__name__, exc)
+        self.ml_error = f"ML scorer unavailable ({type(exc).__name__}); using the rule score"
 
     def process_frame(
         self, frame: np.ndarray, timestamp: float | None = None
@@ -640,8 +650,8 @@ class LiveConflictDetector:
             if self.ml_scorer is not None:
                 try:
                     risk = self.ml_scorer.score(pairs)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self._note_ml_failure(exc)
             pairs["risk"] = kinematic_adjust(pairs, risk)
             invalid_gate_vals = {
                 "opposing_carriageway_separated",

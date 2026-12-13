@@ -156,3 +156,13 @@ def test_sumo_ground_truth_skips_non_numeric_ids(tmp_path):
                    '<minTTC time="0.5" value="0.4"/></conflict></SSMLog>')
     with pytest.warns(UserWarning, match="non-numeric"):
         assert parse_ground_truth(str(ssm), None, "s").empty
+
+
+def test_ml_scorer_failure_is_recorded_and_logged_once(caplog):
+    from traffic_conflict.pipeline.stream import LiveConflictDetector
+
+    detector = LiveConflictDetector.__new__(LiveConflictDetector)
+    detector._note_ml_failure(ValueError("bad features"))
+    detector._note_ml_failure(ValueError("bad features"))
+    assert "rule score" in detector.ml_error
+    assert len([r for r in caplog.records if "ML risk scorer" in r.message]) == 1
