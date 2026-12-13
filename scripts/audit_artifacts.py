@@ -19,7 +19,7 @@ AREAS = {
     "intermediate cache": ("data/interim",),
     "processed data / feature cache": ("data/processed",),
     "model artifact": ("models",),
-    "application database / backup": ("data/backups", "data/app_state.sqlite"),
+    "application database / backup": ("data/backups", "data/app_state.sqlite", "data/app_state.sqlite-wal", "data/app_state.sqlite-shm"),
     "generated output": ("outputs",),
 }
 
