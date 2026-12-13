@@ -129,20 +129,24 @@ export function renderEvidence(root) {
       ev.calibration.map((c) => Math.round(c.conflict_rate * 1000) / 10), { suffix: "%", dp: 0 }),
     caption: "Observed SUMO conflict rate in held-out simulated moments for each score band. This is not a real-world crash probability.",
   });
+  // these three tables are not covered by the run's recorded hashes
+  const historical = String(ev.auxiliary_results_provenance || "").startsWith("unverified")
+    ? " Historical result: not bound to the hashes under Evaluation provenance."
+    : "";
   const abl = (ev.ablation || []).filter((a) => a.variant.startsWith("without"));
   const ablPanel = abl.length ? chartPanel({
     title: "What the model relies on",
     find: "Accuracy lost (PR-AUC points ×100) when a group of inputs is removed and the model retrained.",
     height: 230,
     option: barList(abl.map((a) => a.variant.replace("without ", "")), abl.map((a) => Math.max(0, -a.pr_auc_change * 100)), { dp: 1 }),
-    caption: "Road context (junction zone, traffic density) matters; braking and the simulation-only lane-change flag add nothing here.",
+    caption: "Road context (junction zone, traffic density) matters; braking and the simulation-only lane-change flag add nothing here." + historical,
   }) : null;
 
   const models = (ev.models || []).map((m) => `<tr>
       <td class="strong">${esc(m.model)}</td><td class="num">${m.pr_auc.toFixed(2)}</td><td class="num">${m.f1.toFixed(2)}</td>
       <td class="num">${pct(m.event_recall)}</td><td class="num">${m.false_alarms_per_min.toFixed(1)}</td></tr>`).join("");
   const modelTable = models ? `<section class="panel pad-lg">
-      ${sectionHead("Model comparison", "Same inputs, same training scenes, same held-out test.")}
+      ${sectionHead("Model comparison", "Same inputs, same training scenes, same held-out test." + historical)}
       <div class="table-wrap"><table class="data" aria-label="Model benchmark comparison"><thead><tr><th>Model</th><th class="num">PR-AUC</th><th class="num">F1</th>
       <th class="num">Conflicts caught</th><th class="num">False alarms / min</th></tr></thead><tbody>${models}</tbody></table></div>
     </section>` : "";
@@ -152,7 +156,7 @@ export function renderEvidence(root) {
     find: `${ev.shap[0].name} matters most, then ${ev.shap[1].name.toLowerCase()} and ${ev.shap[2].name.toLowerCase()}.`,
     height: 330,
     option: barList(ev.shap.map((s) => s.name), ev.shap.map((s) => s.mean_abs_shap), { dp: 2 }),
-    caption: "Mean absolute SHAP value per input over test moments — how much each moves the score.",
+    caption: "Mean absolute SHAP value per input over test moments — how much each moves the score." + historical,
   }) : null;
 
   const limits = callout(
@@ -165,9 +169,9 @@ export function renderEvidence(root) {
     && provenance.dataset_manifest_match === "matched"
     && provenance.export_integrity?.pairing_status === "matched";
   const provenanceNote = provenanceMatched
-    ? `Evaluation used model ${String(provenance.model_sha256 || "").slice(0, 12)}… and dataset manifest ${String(provenance.dataset_manifest_sha256 || "").slice(0, 12)}…; ${provenance.evaluation_split || "held-out test"} scenes: ${Number(provenance.test_scenes?.length || 0)}.`
+    ? `Checked when this data was exported, not against the files loaded now. Evaluation used model ${String(provenance.model_sha256 || "").slice(0, 12)}… and dataset manifest ${String(provenance.dataset_manifest_sha256 || "").slice(0, 12)}…; ${provenance.evaluation_split || "held-out test"} scenes: ${Number(provenance.test_scenes?.length || 0)}.`
     : "Model and dataset hashes are not both matched. These result files do not prove which exact model binary and dataset snapshot produced the displayed metrics.";
-  const provenancePanel = `<section class="panel pad-lg" style="margin-top:20px">${sectionHead("Evaluation provenance", provenanceNote, pill(provenanceMatched ? "good" : "info", provenanceMatched ? "HASHES MATCHED" : "UNVERIFIED"))}</section>`;
+  const provenancePanel = `<section class="panel pad-lg" style="margin-top:20px">${sectionHead("Evaluation provenance", provenanceNote, pill(provenanceMatched ? "good" : "info", provenanceMatched ? "MATCHED AT EXPORT" : "UNVERIFIED"))}</section>`;
 
   const compPerScenario = ev.comprehensive?.per_scenario || {};
   const topoRows = Object.entries(compPerScenario).map(([sc, sd]) => `
