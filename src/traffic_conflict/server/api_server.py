@@ -92,6 +92,9 @@ _CACHED_YOLO: dict[str, Any] = {}
 _YOLO_IN_USE: set[str] = set()
 _YOLO_THREAD_LOCAL = threading.local()
 _RATE_LIMITER = SlidingWindowRateLimiter(max_requests=45, window_s=60.0)
+_COMPUTE_LIMITER = SlidingWindowRateLimiter(max_requests=240, window_s=60.0)   # sliders call /api/predict often
+_COMPUTE_POSTS = {"/api/predict", "/api/calibrate-preview", "/api/reanalyze-analytics",
+                  "/api/v1/models/register", "/api/v1/compute/colab-bundle"}
 
 _LIVE_LOCK = threading.Lock()
 _LIVE_STOP_EVENT = threading.Event()
@@ -1404,6 +1407,9 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
             return self._send_json(snap)
 
         if path == "/api/live-stream":
+            client_ip = str(getattr(self, "client_address", ("local",))[0])
+            if not _COMPUTE_LIMITER.allow(f"{path}:{client_ip}"):
+                return self._send_json({"error": "Rate limit exceeded; retry shortly"}, status=429)
             return self._handle_live_stream(query)
 
         # API: Status
@@ -1500,6 +1506,11 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         ok_auth, auth_err = check_bearer_auth(self.headers)
         if not ok_auth:
             return self._send_json({"error": auth_err or "Unauthorized"}, status=401)
+
+        if path in _COMPUTE_POSTS or (path.startswith("/api/v1/cameras/") and path.endswith("/start")):
+            client_ip = str(getattr(self, "client_address", ("local",))[0])
+            if not _COMPUTE_LIMITER.allow(f"{path}:{client_ip}"):
+                return self._send_json({"error": "Rate limit exceeded; retry shortly"}, status=429)
 
         if path.startswith("/api/v1/"):
             payload, err = self._read_json_body()
