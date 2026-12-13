@@ -31,6 +31,14 @@ from .warnings import WarningLifecycleEngine
 ROOT = Path(__file__).resolve().parents[3]
 
 
+LIVE_STATES = frozenset({"connecting", "connected", "running", "reconnecting", "degraded", "paused"})
+
+
+def as_offline(camera: dict[str, Any]) -> dict[str, Any]:
+    """A stored camera row with no session cannot be running (the server may have restarted)."""
+    return {**camera, "status": "stopped"} if camera.get("status") in LIVE_STATES else camera
+
+
 class CameraSession:
     """Isolated processing worker for a single camera/stream with bounded stale-frame dropping."""
 
@@ -45,7 +53,7 @@ class CameraSession:
         mode: str = "balanced",
         tracker: str | None = None,
         loop_file: bool = False,
-        max_frames: int = 30000,
+        max_frames: int | None = None,
         allow_private_network: bool | None = None,
         detector_factory: Callable[..., Any] | None = None,
     ):
@@ -57,7 +65,7 @@ class CameraSession:
         self.mode = mode
         self.tracker = tracker
         self.loop_file = bool(loop_file)
-        self.max_frames = max(1, int(max_frames))
+        self.max_frames = None if max_frames is None else max(1, int(max_frames))
         if allow_private_network is None:
             try:
                 db_cam = get_camera(self.camera_id)
@@ -67,6 +75,7 @@ class CameraSession:
         else:
             self.allow_private_network = bool(allow_private_network)
         self._detector_factory = detector_factory
+        self.stopped_by_request = False
         self._source_fps: float = 0.0
 
         self._stop_event = threading.Event()
@@ -127,6 +136,9 @@ class CameraSession:
         self._proc_thread = threading.Thread(target=self._process_loop, name=f"cam-proc-{self.camera_id}", daemon=True)
         self._cap_thread.start()
         self._proc_thread.start()
+
+    def is_alive(self) -> bool:
+        return self._proc_thread is not None and self._proc_thread.is_alive()
 
     def pause(self) -> None:
         self._pause_event.set()
@@ -196,8 +208,12 @@ class CameraSession:
         last_media_ts: float = 0.0
         loop_time_offset: float = 0.0
         last_raw_pos_s: float = -1.0
+        due = 0.0               # wall-clock time at which the next file frame is due
 
-        while not self._stop_event.is_set() and frame_idx < self.max_frames:
+        def under_cap() -> bool:
+            return self.max_frames is None or frame_idx < self.max_frames
+
+        while not self._stop_event.is_set() and under_cap():
             if is_stream_url:
                 reg_set = {src_str.strip()} if self.allow_private_network else set()
                 ok_url, url_err, _ = validate_stream_url(
@@ -221,13 +237,12 @@ class CameraSession:
                 backoff_s = min(15.0, backoff_s * 2.0)
                 continue
 
-            backoff_s = 0.5
             raw_fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
             if np.isfinite(raw_fps) and 1.0 < raw_fps <= 240.0:
                 self._source_fps = raw_fps
             self._set_state("connected")
             try:
-                while not self._stop_event.is_set() and frame_idx < self.max_frames:
+                while not self._stop_event.is_set() and under_cap():
                     if self._pause_event.is_set():
                         self._stop_event.wait(0.1)
                         continue
@@ -246,6 +261,7 @@ class CameraSession:
                         self._set_state("reconnecting", "Stream frame read failed; reconnecting")
                         break
 
+                    backoff_s = 0.5
                     frame_idx += 1
                     now = time.perf_counter()
                     cap_mono = time.monotonic()
@@ -274,6 +290,14 @@ class CameraSession:
                         media_ts = last_media_ts + step_dt
                     else:
                         media_ts = max(0.0, cand_ts)
+                    if is_file:
+                        # decoding is far faster than playback; unpaced, the 2-frame queue drops most frames
+                        due += media_ts - last_media_ts
+                        wait_s = due - time.perf_counter()
+                        if wait_s > 0:
+                            self._stop_event.wait(wait_s)
+                        elif wait_s < -1.0:          # first frame, or after a pause or stall
+                            due = time.perf_counter()
                     last_media_ts = media_ts
 
                     with self._lock:
@@ -315,6 +339,19 @@ class CameraSession:
         )
 
     def _process_loop(self) -> None:
+        try:
+            self._process_frames()
+        except Exception as exc:
+            self._set_state("failed", f"Processing stopped: {type(exc).__name__}: {exc}")
+        finally:
+            self._stop_event.set()
+            self._warning_engine.close(reason="stream_stopped")
+            with self._frame_cond:
+                self.status["active_warnings"] = []
+                self.status["alerts"] = 0
+                self._frame_cond.notify_all()
+
+    def _process_frames(self) -> None:
         try:
             detector = self._init_detector()
         except Exception as exc:
@@ -377,7 +414,8 @@ class CameraSession:
             try:
                 annotated, conflicts = detector.process_frame(frame, timestamp=ts)
             except Exception as exc:
-                self._set_state("degraded", f"Frame error: {exc}")
+                if self.status["error"] != f"Frame error: {exc}":      # not once per frame
+                    self._set_state("degraded", f"Frame error: {exc}")
                 continue
 
             t_det = time.perf_counter()
@@ -406,7 +444,9 @@ class CameraSession:
                     "prediction": pred,
                 })
 
-            warn_res = self._warning_engine.step(ts, enriched, frame_idx=f_idx)
+            warn_res = self._warning_engine.step(
+                ts, enriched, frame_idx=f_idx, visible_ids={*track_map, EGO_TRACK_ID, -1}
+            )
             t_risk = time.perf_counter()
 
             ok_enc, jpg = cv2.imencode(".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
@@ -475,12 +515,29 @@ class CameraSession:
             return out
 
 
+class CameraLimitError(RuntimeError):
+    """Starting another camera would exceed the compute profile's worker limit."""
+
+
 class CameraManager:
     """Registry and lifecycle orchestrator for multiple isolated simultaneous cameras."""
 
     def __init__(self):
         self._lock = threading.Lock()
         self._sessions: dict[str, CameraSession] = {}
+        self._start_locks: dict[str, threading.RLock] = {}
+
+    def _start_lock(self, camera_id: str) -> threading.RLock:
+        with self._lock:
+            return self._start_locks.setdefault(camera_id, threading.RLock())
+
+    def get_or_start(self, camera_id: str, **kwargs: Any) -> CameraSession:
+        """Return the camera's session, starting one only if it has none or it ended by itself."""
+        with self._start_lock(camera_id):
+            sess = self.get_session(camera_id)
+            if sess is not None and (sess.is_alive() or sess.stopped_by_request):
+                return sess
+            return self.start_camera(camera_id, **kwargs)
 
     def start_camera(
         self,
@@ -493,14 +550,19 @@ class CameraManager:
         mode: str = "balanced",
         tracker: str | None = None,
         loop_file: bool = False,
-        max_frames: int = 30000,
+        max_frames: int | None = None,
         allow_private_network: bool | None = None,
         detector_factory: Callable[..., Any] | None = None,
     ) -> CameraSession:
-        with self._lock:
-            old = self._sessions.get(camera_id)
+        with self._start_lock(camera_id):
+            limit = int(resolve_compute_profile(mode).get("max_workers", 2))
+            with self._lock:
+                others = sum(1 for cid, other in self._sessions.items() if cid != camera_id and other.is_alive())
+                old = self._sessions.get(camera_id)
+            if others >= limit:
+                raise CameraLimitError(f"The {mode} profile runs at most {limit} cameras at once; stop one first.")
             if old is not None:
-                old.stop()
+                old.stop()                      # joins threads, so never under the manager lock
             sess = CameraSession(
                 camera_id,
                 source=source,
@@ -514,15 +576,17 @@ class CameraManager:
                 allow_private_network=allow_private_network,
                 detector_factory=detector_factory,
             )
-            self._sessions[camera_id] = sess
-        sess.start()
-        return sess
+            with self._lock:
+                self._sessions[camera_id] = sess
+            sess.start()
+            return sess
 
     def stop_camera(self, camera_id: str) -> bool:
         with self._lock:
             sess = self._sessions.get(camera_id)
         if sess is None:
             return False
+        sess.stopped_by_request = True
         sess.stop()
         return True
 
@@ -537,7 +601,7 @@ class CameraManager:
             return self._sessions.get(camera_id)
 
     def list_statuses(self) -> list[dict[str, Any]]:
-        db_cams = {c["id"]: c for c in list_cameras()}
+        db_cams = {c["id"]: as_offline(c) for c in list_cameras()}
         with self._lock:
             for cid, sess in self._sessions.items():
                 snap = sess.snapshot()

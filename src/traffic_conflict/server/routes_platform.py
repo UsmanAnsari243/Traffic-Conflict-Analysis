@@ -18,7 +18,7 @@ from ..analytics.intersection import compare_intersection_reports, diagnose_inte
 from ..analytics.signals import analyze_signal_safety, persist_signal_observations
 from ..compute.hardware import detect_hardware, resolve_compute_profile
 from ..models.registry import activate_model, list_registered_models, register_model, validate_model_artifact_path
-from ..pipeline.camera_manager import GLOBAL_CAMERA_MANAGER
+from ..pipeline.camera_manager import GLOBAL_CAMERA_MANAGER, CameraLimitError, as_offline
 from .security import safe_error_message
 from ..storage.db import (
     delete_camera,
@@ -92,20 +92,21 @@ def handle_v1_get(path: str, query: dict[str, list[str]]) -> tuple[dict[str, Any
         cam = get_camera(cid)
         if cam is None:
             return {"error": "Camera not found"}, 404, None
-        return cam, 200, None
+        return as_offline(cam), 200, None
 
     if path.startswith("/api/v1/cameras/") and path.endswith("/stream"):
         cid = urllib.parse.unquote(path[len("/api/v1/cameras/"):-len("/stream")]).strip("/")
         sess = GLOBAL_CAMERA_MANAGER.get_session(cid)
-        if sess is None:
+        if sess is None or not (sess.is_alive() or sess.stopped_by_request):
             cam = get_camera(cid)
             if cam is None:
                 return {"error": "Camera not found"}, 404, None
             resolved, stype, err, code = _resolve_camera_source_for_session(str(cam["source_uri"]), cid)
             if err or resolved is None:
                 return {"error": err or "Invalid source"}, code, None
-            sess = GLOBAL_CAMERA_MANAGER.start_camera(
-                cid,
+            start = lambda **kw: GLOBAL_CAMERA_MANAGER.get_or_start(cid, **kw)      # noqa: E731
+            sess, err = _start_or_refuse(
+                start,
                 source=resolved,
                 name=str(cam.get("name") or cid),
                 source_type=stype,
@@ -114,6 +115,10 @@ def handle_v1_get(path: str, query: dict[str, list[str]]) -> tuple[dict[str, Any
                 loop_file=str(query.get("loop", ["1"])[0]).lower() in ("1", "true", "yes"),
                 allow_private_network=bool(cam.get("allow_private_network", False)),
             )
+            if err:
+                return {"error": err}, 429, None
+        if sess.stopped_by_request:
+            return {"error": "Camera is stopped; start it again first"}, 409, None
         return None, 200, {"session": sess}
 
     if path == "/api/v1/warnings":
@@ -153,6 +158,13 @@ def handle_v1_get(path: str, query: dict[str, list[str]]) -> tuple[dict[str, Any
         return {"models": models}, 200, None
 
     return {"error": "Unknown API v1 endpoint"}, 404, None
+
+
+def _start_or_refuse(start, **kwargs):
+    try:
+        return start(**kwargs), None
+    except CameraLimitError as exc:
+        return None, str(exc)
 
 
 def handle_v1_post(path: str, payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
@@ -201,8 +213,8 @@ def handle_v1_post(path: str, payload: dict[str, Any]) -> tuple[dict[str, Any], 
             "status": "connecting",
             "allow_private_network": allow_priv,
         })
-        sess = GLOBAL_CAMERA_MANAGER.start_camera(
-            cid,
+        sess, err = _start_or_refuse(
+            lambda **kw: GLOBAL_CAMERA_MANAGER.start_camera(cid, **kw),
             source=resolved,
             name=name,
             source_type=stype,
@@ -211,6 +223,8 @@ def handle_v1_post(path: str, payload: dict[str, Any]) -> tuple[dict[str, Any], 
             loop_file=loop_file,
             allow_private_network=allow_priv,
         )
+        if err:
+            return {"error": err}, 429
         return {"started": True, "camera_id": cid, "status": sess.snapshot(include_lists=False)}, 200
 
     if path.startswith("/api/v1/cameras/") and path.endswith("/stop"):

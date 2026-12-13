@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import time
 import uuid
+from collections import deque
 from typing import Any
 
 from ..storage.db import upsert_warning
@@ -68,8 +69,8 @@ class WarningLifecycleEngine:
         self.expire_after_s = float(expire_after_s)
         self.persist_to_db = bool(persist_to_db)
         self._active: dict[tuple[int, int], dict[str, Any]] = {}
-        self._pending_hits: dict[tuple[int, int], int] = {}
-        self._history: list[dict[str, Any]] = []
+        self._pending_hits: dict[tuple[int, int], tuple[int, float]] = {}   # hits, time of last hit
+        self._history: deque[dict[str, Any]] = deque(maxlen=200)
         self._last_db_flush: dict[str, float] = {}
 
     def _pair_key(self, id_a: int, id_b: int) -> tuple[int, int]:
@@ -94,6 +95,7 @@ class WarningLifecycleEngine:
         interactions: list[dict[str, Any]],
         *,
         frame_idx: int = 0,
+        visible_ids: set[int] | None = None,
     ) -> dict[str, Any]:
         """Advance warning FSM on the current frame's predicted/observed interactions."""
         ts = float(timestamp_s)
@@ -139,8 +141,10 @@ class WarningLifecycleEngine:
                         self._active.pop(key, None)
                 continue
 
-            hits = self._pending_hits.get(key, 0) + 1
-            self._pending_hits[key] = hits
+            hits, last_hit = self._pending_hits.get(key, (0, ts))
+            # persistence means consecutive: a long gap starts the count again
+            hits = hits + 1 if ts - last_hit <= self.resolve_grace_s else 1
+            self._pending_hits[key] = (hits, ts)
             immediate_critical = target_state == "critical"
             if cur is None and not immediate_critical and hits < self.persist_frames:
                 continue
@@ -230,13 +234,12 @@ class WarningLifecycleEngine:
             if key in seen_keys:
                 continue
             cur = self._active[key]
-            if (ts - float(cur["last_seen_t"])) >= self.expire_after_s:
-                cur["state"] = "expired"
-                transitions.append({"warning_id": cur["warning_id"], "state": "expired", "reason": "tracks_left_fov"})
-                self._flush_db(cur, force=True)
-                self._history.append(cur)
-                self._active.pop(key, None)
-                self._pending_hits.pop(key, None)
+            quiet_s = ts - float(cur["last_seen_t"])
+            if visible_ids is not None and set(key) <= visible_ids and quiet_s >= self.resolve_grace_s:
+                # both road users are still tracked but the pair is no longer reported as risky
+                transitions.append(self._close(key, "resolved", "risk_cleared"))
+            elif quiet_s >= self.expire_after_s:
+                transitions.append(self._close(key, "expired", "tracks_left_fov"))
 
         active_list = sorted(
             [
@@ -253,6 +256,20 @@ class WarningLifecycleEngine:
             "developing_count": sum(1 for w in active_list if w["state"] == "developing_risk"),
             "transitions": transitions,
         }
+
+    def _close(self, key: tuple[int, int], state: str, reason: str) -> dict[str, Any]:
+        rec = self._active.pop(key)
+        rec["state"] = state
+        self._flush_db(rec, force=True)
+        self._history.append(rec)
+        self._pending_hits.pop(key, None)
+        self._last_db_flush.pop(rec["warning_id"], None)
+        return {"warning_id": rec["warning_id"], "state": state, "reason": reason}
+
+    def close(self, reason: str = "stream_stopped") -> list[dict[str, Any]]:
+        """Expire everything still active, so a stopped stream leaves no open warnings behind."""
+        self._pending_hits.clear()
+        return [self._close(key, "expired", reason) for key in list(self._active)]
 
     def acknowledge(self, warning_id: str, new_state: str = "acknowledged") -> dict[str, Any] | None:
         if new_state not in ("acknowledged", "suppressed", "resolved"):

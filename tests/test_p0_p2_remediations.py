@@ -353,7 +353,7 @@ def test_camera_session_enriches_ego_vehicle_conflicts_with_prediction(tmp_path,
     frame = np.zeros((240, 320, 3), dtype=np.uint8)
     sess._enqueue_latest(0, 0.0, frame, media_ts=0.04)
     sess._stop_event.set()
-    sess._process_loop()
+    sess._process_frames()          # _process_loop would also close the warnings on exit
 
     snap = sess.snapshot()
     assert len(snap["active_warnings"]) == 1

@@ -1,10 +1,11 @@
 """Tests for trajectory prediction, stateful warning lifecycle, and multi-camera isolation."""
 import time
 
+import cv2
 import numpy as np
 import pytest
 
-from traffic_conflict.pipeline.camera_manager import CameraManager
+from traffic_conflict.pipeline.camera_manager import CameraLimitError, CameraManager, as_offline
 from traffic_conflict.pipeline.warnings import WarningLifecycleEngine
 from traffic_conflict.trajectory.calibration import detect_calibration_drift
 from traffic_conflict.trajectory.predictor import predict_pair_interaction, predict_single_trajectory
@@ -131,3 +132,71 @@ def test_acknowledgement_survives_until_a_higher_tier_and_then_resolves():
     eng.step(1.0, [{**pair, "risk": 4.0, "ttc": 9.0}])
     done = eng.step(3.0, [{**pair, "risk": 4.0, "ttc": 9.0}])
     assert done["transitions"][0]["state"] == "resolved"
+
+
+def test_warning_persistence_needs_consecutive_hits_and_clears_or_closes():
+    hot = {"id_a": 1, "id_b": 2, "risk": 40.0, "confidence": 0.9, "ttc": 2.2}
+    eng = WarningLifecycleEngine(camera_id="cam_gap", persist_frames=2, persist_to_db=False)
+    eng.step(0.0, [hot])
+    assert eng.step(600.0, [hot])["active_warnings"] == []      # an isolated hit long ago does not count
+    assert eng.step(600.1, [hot])["active_warnings"]
+    cleared = eng.step(602.0, [], visible_ids={1, 2})["transitions"]
+    assert cleared[0]["reason"] == "risk_cleared"
+    eng.step(603.0, [hot])
+    eng.step(603.1, [hot])
+    assert eng.close()[0]["state"] == "expired" and eng.step(603.2, [])["active_warnings"] == []
+
+
+class _QuietDetector:
+    def __init__(self, fail=False):
+        self.frames = 0
+        self.fail = fail
+        self.latest_tracks = [None] if not fail else 5        # an int here breaks the loop after detection
+
+    def process_frame(self, frame, timestamp=None):
+        self.frames += 1
+        return frame, []
+
+
+def _clip(path, frames=20, fps=20.0):
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (64, 48))
+    for _ in range(frames):
+        writer.write(np.zeros((48, 64, 3), dtype=np.uint8))
+    writer.release()
+    return str(path)
+
+
+def test_file_camera_is_paced_and_restarts_only_after_ending_on_its_own(tmp_path):
+    mgr = CameraManager()
+    det = _QuietDetector()
+    args = {"source": _clip(tmp_path / "c.mp4"), "detector_factory": lambda **kw: det}
+    started = time.monotonic()
+    sess = mgr.get_or_start("cam_pace", **args)
+    while sess.is_alive() and time.monotonic() - started < 10:
+        time.sleep(0.02)
+    assert time.monotonic() - started >= 0.8        # 20 frames at 20 fps
+    assert det.frames >= 15                         # unpaced, the queue dropped nearly all of them
+    assert mgr.get_or_start("cam_pace", **args) is not sess
+    mgr.stop_camera("cam_pace")
+    stopped = mgr.get_session("cam_pace")
+    assert mgr.get_or_start("cam_pace", **args) is stopped
+
+
+def test_camera_limit_and_crash_after_detection(tmp_path):
+    mgr = CameraManager()
+    clip = _clip(tmp_path / "l.mp4", frames=200)
+    for cid in ("a", "b"):
+        mgr.start_camera(cid, source=clip, detector_factory=lambda **kw: _QuietDetector())
+    with pytest.raises(CameraLimitError):
+        mgr.start_camera("c", source=clip, detector_factory=lambda **kw: _QuietDetector())
+    mgr.stop_all()
+    sess = mgr.start_camera("d", source=clip, detector_factory=lambda **kw: _QuietDetector(fail=True))
+    deadline = time.monotonic() + 5
+    while sess.is_alive() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert sess.snapshot()["state"] == "failed" and not sess.is_alive()
+
+
+def test_stored_running_state_without_a_session_reads_stopped():
+    assert as_offline({"status": "running"})["status"] == "stopped"
+    assert as_offline({"status": "failed"})["status"] == "failed"
