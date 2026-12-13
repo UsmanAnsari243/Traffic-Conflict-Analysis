@@ -105,3 +105,14 @@ def test_evidence_min_ttc_is_never_a_placeholder():
     eng.step(0.1, [{**hot, "ttc": 1.1}])
     later = eng.step(0.2, [{**hot, "ttc": None}])["active_warnings"][0]
     assert later["evidence"]["min_ttc_s"] == 1.1
+
+
+def test_unmeasured_confidence_is_stored_as_null(tmp_path, monkeypatch):
+    from traffic_conflict.storage.db import list_warnings
+
+    monkeypatch.setenv("TCA_DB_PATH", str(tmp_path / "conf.sqlite"))
+    eng = WarningLifecycleEngine(camera_id="cam_conf", persist_frames=1)
+    out = eng.step(0.0, [{"id_a": 1, "id_b": 2, "risk": 70.0, "confidence": None, "ttc": 1.0}])
+    assert out["active_warnings"][0]["confidence"] is None
+    assert out["active_warnings"][0]["state"] == "developing_risk"
+    assert list_warnings()[0]["confidence"] is None

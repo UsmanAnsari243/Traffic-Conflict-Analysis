@@ -108,9 +108,11 @@ class WarningLifecycleEngine:
 
             risk = float(item.get("risk", 0.0))
             raw_conf = item.get("confidence")
-            conf = float(raw_conf) if raw_conf is not None else 0.0
-            if not math.isfinite(conf):
-                conf = 0.0
+            conf = float(raw_conf) if raw_conf is not None else None
+            if conf is not None and not math.isfinite(conf):
+                conf = None
+            # unknown confidence is stored as unknown; for tiering it cannot reach warning or critical
+            tier_conf = conf if conf is not None else 0.0
             raw_uncertainty = item.get("uncertainty_m")
             unc_m = float(raw_uncertainty) if raw_uncertainty is not None else None
             if unc_m is not None and (not math.isfinite(unc_m) or unc_m < 0.0):
@@ -124,7 +126,7 @@ class WarningLifecycleEngine:
             dt = max(0.05, ts - float(cur["last_seen_t"])) if cur is not None else 0.1
             esc_rate = (risk - prev_risk) / dt if cur is not None else 0.0
 
-            target_state, sev = _classify_warning_state(risk, conf, ttc, vru, esc_rate)
+            target_state, sev = _classify_warning_state(risk, tier_conf, ttc, vru, esc_rate)
             if target_state == "normal":
                 self._pending_hits.pop(key, None)
                 if cur is not None and cur["state"] in ("developing_risk", "warning", "critical"):
@@ -154,7 +156,7 @@ class WarningLifecycleEngine:
                 "delta_v_kmh": item.get("delta_v_kmh"),
                 "prediction": item.get("prediction"),
                 "escalation_rate_per_s": round(esc_rate, 2),
-                "statement_type": "predictive_risk_warning" if conf < 0.8 else "high_confidence_hazard_warning",
+                "statement_type": "predictive_risk_warning" if tier_conf < 0.8 else "high_confidence_hazard_warning",
                 "uncertainty_note": (
                     f"Localization uncertainty ±{unc_m:.2f} m; calibrated probabilistic alert, not certainty."
                     if unc_m is not None
@@ -173,7 +175,7 @@ class WarningLifecycleEngine:
                     "event_type": ev_type,
                     "severity": sev,
                     "risk_score": round(risk, 1),
-                    "confidence": round(conf, 3),
+                    "confidence": round(conf, 3) if conf is not None else None,
                     "uncertainty_m": round(unc_m, 3) if unc_m is not None else None,
                     "track_a": key[0],
                     "track_b": key[1],
@@ -203,7 +205,7 @@ class WarningLifecycleEngine:
                 cur["event_type"] = ev_type
                 cur["severity"] = sev if escalated or cur["state"] not in ("acknowledged", "suppressed") else cur["severity"]
                 cur["risk_score"] = round(max(float(cur["risk_score"]), risk) if target_state != "developing_risk" else risk, 1)
-                cur["confidence"] = round(conf, 3)
+                cur["confidence"] = round(conf, 3) if conf is not None else None
                 cur["uncertainty_m"] = round(unc_m, 3) if unc_m is not None else None
                 if ttc is not None:
                     cur["min_ttc"] = round(min(ttc, float(cur["min_ttc"])) if cur.get("min_ttc") is not None else ttc, 2)
