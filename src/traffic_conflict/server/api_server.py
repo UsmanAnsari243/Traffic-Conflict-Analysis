@@ -1657,6 +1657,7 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         dest_path: Path | None = None
         deduplicated = False
         rejected_annotated = False
+        incomplete = False
         too_large = False
 
         try:
@@ -1736,6 +1737,7 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
                             else:
                                 # Fallback check for alternative newline delimiter before final boundary
                                 alt_pos = buf.find(sep_lf)
+                                incomplete = alt_pos == -1     # no closing boundary: the body was cut off
                                 chunk_w = buf[:alt_pos] if alt_pos != -1 else buf
                                 out_f.write(chunk_w)
                                 hasher.update(chunk_w)
@@ -1746,20 +1748,22 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
                         raise _UploadTooLargeError()
 
                     upload_size = temp_path.stat().st_size
+                    if incomplete or upload_size == 0:
+                        incomplete = True
+                        break
                     upload_digest = hasher.hexdigest()
                     matched_existing: Path | None = None
-                    if upload_size > 0:
-                        for cand in sorted(dest_dir.iterdir()):
-                            if (
-                                not cand.is_file()
-                                or cand.name.startswith(".")
-                                or cand.suffix.lower() not in {".mp4", ".avi", ".mov", ".mkv", ".m4v", ".webm"}
-                                or cand.stat().st_size != upload_size
-                            ):
-                                continue
-                            if _sha256_file(cand) == upload_digest:
-                                matched_existing = cand
-                                break
+                    for cand in sorted(dest_dir.iterdir()):
+                        if (
+                            not cand.is_file()
+                            or cand.name.startswith(".")
+                            or cand.suffix.lower() not in {".mp4", ".avi", ".mov", ".mkv", ".m4v", ".webm"}
+                            or cand.stat().st_size != upload_size
+                        ):
+                            continue
+                        if _sha256_file(cand) == upload_digest:
+                            matched_existing = cand
+                            break
 
                     if matched_existing is not None:
                         dest_path = matched_existing
@@ -1805,6 +1809,9 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
                 {"error": "Cannot re-upload an annotated output clip; please upload an unannotated source video."},
                 status=400,
             )
+
+        if incomplete:
+            return self._send_json({"error": "Upload was empty or cut off before it finished; please retry."}, status=400)
 
         if saved_filename is None or dest_path is None:
             return self._send_json({"error": "No video file found in upload form"}, status=400)

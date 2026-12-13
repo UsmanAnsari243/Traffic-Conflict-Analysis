@@ -984,3 +984,24 @@ def test_export_filename_and_upload_response_leak_nothing(monkeypatch):
     h.do_GET()
     disposition = dict(c[0] for c in h.send_header.call_args_list)["Content-Disposition"]
     assert "\r" not in disposition and "\n" not in disposition and disposition.count('"') == 2
+
+
+@pytest.mark.parametrize("payload,closing", [(b"half a video", b""), (b"", b"\r\n--B--\r\n")])
+def test_upload_rejects_truncated_or_empty_video(tmp_path, monkeypatch, payload, closing):
+    import io
+    import json
+    from unittest.mock import MagicMock
+    from traffic_conflict.server import api_server
+
+    monkeypatch.setattr(api_server, "ROOT", tmp_path)
+    body = (b'--B\r\nContent-Disposition: form-data; name="video"; filename="cut.mp4"\r\n\r\n'
+            + payload + closing)
+    declared = len(body) + (0 if closing else 500)     # client disconnects before sending it all
+    h = _handler("/api/upload", {"Content-Type": "multipart/form-data; boundary=B",
+                                 "Content-Length": str(declared)})
+    h.rfile = io.BytesIO(body)
+    h._handle_upload()
+
+    h.send_response.assert_called_with(400)
+    assert "cut off" in json.loads(h.wfile.getvalue())["error"]
+    assert list((tmp_path / "data/raw/videos").iterdir()) == []
