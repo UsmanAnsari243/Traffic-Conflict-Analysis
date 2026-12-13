@@ -120,3 +120,12 @@ def test_warning_persistence_needs_consecutive_frames():
         out = engine.step(i * 0.1, interactions)
         assert not out["transitions"]
     assert engine.step(0.5, hit)["transitions"]
+
+
+def test_acknowledging_an_expired_warning_does_not_reopen_it(tmp_path):
+    from traffic_conflict.storage.db import update_warning_state, upsert_warning
+
+    db = tmp_path / "w.sqlite"
+    upsert_warning({"warning_id": "w1", "camera_id": "c", "state": "expired", "event_type": "x"}, db_path=db)
+    assert update_warning_state("w1", "acknowledged", db_path=db)["state"] == "expired"
+    assert update_warning_state("missing", "acknowledged", db_path=db) is None

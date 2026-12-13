@@ -244,6 +244,8 @@ def handle_v1_post(path: str, payload: dict[str, Any]) -> tuple[dict[str, Any], 
         db_res = update_warning_state(wid, action)
         if db_res is None:
             return {"error": "Warning not found"}, 404
+        if db_res["state"] != action:
+            return {"error": f"Warning is already {db_res['state']}"}, 409
         return {"warning": db_res}, 200
 
     if path == "/api/v1/intersections":

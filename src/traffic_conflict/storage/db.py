@@ -822,11 +822,11 @@ def update_warning_state(warning_id: str, new_state: str, db_path: Path | None =
     now = _utc_now()
     with transaction(db_path) as conn:
         cur = conn.execute(
-            "UPDATE warning_events SET state = ?, updated_at = ? WHERE warning_id = ?",
-            (str(new_state), now, warning_id),
+            # a finished warning stays finished: acknowledging it must not reopen it
+            "UPDATE warning_events SET state = ?, updated_at = ? WHERE warning_id = ?"
+            " AND NOT (state IN ('resolved', 'expired') AND ? != 'resolved')",
+            (str(new_state), now, warning_id, str(new_state)),
         )
-        if cur.rowcount == 0:
-            return None
         row = conn.execute("SELECT * FROM warning_events WHERE warning_id = ?", (warning_id,)).fetchone()
     if row is None:
         return None
