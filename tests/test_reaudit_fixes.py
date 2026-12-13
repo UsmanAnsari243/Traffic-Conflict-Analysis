@@ -109,3 +109,14 @@ def test_live_stream_has_no_frame_limit_unless_asked():
     assert api_server._requested_frame_cap({"loop": ["1"]}) is None
     assert api_server._requested_frame_cap({"max_frames": ["2"]}) == 2
     assert api_server._requested_frame_cap({"max_frames": ["50000"]}) == 50000
+
+
+def test_warning_persistence_needs_consecutive_frames():
+    from traffic_conflict.pipeline.warnings import WarningLifecycleEngine
+
+    engine = WarningLifecycleEngine(persist_to_db=False, persist_frames=2)
+    hit = [{"id_a": 1, "id_b": 2, "risk": 50.0, "ttc": 2.0, "confidence": 0.9}]
+    for i, interactions in enumerate([hit, [], hit, [], hit]):
+        out = engine.step(i * 0.1, interactions)
+        assert not out["transitions"]
+    assert engine.step(0.5, hit)["transitions"]

@@ -1,7 +1,9 @@
 """Stateful Real-Time Predictive Safety Warning Engine with Deduplication & Escalation."""
 from __future__ import annotations
 
+import functools
 import math
+import threading
 import time
 import uuid
 from collections import deque
@@ -42,6 +44,14 @@ def _classify_warning_state(
     return "normal", "safe"
 
 
+def _locked(method):
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return wrapper
+
+
 class WarningLifecycleEngine:
     """Manages per-(camera, pair) developing conflicts across frames without alert flooding.
 
@@ -69,7 +79,9 @@ class WarningLifecycleEngine:
         self.expire_after_s = float(expire_after_s)
         self.persist_to_db = bool(persist_to_db)
         self._active: dict[tuple[int, int], dict[str, Any]] = {}
-        self._pending_hits: dict[tuple[int, int], tuple[int, float]] = {}   # hits, time of last hit
+        self._pending_hits: dict[tuple[int, int], tuple[int, float, int]] = {}   # hits, last hit time and step
+        self._step_no = 0
+        self._lock = threading.RLock()     # the camera thread and HTTP actions both change warnings
         self._history: deque[dict[str, Any]] = deque(maxlen=200)
         self._last_db_flush: dict[str, float] = {}
 
@@ -89,6 +101,7 @@ class WarningLifecycleEngine:
         except Exception:
             pass
 
+    @_locked
     def step(
         self,
         timestamp_s: float,
@@ -99,6 +112,7 @@ class WarningLifecycleEngine:
     ) -> dict[str, Any]:
         """Advance warning FSM on the current frame's predicted/observed interactions."""
         ts = float(timestamp_s)
+        self._step_no += 1
         seen_keys: set[tuple[int, int]] = set()
         transitions: list[dict[str, Any]] = []
 
@@ -140,10 +154,11 @@ class WarningLifecycleEngine:
                         self._retire(key)
                 continue
 
-            hits, last_hit = self._pending_hits.get(key, (0, ts))
-            # persistence means consecutive: a long gap starts the count again
-            hits = hits + 1 if ts - last_hit <= self.resolve_grace_s else 1
-            self._pending_hits[key] = (hits, ts)
+            hits, last_hit, last_step = self._pending_hits.get(key, (0, ts, self._step_no))
+            # persistence means consecutive frames: a missed one, or a long stall, starts the count again
+            consecutive = self._step_no - last_step <= 1 and ts - last_hit <= self.resolve_grace_s
+            hits = hits + 1 if consecutive else 1
+            self._pending_hits[key] = (hits, ts, self._step_no)
             immediate_critical = target_state == "critical"
             if cur is None and not immediate_critical and hits < self.persist_frames:
                 continue
@@ -241,7 +256,7 @@ class WarningLifecycleEngine:
                 transitions.append(self._close(key, "expired", "tracks_left_fov"))
 
         # a pair that stopped appearing would otherwise be remembered for the life of the stream
-        for key in [k for k, (_, last) in self._pending_hits.items() if ts - last > self.resolve_grace_s]:
+        for key in [k for k, (_, last, _) in self._pending_hits.items() if ts - last > self.resolve_grace_s]:
             del self._pending_hits[key]
 
         active_list = sorted(
@@ -274,11 +289,13 @@ class WarningLifecycleEngine:
         self._history.append(rec)
         self._last_db_flush.pop(rec["warning_id"], None)
 
+    @_locked
     def close(self, reason: str = "stream_stopped") -> list[dict[str, Any]]:
         """Expire everything still active, so a stopped stream leaves no open warnings behind."""
         self._pending_hits.clear()
         return [self._close(key, "expired", reason) for key in list(self._active)]
 
+    @_locked
     def acknowledge(self, warning_id: str, new_state: str = "acknowledged") -> dict[str, Any] | None:
         if new_state not in ("acknowledged", "suppressed", "resolved"):
             raise ValueError(f"Unsupported manual transition: {new_state!r}")
