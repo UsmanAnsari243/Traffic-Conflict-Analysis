@@ -166,7 +166,7 @@ def save_calibration(path, pixel_pts, world_pts):
 
 
 def load_homography(path) -> np.ndarray:
-    with open(path) as f:
+    with open(path, encoding="utf-8-sig") as f:
         c = json.load(f)
     return fit_homography(c["pixel_pts"], c["world_pts"])
 

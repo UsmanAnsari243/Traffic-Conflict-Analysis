@@ -80,8 +80,11 @@ def fcd_to_trajectories(fcd_xml: str, scene_id: str, step_length: float = 0.1,
         for v in el.findall("vehicle"):
             rows.append((t, v.get("id"), float(v.get("x")), float(v.get("y")),
                          float(v.get("speed")), float(v.get("angle")), v.get("type"), v.get("lane"), False))
+        vehicle_ids = {v.get("id") for v in el.findall("vehicle")}
         for p in el.findall("person"):
-            rows.append((t, p.get("id"), float(p.get("x")), float(p.get("y")),
+            # SUMO numbers persons and vehicles separately; keep a clash from merging two road users
+            pid = f"person:{p.get('id')}" if p.get("id") in vehicle_ids else p.get("id")
+            rows.append((t, pid, float(p.get("x")), float(p.get("y")),
                          float(p.get("speed") or 0.0), float(p.get("angle") or 0.0),
                          p.get("type") or "person", p.get("lane") or p.get("edge") or "", True))
         el.clear()

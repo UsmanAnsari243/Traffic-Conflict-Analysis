@@ -532,10 +532,10 @@ def convert_video_report_to_studio_dashboard(
                         })
 
         # Distance-scaled uncertainty & measurement confidence
-        raw_ev_unc = _rnd(ev.get("uncertainty_m", csv_row.get("uncertainty_m")), 2)
+        raw_ev_unc = _rnd(ev.get("uncertainty_m", csv_row.get("uncertainty_m", csv_row.get("distance_sigma_m"))), 2)
         ev_unc_m = raw_ev_unc if raw_ev_unc is not None else base_unc_m
-        ev_conf = _rnd(ev.get("confidence", csv_row.get("confidence")), 2)
-        ev_validity = str(ev.get("validity") or csv_row.get("validity") or (
+        ev_conf = _rnd(ev.get("confidence", csv_row.get("confidence", csv_row.get("pair_confidence"))), 2)
+        ev_validity = str(ev.get("validity") or csv_row.get("validity") or csv_row.get("pair_validity") or (
             "manual_homography_quality_unverified" if calib_diag["calibration_mode"] == "manual_4pt_homography"
             else "auto_vp_estimated_quality_unverified" if calib_diag["calibration_mode"] == "auto_vp_pinhole"
             else "not_reported"

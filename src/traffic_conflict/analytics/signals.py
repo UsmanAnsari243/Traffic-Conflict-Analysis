@@ -402,7 +402,7 @@ def persist_signal_observations(
     saved = 0
     with transaction() as conn:
         for i, obs in enumerate(observations):
-            oid = f"sig_{camera_id}_{obs.get('signal_group','SG1')}_{int(float(obs.get('timestamp_s', i)) * 10)}"
+            oid = f"sig_{camera_id}_{intersection_id}_{obs.get('signal_group','SG1')}_{int(float(obs.get('timestamp_s', i)) * 10)}"
             conn.execute(
                 """
                 INSERT INTO signal_observations (obs_id, camera_id, intersection_id, signal_group, state, timestamp_s, duration_s, confidence, source_mode, anomalies_json, created_at)

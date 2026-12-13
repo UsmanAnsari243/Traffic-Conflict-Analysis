@@ -367,7 +367,7 @@ def handle_v1_delete(path: str) -> tuple[dict[str, Any], int]:
     """Route /api/v1 DELETE endpoints."""
     if path.startswith("/api/v1/cameras/"):
         cid = urllib.parse.unquote(path[len("/api/v1/cameras/"):]).strip("/")
-        GLOBAL_CAMERA_MANAGER.stop_camera(cid)
+        GLOBAL_CAMERA_MANAGER.remove_camera(cid)
         ok = delete_camera(cid)
         return ({"deleted": True, "id": cid}, 200) if ok else ({"error": "Camera not found"}, 404)
     if path.startswith("/api/v1/intersections/"):

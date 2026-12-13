@@ -296,6 +296,15 @@ def backup_database(dest_path: Path | str, db_path: Path | None = None) -> Path:
 
 
 # --------------------------------------------------------------------------- Jobs & Reports
+def fail_interrupted_jobs(db_path: Path | None = None) -> int:
+    """Mark jobs left processing by an earlier server process as failed, so clients stop polling."""
+    with transaction(db_path) as conn:
+        return conn.execute(
+            "UPDATE jobs SET status='failed', error=?, updated_at=? WHERE status IN ('processing', 'queued')",
+            ("Interrupted by a server restart; run the analysis again.", _utc_now()),
+        ).rowcount
+
+
 def upsert_job(job_id: str, fields: dict[str, Any], db_path: Path | None = None) -> None:
     now = _utc_now()
     with transaction(db_path) as conn:

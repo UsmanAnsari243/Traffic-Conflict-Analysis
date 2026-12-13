@@ -1080,3 +1080,36 @@ def test_server_never_downloads_missing_official_weights(tmp_path, monkeypatch):
         with pytest.raises(FileNotFoundError, match="download_weights"):
             api_server._get_yolo(str(tmp_path / "yolo26s.pt"), claim=claim)
     assert loaded == []
+
+
+def test_server_rejects_non_finite_and_chunked_json_and_emits_strict_json():
+    import io
+
+    from traffic_conflict.server import api_server
+
+    def read(headers, body):
+        fake = type("H", (), {"headers": headers, "rfile": io.BytesIO(body)})()
+        return api_server.TrafficApiHandler._read_json_body(fake)
+
+    assert read({"Content-Length": "10"}, b'{"w": NaN}')[0] is None
+    assert "Content-Length" in read({"Transfer-Encoding": "chunked"}, b"")[1]
+    assert api_server._finite({"a": [float("nan"), 1.5], "b": float("inf")}) == {"a": [None, 1.5], "b": None}
+
+
+def test_jobs_left_processing_by_a_restart_are_failed():
+    from traffic_conflict.storage.db import fail_interrupted_jobs, get_job, upsert_job
+
+    upsert_job("orphan", {"status": "processing", "progress": 5})
+    upsert_job("done", {"status": "completed"})
+    assert fail_interrupted_jobs() == 1
+    assert get_job("orphan")["status"] == "failed" and get_job("done")["status"] == "completed"
+
+
+def test_report_cache_uses_one_key_per_report(monkeypatch):
+    from traffic_conflict.server import api_server
+
+    monkeypatch.setattr(api_server, "REPORTS", {})
+    monkeypatch.setattr(api_server, "db_get_report", lambda _id: {"job_id": _id})
+    for alias in ("abc", "abc!", "abc!!", "a.b.c"):
+        api_server._get_report(alias)
+    assert list(api_server.REPORTS) == ["abc"]

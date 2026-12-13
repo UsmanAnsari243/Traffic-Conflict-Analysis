@@ -59,6 +59,12 @@ def analyse(traj: pd.DataFrame, model_path: str, out_dir: str, zone=None,
         ground_truth.to_csv(out / "ground_truth.csv", index=False)
     if events.empty:
         traj.to_csv(out / "trajectories.csv", index=False)
+        # overwrite result tables too, or a previous run's events stay beside this run's trajectories
+        pairs.to_parquet(out / "pairs.parquet", index=False)
+        events.to_csv(out / "events.csv", index=False)
+        for name in ("counterfactuals.csv", "min_intervention.csv"):
+            if (out / name).exists():
+                pd.DataFrame(columns=["event_id"]).to_csv(out / name, index=False)
         return pairs, events
     events["pet"] = event_pets(traj, events)
     events["risk_level"] = risk_level(events.risk_peak).astype(str)

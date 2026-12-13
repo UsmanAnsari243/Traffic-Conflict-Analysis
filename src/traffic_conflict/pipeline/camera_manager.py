@@ -208,6 +208,7 @@ class CameraSession:
         last_media_ts: float = 0.0
         loop_time_offset: float = 0.0
         last_raw_pos_s: float = -1.0
+        pass_start = 0          # frame count when the current pass through a file began
         due = 0.0               # wall-clock time at which the next file frame is due
 
         def under_cap() -> bool:
@@ -250,12 +251,14 @@ class CameraSession:
                     ok, frame = cap.read()
                     dec_ms = (time.perf_counter() - t_dec0) * 1000.0
                     if (not ok or frame is None or frame.size == 0):
-                        if is_file and self.loop_file and frame_idx > 0:
+                        if is_file and self.loop_file and frame_idx > pass_start:
                             step_dt = 1.0 / (self._source_fps if self._source_fps > 1.0 else 25.0)
                             loop_time_offset = last_media_ts + step_dt
                             last_raw_pos_s = -1.0
-                            cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                            continue
+                            pass_start = frame_idx
+                            if cap.set(cv2.CAP_PROP_POS_FRAMES, 0):
+                                continue
+                            self._set_state("failed", "This video cannot be rewound, so it cannot loop.")
                         if is_file:
                             break
                         self._set_state("reconnecting", "Stream frame read failed; reconnecting")
@@ -589,6 +592,13 @@ class CameraManager:
         sess.stopped_by_request = True
         sess.stop()
         return True
+
+    def remove_camera(self, camera_id: str) -> None:
+        """Stop and forget a session, so a deleted camera does not linger in listings."""
+        with self._start_lock(camera_id):
+            self.stop_camera(camera_id)
+            with self._lock:
+                self._sessions.pop(camera_id, None)
 
     def stop_all(self) -> None:
         with self._lock:

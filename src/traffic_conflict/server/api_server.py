@@ -55,6 +55,7 @@ from traffic_conflict.server.studio_bridge import (
     compute_calibration_diagnostics,
     convert_video_report_to_studio_dashboard,
 )
+from traffic_conflict.storage.db import fail_interrupted_jobs
 from traffic_conflict.storage.db import get_job as db_get_job
 from traffic_conflict.storage.db import get_report as db_get_report
 from traffic_conflict.storage.db import save_report as db_save_report
@@ -176,7 +177,7 @@ def _update_job(job_id: str, **fields: Any) -> None:
         pass
 
 
-def _store_report(job_id: str, report: dict[str, Any]) -> None:
+def _cache_report(job_id: str, report: dict[str, Any]) -> None:
     with _STATE_LOCK:
         REPORTS[job_id] = report
         while len(REPORTS) > MAX_MEMORY_JOBS:
@@ -184,6 +185,10 @@ def _store_report(job_id: str, report: dict[str, Any]) -> None:
             if oldest is None:
                 break
             REPORTS.pop(oldest, None)
+
+
+def _store_report(job_id: str, report: dict[str, Any]) -> None:
+    _cache_report(job_id, report)
     try:
         db_save_report(report)
     except Exception:
@@ -267,6 +272,9 @@ def run_pipeline_worker(
             "job_id": job_id,
             "camera_id": str(camera_id or ""),
             "intersection_id": str(intersection_id or ""),
+            "video_filename": Path(video_path).name,
+            "video_path": str(video_path),
+            "mode": str(mode or "balanced"),
         })
 
         cap = cv2.VideoCapture(video_path)
@@ -454,6 +462,7 @@ def run_pipeline_worker(
             step="Analysis completed!",
             elapsed_s=report["analysis_seconds"],
             warnings=warnings,
+            report_path=f"outputs/{job_id}/report.json",
             status="completed",
         )
 
@@ -476,17 +485,17 @@ def _label(tid: int) -> str:
 
 
 def _get_report(job_id: str) -> dict[str, Any] | None:
-    with _STATE_LOCK:
-        if job_id in REPORTS:
-            return REPORTS[job_id]
     safe_id = "".join(c for c in str(job_id) if c.isalnum() or c in "_-")
+    with _STATE_LOCK:
+        for key in (job_id, safe_id):       # aliases resolve to the sanitised key and add no entry
+            if key in REPORTS:
+                return REPORTS[key]
     if not safe_id:
         return None
     try:
         db_rep = db_get_report(safe_id)
         if db_rep is not None:
-            with _STATE_LOCK:
-                REPORTS[job_id] = db_rep
+            _cache_report(safe_id, db_rep)
             return db_rep
     except Exception:
         pass
@@ -1280,8 +1289,24 @@ def _guard_route(method):
     return wrapper
 
 
+def _finite(value: Any) -> Any:
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {k: _finite(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_finite(v) for v in value]
+    return value
+
+
+def _reject_constant(name: str) -> None:
+    raise ValueError(f"{name} is not valid JSON")
+
+
 class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
     """Extends SimpleHTTPRequestHandler to serve both frontend files and AI APIs."""
+
+    timeout = 60        # seconds a single socket read or write may stall
 
     def __init__(self, *args, **kwargs):
         # Serve frontend directory by default
@@ -1599,7 +1624,10 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
 
     def _send_json(self, data: dict, status: int = 200):
-        body = json.dumps(data).encode("utf-8")
+        try:
+            body = json.dumps(data, allow_nan=False).encode("utf-8")
+        except ValueError:          # a stored NaN/Infinity would make the whole response unparseable
+            body = json.dumps(_finite(data), allow_nan=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -1633,6 +1661,8 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
             pass
 
     def _read_json_body(self) -> tuple[dict[str, Any] | None, str | None]:
+        if self.headers.get("Transfer-Encoding"):
+            return None, "Chunked request bodies are not supported; send Content-Length"
         try:
             length = int(self.headers.get("Content-Length", 0))
         except ValueError:
@@ -1643,7 +1673,7 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
             return None, f"JSON request body exceeds {MAX_JSON_BODY_BYTES} bytes limit"
         raw = self.rfile.read(length).decode("utf-8", errors="replace") if length > 0 else "{}"
         try:
-            payload = json.loads(raw or "{}")
+            payload = json.loads(raw or "{}", parse_constant=_reject_constant)
         except ValueError:
             return None, "Body must be JSON"
         if not isinstance(payload, dict):
@@ -2398,6 +2428,11 @@ def _prewarm_models():
         pass
 
 
+class _ApiServer(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+    allow_reuse_address = os.name != "nt"
+
+
 def run_server(port: int = 8000, host: str | None = None):
     bind_host = host if host is not None else default_bind_host()
     if bind_host not in {"127.0.0.1", "localhost", "::1"}:
@@ -2406,9 +2441,8 @@ def run_server(port: int = 8000, host: str | None = None):
             raise RuntimeError("Refusing non-loopback bind without TCA_API_TOKEN. Configure a strong token or bind to localhost.")
         if len(api_token.encode("utf-8")) < 32:
             raise RuntimeError("Refusing non-loopback bind: TCA_API_TOKEN must be at least 32 bytes. Generate a random secret or bind to localhost.")
-    server = socketserver.ThreadingTCPServer((bind_host, port), TrafficApiHandler)
-    server.daemon_threads = True
-    server.allow_reuse_address = True
+    server = _ApiServer((bind_host, port), TrafficApiHandler)
+    fail_interrupted_jobs()          # no worker survives a restart, so nothing can still be processing
     threading.Thread(target=_prewarm_models, daemon=True).start()
     disp = "localhost" if bind_host in ("127.0.0.1", "0.0.0.0", "") else bind_host
     print(f"Traffic Conflict AI Server listening on http://{disp}:{port} (bind={bind_host})")

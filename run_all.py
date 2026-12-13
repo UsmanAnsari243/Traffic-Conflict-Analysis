@@ -144,7 +144,7 @@ def model_loads() -> bool:
     res = subprocess.run([sys.executable, "-c",
                           "import sys; sys.path.insert(0, 'src');"
                           "from traffic_conflict.risk.scorer import MLScorer;"
-                          f"MLScorer.load(r'{MODEL}')"],
+                          "MLScorer.load(sys.argv[1])", str(MODEL)],      # path as data: quotes are safe
                          cwd=ROOT, capture_output=True, text=True)
     if res.returncode != 0:
         last = (res.stderr.strip().splitlines() or ["unknown error"])[-1]
