@@ -85,6 +85,9 @@ def export_model(
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if not args.dynamic:
+        print(f"Note: a static export always runs at {args.imgsz}px, whatever size a profile asks for. "
+              "Use --dynamic to keep profile sizes.")
     det_dir = ROOT / "models" / "detector"
     if args.all:
         candidates = (
