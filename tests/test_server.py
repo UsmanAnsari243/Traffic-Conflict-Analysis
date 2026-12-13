@@ -948,3 +948,26 @@ def test_detector_failure_fails_the_job_without_a_report(tmp_path, monkeypatch):
     assert "job_nodet_1" not in api_server.REPORTS
     assert not (tmp_path / "outputs/job_nodet_1/report.json").exists()
     api_server.JOBS.pop("job_nodet_1", None)
+
+
+def test_data_folder_serves_videos_only(tmp_path, monkeypatch):
+    from traffic_conflict.server import api_server
+
+    (tmp_path / "data/raw/videos").mkdir(parents=True)
+    for name in ("app_state.sqlite", "app_state.sqlite-wal", "raw/videos/notes.txt"):
+        (tmp_path / "data" / name).write_bytes(b"fixture")
+    (tmp_path / "data/raw/videos/clip.mp4").write_bytes(b"fixture")
+    monkeypatch.setattr(api_server, "ROOT", tmp_path)
+    monkeypatch.delenv("TCA_API_TOKEN", raising=False)
+
+    for path in ("/data/app_state.sqlite", "/data/app_state.sqlite-wal",
+                 "/data/raw/videos/notes.txt", "/data/%61pp_state.sqlite"):
+        h = _handler(path)
+        h.do_GET()
+        assert h.send_error.call_args[0][0] == 403, path
+        assert h.wfile.getvalue() == b""
+
+    h = _handler("/data/raw/videos/clip.mp4")
+    h.do_GET()
+    h.send_error.assert_not_called()
+    assert h.wfile.getvalue() == b"fixture"

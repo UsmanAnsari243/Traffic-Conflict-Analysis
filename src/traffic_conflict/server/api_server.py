@@ -115,6 +115,7 @@ UPLOAD_DIR = "data/raw/videos"
 WEIGHTS = "models/detector/yolo26n.pt"
 WEIGHTS_PRECISION = "models/detector/yolo26s.pt"
 SERVE_ROOTS = ("outputs", "data")      # the only repo folders served besides frontend/
+VIDEO_SUFFIXES = (".mp4", ".avi", ".mov", ".mkv", ".m4v", ".webm")   # all that data/ may serve
 
 FEATURE_LABELS = {
     "ttc_capped": "Short Time-to-Collision (TTC)",
@@ -1277,7 +1278,11 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
                 if target is None:
                     return self.send_error(403, "Forbidden")
                 if target.is_file():
-                    if top == "data" and path != "/data/dashboard.json":
+                    if top == "data" and target.suffix.lower() not in VIDEO_SUFFIXES:
+                        if path == "/data/dashboard.json":
+                            break   # the dashboard bundle is served from frontend/
+                        return self.send_error(403, "Forbidden")   # database, manifests, datasets
+                    if top == "data":
                         ok_auth, auth_err = check_bearer_auth(self.headers)
                         if not ok_auth:
                             return self._send_json({"error": auth_err or "Unauthorized"}, status=401)
