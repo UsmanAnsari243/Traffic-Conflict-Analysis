@@ -209,3 +209,11 @@ def test_upload_refuses_files_that_are_not_video(tmp_path, monkeypatch):
     handler._handle_upload()
     assert handler.sent == [415]
     assert not [p for p in tmp_path.rglob("*") if p.is_file()]
+
+
+def test_timeline_reports_a_missing_ttc_as_null():
+    import numpy as np
+    import pandas as pd
+
+    pairs = pd.DataFrame({"t": [0.0, 0.1], "risk": [10.0, 12.0], "ttc": [np.inf, np.inf]})
+    assert [b["min_ttc"] for b in api_server._build_timeline(pairs, pd.DataFrame())] == [None]
