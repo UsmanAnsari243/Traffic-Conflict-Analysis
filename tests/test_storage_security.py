@@ -171,3 +171,18 @@ def test_partial_intersection_update_keeps_other_fields(tmp_path):
     assert site["name"] == "Renamed"
     assert site["stop_lines"] == [line] and site["settings"] == {"limit": 40}
     assert upsert_intersection({"id": "s1", "stop_lines": []}, db_path=db)["stop_lines"] == []
+
+
+def test_reregistering_a_model_keeps_it_active(tmp_path, monkeypatch):
+    from traffic_conflict.models import registry
+
+    monkeypatch.setattr(registry, "ROOT", tmp_path)
+    monkeypatch.setattr(registry, "MODELS_ROOT", tmp_path / "models")
+    model = tmp_path / "models/risk/fixture.joblib"
+    model.parent.mkdir(parents=True)
+    model.write_bytes(b"fixture")
+    db = tmp_path / "reg.sqlite"
+    first = registry.register_model(model, activate=True, run_smoke=False, db_path=db)
+    again = registry.register_model(model, run_smoke=False, db_path=db)
+    assert first["is_active"] and again["is_active"]
+    assert [m["is_active"] for m in registry.list_registered_models("risk", db_path=db)].count(True) == 1

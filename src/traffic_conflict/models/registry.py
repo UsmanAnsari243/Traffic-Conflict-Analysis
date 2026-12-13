@@ -196,10 +196,13 @@ def register_model(
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(model_id) DO UPDATE SET
                 path=excluded.path, backend=excluded.backend, provenance=excluded.provenance,
-                metrics_json=excluded.metrics_json, is_active=excluded.is_active
+                metrics_json=excluded.metrics_json,
+                is_active=MAX(excluded.is_active, model_registry.is_active)
             """,
             (mid, model_type, ver, rel_path, sha, backend, prov, json.dumps(merged_metrics), 1 if activate else 0, now),
         )
+        # registering again never deactivates a model, so report the stored flag
+        activate = bool(conn.execute("SELECT is_active FROM model_registry WHERE model_id = ?", (mid,)).fetchone()[0])
 
     return {
         "model_id": mid,
