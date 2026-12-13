@@ -112,3 +112,20 @@ def test_sumo_fcd_to_trajectories_maps_vtypes_and_persons(tmp_path):
     assert cls_by_tid[3] == "motorcycle"
     assert cls_by_tid[4] == "bus"
     assert "person" in set(traj["cls"])
+
+
+@pytest.mark.parametrize("adapter", ["adapt_ind_highd", "adapt_roco"])
+def test_tracks_that_start_at_different_times_share_frames(adapter):
+    from traffic_conflict.trajectory import benchmark_adapter
+
+    def track(tid, start, x0):
+        frames = np.arange(start, start + 100)          # 25 Hz source
+        return pd.DataFrame({"trackId": tid, "frame": frames, "xCenter": x0 + 0.2 * frames,
+                             "yCenter": 0.0, "xVelocity": 5.0, "yVelocity": 0.0})
+
+    raw = pd.concat([track(1, 0, 0.0), track(2, 26, 3.0)])     # off the 10 Hz grid on purpose
+    args = {"source_fps": 25.0} if adapter == "adapt_roco" else {}
+    out = getattr(benchmark_adapter, adapter)(raw, **args)
+    shared = set(out[out.track_id == 1]["frame"]) & set(out[out.track_id == 2]["frame"])
+    assert len(shared) > 20
+    assert (out.groupby("frame")["t"].nunique() == 1).all()

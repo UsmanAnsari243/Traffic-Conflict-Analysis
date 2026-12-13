@@ -14,6 +14,14 @@ import pandas as pd
 from ..utils.io import TRAJ_COLUMNS, validate_trajectories
 
 
+def _scene_grid(t_min: float, t_max: float, scene_t0: float, step_s: float) -> tuple[np.ndarray, np.ndarray]:
+    """Time samples of one track on the scene-wide grid, so overlapping tracks share (frame, t)."""
+    first = math.ceil((t_min - scene_t0) / step_s - 1e-6)
+    last = math.floor((t_max - scene_t0) / step_s + 1e-6)
+    frames = np.arange(first, last + 1)
+    return scene_t0 + frames * step_s, frames
+
+
 def adapt_ind_highd(
     df: pd.DataFrame,
     scene_id: str = "ind_benchmark",
@@ -39,6 +47,7 @@ def adapt_ind_highd(
     step_s = 1.0 / target_fps
     has_vel = {"vx", "vy"} <= set(renamed.columns)
 
+    scene_t0 = float(renamed["t_raw"].min()) if len(renamed) else 0.0
     for tid, group in renamed.groupby("track_id"):
         group = group.sort_values("t_raw").drop_duplicates("t_raw")
         if len(group) < 5:
@@ -46,7 +55,9 @@ def adapt_ind_highd(
 
         t_min = group.t_raw.min()
         t_max = group.t_raw.max()
-        t_grid = np.arange(t_min, t_max + 1e-9, step_s)
+        t_grid, frames = _scene_grid(t_min, t_max, scene_t0, step_s)
+        if len(t_grid) < 2:
+            continue
 
         x_interp = np.interp(t_grid, group.t_raw, group.x)
         y_interp = np.interp(t_grid, group.t_raw, group.y)
@@ -69,7 +80,7 @@ def adapt_ind_highd(
             records.append({
                 "scene_id": scene_id,
                 "source": "benchmark",
-                "frame": idx,
+                "frame": int(frames[idx]),
                 "t": round(t, 2),
                 "track_id": int(tid),
                 "cls": cls_val,
@@ -173,13 +184,14 @@ def adapt_roco(
     has_vel = {"vx", "vy"} <= set(renamed.columns)
     step_s = 1.0 / max(float(target_fps), 1.0)
     records = []
+    scene_t0 = float(renamed["t_raw"].min())
 
     for tid, group in renamed.groupby("track_id"):
         group = group.sort_values("t_raw").drop_duplicates("t_raw")
         if len(group) < 5:
             continue
         t_min, t_max = float(group["t_raw"].min()), float(group["t_raw"].max())
-        t_grid = np.arange(t_min, t_max + 1e-9, step_s)
+        t_grid, frames = _scene_grid(t_min, t_max, scene_t0, step_s)
         if len(t_grid) < 3:
             continue
         x_interp = np.interp(t_grid, group["t_raw"], group["x"].astype(float))
@@ -200,7 +212,7 @@ def adapt_roco(
             records.append({
                 "scene_id": scene_id,
                 "source": "benchmark",
-                "frame": idx,
+                "frame": int(frames[idx]),
                 "t": round(float(t_val), 2),
                 "track_id": int(float(tid)),
                 "cls": cls_val,
