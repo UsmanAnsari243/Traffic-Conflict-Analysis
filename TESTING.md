@@ -124,6 +124,8 @@ You can also upload video files (with an optional calibration JSON) directly thr
 
 ## Troubleshooting
 
+- **Windows: `pip install` fails with a missing-file or path error.** `eclipse-sumo` installs very long file names. Clone into a short folder (for example `C:\src\tca`) or enable Windows long path support.
+
 | Problem | Fix |
 |---|---|
 | `No module named 'cv2'` (or another package) | Ensure `.venv` is active, or invoke `.venv\Scripts\python.exe` directly. |
