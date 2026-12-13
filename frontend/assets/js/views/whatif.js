@@ -1,7 +1,7 @@
 // What-if analysis view — would a small change have defused the conflict?
 import { whatifOf, scene, config, isRealVideoMode, overviewOf } from "../data.js";
 import { render, dumbbell, barList } from "../charts.js";
-import { pageHead, kpis, chartPanel, sectionHead, callout, esc, meter, searchInput, enhanceTable } from "./ui.js";
+import { pageHead, kpis, chartPanel, sectionHead, callout, esc, pill, meter, searchInput, enhanceTable } from "./ui.js";
 
 export function renderWhatif(root) {
   const w = whatifOf();
@@ -65,7 +65,7 @@ export function renderWhatif(root) {
       <td>${esc(r.change)}</td>
       <td class="num">${r.before == null ? "—" : r.before + "%"}</td>
       <td style="width:150px" data-sort="${r.after == null ? -1 : r.after}">${r.after == null ? "—" : meter(r.after, level(r.after))}</td>
-      <td class="num">${r.reduction == null ? "—" : "-" + r.reduction + "%"}</td>
+      <td class="num">${r.reduction == null ? "—" : "-" + r.reduction + "%"}${r.secondary_risk_created ? ` ${pill("high", r.max_secondary_risk != null ? `new risk ${r.max_secondary_risk}%` : "new risk")}` : ""}</td>
     </tr>`).join("");
 
   const table = `<section class="panel pad-lg" id="whatif-all-sec">

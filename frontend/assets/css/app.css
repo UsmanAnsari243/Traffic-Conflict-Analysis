@@ -653,7 +653,7 @@ th.sortable[data-dir="desc"]::after { border-bottom: none; border-top: 4px solid
   background: var(--surface-3); color: var(--muted); flex: none;
 }
 .pstep.active { border-color: var(--accent); color: var(--ink); background: var(--accent-soft); }
-.pstep.active .pstep-idx { background: var(--accent); color: #FFFFFF; }
+.pstep.active .pstep-idx { background: var(--accent-btn); color: #FFFFFF; }
 .pstep.done { border-color: var(--good-border); color: var(--good-ink); background: var(--good-soft); }
 .pstep.done .pstep-idx { background: var(--good); color: #FFFFFF; }
 

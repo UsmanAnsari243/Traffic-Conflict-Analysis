@@ -102,7 +102,7 @@ export function renderUpload(root) {
           "Supports MP4, WEBM, AVI, and MOV files. Streaming upload with automatic perspective scaling or custom 4-point visual calibration."
         )}
 
-        <div id="drop-zone" class="dropzone" tabindex="0" role="button" aria-label="Drop video file or click to select">
+        <div id="drop-zone" class="dropzone">
           <div class="dropzone-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
@@ -137,14 +137,10 @@ export function renderUpload(root) {
           <summary>Visual Camera Calibration, Conflict Zone &amp; Virtual Tripwire Gates (Optional)</summary>
 
           <div style="display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap">
-            <label class="btn btn-secondary btn-sm" style="cursor:pointer">
-              Load Preview Frame
-              <input type="file" id="calib-video-file" accept="video/*" style="display:none">
-            </label>
-            <label class="btn btn-secondary btn-sm" style="cursor:pointer">
-              Import JSON
-              <input type="file" id="calib-file" accept=".json,application/json" style="display:none">
-            </label>
+            <button type="button" class="btn btn-secondary btn-sm" data-picks="calib-video-file">Load Preview Frame</button>
+            <input type="file" id="calib-video-file" accept="video/*" style="display:none">
+            <button type="button" class="btn btn-secondary btn-sm" data-picks="calib-file">Import JSON</button>
+            <input type="file" id="calib-file" accept=".json,application/json" style="display:none">
             <button type="button" class="btn btn-ghost btn-sm" id="calib-undo-btn">Undo Last</button>
             <button type="button" class="btn btn-ghost btn-sm" id="calib-clear">Clear Points</button>
             <span id="calib-status" role="status" style="font-size:12px;color:var(--muted)">Automatic perspective &amp; class-width auto-scaling enabled</span>
@@ -725,8 +721,8 @@ export function renderUpload(root) {
     fileInput.click();
   });
   dropZone.addEventListener("click", () => fileInput.click());
-  dropZone.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileInput.click(); }
+  root.querySelectorAll("[data-picks]").forEach((btn) => {
+    btn.addEventListener("click", () => root.querySelector(`#${btn.dataset.picks}`)?.click());
   });
   dropZone.addEventListener("dragover", (e) => {
     e.preventDefault();
@@ -891,6 +887,11 @@ export function renderUpload(root) {
           showToast("Video conflict audit complete.", "good");
           await fetchReport(jobId);
           loadRecentJobs();
+        } else if (st.status === "not_found") {
+          clearInterval(activeTimer);
+          activeTimer = null;
+          isUploading = false;
+          showError("The server no longer knows this analysis job. Upload the video again.");
         } else if (st.status === "failed") {
           clearInterval(activeTimer);
           activeTimer = null;
@@ -1715,12 +1716,10 @@ export function renderUpload(root) {
             b.setAttribute("aria-pressed", String(on));
           });
           const lvl = btn.dataset.lvl;
-          const q = (searchBox?.value || "").trim().toLowerCase();
           tbl.tBodies[0].querySelectorAll("tr").forEach((tr) => {
-            const matchSev = lvl === "all" || tr.dataset.level === lvl;
-            const matchText = !q || tr.textContent.toLowerCase().includes(q);
-            tr.style.display = matchSev && matchText ? "" : "none";
+            tr.dataset.filtered = lvl === "all" || tr.dataset.level === lvl ? "" : "1";
           });
+          if (searchBox) searchBox.dispatchEvent(new Event("input"));     // search applies both filters
         });
       });
     }

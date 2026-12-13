@@ -8,6 +8,7 @@ export async function renderCompare(root) {
   let runs = [];
   let per = [];
   let share = [];
+  let loadFailed = false;
 
   try {
     const res = await fetch("/api/videos", { cache: "no-store" });
@@ -37,7 +38,7 @@ export async function renderCompare(root) {
       });
     }
   } catch {
-    /* fallback to in-memory compare slice if offline */
+    loadFailed = true;          // fall back to the in-memory compare slice, and say so
   }
   if (root.dataset.renderSeq !== seq) return;
 
@@ -130,6 +131,7 @@ export async function renderCompare(root) {
 
   root.innerHTML =
     pageHead("Video Audit Compare", "Side-by-side surrogate safety comparison across real analyzed traffic videos.") +
+    (loadFailed ? `<p class="caption" role="status">Could not load the analysis list; showing the current clip only.</p>` : "") +
     activeBanner +
     kpis(kpiItems, 0) +
     `<div class="grid c32">${stacked.html}${shareChart.html}</div>` +

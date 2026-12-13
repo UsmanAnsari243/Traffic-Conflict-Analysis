@@ -15,7 +15,7 @@ function seedFromActiveEvent() {
       decel: 2.0,
       inZone: Boolean(ev.conflict_type?.toLowerCase().includes("cross")),
       density: "med",
-      sourceNote: `Seeded from real conflict event ${ev.event_id} (${ev.conflict_type})`,
+      sourceNote: `Starting values from event ${ev.event_id} (${ev.conflict_type}); inputs the event does not record are illustrative defaults`,
     };
   }
   return {
@@ -412,13 +412,16 @@ export function renderPlayground(root) {
         });
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const mlRes = await resp.json();
-        if (seq === reqSeq && mlRes && mlRes.riskScore != null) {
+        if (seq === reqSeq) {
+          if (!mlRes || mlRes.riskScore == null) throw new Error("no score returned");
           verdictCard?.removeAttribute("aria-busy");
+          if (factorChartEl) factorChartEl.style.visibility = "";
           renderTelemetry(mlRes, geom);
         }
       } catch {
         if (seq === reqSeq && verdictCard) {
           verdictCard.removeAttribute("aria-busy");
+          if (factorChartEl) factorChartEl.style.visibility = "hidden";     // it belongs to the previous inputs
           verdictCard.innerHTML = `<div class="empty" role="status" style="padding:18px;text-align:left">
             <p style="font-weight:700;color:var(--ink);margin:0 0 4px">Live ML Scorer Unavailable</p>
             <p style="margin:0;color:var(--muted);font-size:13px">Start <code>api_server.py</code> to compute HistGBM + TreeSHAP predictions via <code>POST /api/predict</code>.</p>

@@ -231,11 +231,38 @@ export function renderLive(root) {
         }).join("");
       }
       upgradeAllControls(uploadedSel.parentElement || uploadedSel);
-    } catch { /* ignore */ }
+    } catch {
+      uploadedSel.innerHTML = `<option value="">Could not load uploaded clips</option>`;
+    }
   }
   loadUploadedClips();
 
   const camRegList = root.querySelector("#cam-registry-list");
+  let viewedCamera = null;
+  let viewTimer = null;
+
+  function closeCameraView(message = "") {
+    viewedCamera = null;
+    clearInterval(viewTimer);
+    if (root.isConnected) setIdleUi(root, "Idle", "info", message);
+  }
+
+  async function viewCamera(cameraId) {
+    await stopLiveStream({ silent: true });          // the one HUD shows either stream, not both
+    if (!streamImg) return;
+    viewedCamera = cameraId;
+    streamImg.onload = null;
+    streamImg.onerror = () => closeCameraView(`Could not show camera ${cameraId}. Its state is listed below.`);
+    if (placeholder) placeholder.style.display = "none";
+    streamImg.style.display = "block";
+    streamImg.src = `/api/v1/cameras/${encodeURIComponent(cameraId)}/stream?loop=1&t=${Date.now()}`;
+    if (metaLine) metaLine.textContent = `Camera ${cameraId}`;
+    clearInterval(viewTimer);
+    viewTimer = setInterval(() => {
+      if (!root.isConnected) clearInterval(viewTimer);
+      else if (!camRegList?.contains(document.activeElement)) loadCamerasAndWarnings();   // keep focus steady
+    }, 5000);
+  }
   async function loadCamerasAndWarnings() {
     try {
       const [camR, warnR] = await Promise.all([
@@ -279,6 +306,7 @@ export function renderLive(root) {
                 body: JSON.stringify({ loop: true }),
               });
               showToast(`Started camera session ${b.dataset.id}`, "good");
+              viewCamera(b.dataset.id);
               await loadCamerasAndWarnings();
             } catch (err) {
               showToast(err.message, "error");
@@ -296,6 +324,7 @@ export function renderLive(root) {
                 body: "{}",
               });
               showToast(`Stopped camera ${b.dataset.id}`, "info");
+              if (viewedCamera === b.dataset.id) closeCameraView("Camera stopped.");
               await loadCamerasAndWarnings();
             } catch (err) {
               showToast(err.message, "error");
@@ -355,7 +384,9 @@ export function renderLive(root) {
           });
         });
       }
-    } catch { /* ignore offline static fallback */ }
+    } catch (err) {
+      if (camRegList) camRegList.innerHTML = `<p class="caption" role="status">Could not load cameras and warnings: ${esc(err.message)}</p>`;
+    }
   }
   loadCamerasAndWarnings();
 
@@ -585,6 +616,8 @@ export function renderLive(root) {
   }
 
   startBtn?.addEventListener("click", async () => {
+    viewedCamera = null;
+    clearInterval(viewTimer);
     const src = resolveSource();
     if (!src) {
       if (noteEl) {

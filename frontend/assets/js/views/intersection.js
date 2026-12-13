@@ -1,6 +1,6 @@
 // Intersection & Signalized Diagnostics Studio — Geometry Editor, Movement Matrix, Queues & Recommendations
 import { render, barList, chartColors as C, chartFont } from "../charts.js";
-import { dataSource, isRealVideoMode } from "../data.js";
+import { dataSource, isRealVideoMode, signalWindows } from "../data.js";
 import { pageHead, sectionHead, kpis, callout, pill, esc, cleanDisplayName, upgradeAllControls, apiRequest, setButtonBusy, showToast, askInlineConfirm } from "./ui.js";
 
 const GEOM_TOOLS = [
@@ -9,6 +9,8 @@ const GEOM_TOOLS = [
   { id: "queue_zone", label: "Queue Zone", kind: "poly", color: "#0D9488" },
   { id: "stop_line", label: "Stop Line (2 pts)", kind: "line", color: "#DC2626" },
 ];
+
+const MAX_PHASE_S = 3600;
 
 export function renderIntersection(root) {
   let intersections = [];
@@ -283,31 +285,22 @@ export function renderIntersection(root) {
       sigListEl.innerHTML = `<p class="caption" style="margin:0">No manual signal phase windows configured yet.</p>`;
       return;
     }
-    const groups = new Map();
-    signalTimeline.forEach((o) => {
-      const key = `${o.signal_group}|${o.state}`;
-      if (!groups.has(key)) groups.set(key, { key, sg: o.signal_group, state: o.state, t0: o.timestamp_s, t1: o.timestamp_s });
-      else {
-        const g = groups.get(key);
-        g.t0 = Math.min(g.t0, o.timestamp_s);
-        g.t1 = Math.max(g.t1, o.timestamp_s);
-      }
-    });
-    sigListEl.innerHTML = [...groups.values()].map((g) => `
+    const windows = signalWindows(signalTimeline);
+    sigListEl.innerHTML = windows.map((g, n) => `
       <div class="viol-row" style="cursor:default">
         <div class="viol-row-top">
           <span class="strong">${esc(g.sg)} — ${esc(g.state.toUpperCase())}</span>
           <div style="display:inline-flex;align-items:center;gap:6px">
             ${pill(g.state === "red" ? "high" : g.state === "yellow" ? "medium" : "good", `${g.t0}s – ${g.t1}s`)}
-            <button type="button" class="btn btn-ghost btn-sm sig-del-btn" data-key="${esc(g.key)}" aria-label="Remove phase ${esc(g.sg)} ${esc(g.state)}">Remove</button>
+            <button type="button" class="btn btn-ghost btn-sm sig-del-btn" data-window="${n}" aria-label="Remove phase ${esc(g.sg)} ${esc(g.state)}">Remove</button>
           </div>
         </div>
       </div>
     `).join("");
     sigListEl.querySelectorAll(".sig-del-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const key = btn.dataset.key;
-        signalTimeline = signalTimeline.filter((o) => `${o.signal_group}|${o.state}` !== key);
+        const gone = new Set(windows[Number(btn.dataset.window)].items);
+        signalTimeline = signalTimeline.filter((o) => !gone.has(o));
         renderSignalList();
         showToast("Removed signal phase window.", "info");
       });
@@ -546,7 +539,14 @@ export function renderIntersection(root) {
       showToast("Signal End (s) must be greater than Start (s).", "warn");
       return;
     }
-    for (let t = t0; t <= t1; t += 1.0) {
+    if (t1 - t0 > MAX_PHASE_S) {
+      showNote(`A signal window can be at most ${MAX_PHASE_S} s long.`, true);
+      return;
+    }
+    const times = [];
+    for (let t = t0; t < t1; t += 1.0) times.push(t);
+    times.push(t1);                       // keeps a fractional end
+    for (const t of times) {
       signalTimeline.push({ signal_group: sg, state: st, timestamp_s: t, confidence: 1.0, source_mode: "manual_phase_config" });
     }
     setDirty(true);
@@ -650,7 +650,9 @@ export function renderIntersection(root) {
           : `<option value="">No completed video jobs yet</option>`;
         upgradeAllControls(jobSel.parentElement || jobSel);
       }
-    } catch { /* ignore offline */ }
+    } catch {
+      if (jobSel) jobSel.innerHTML = `<option value="">Could not load analysed videos</option>`;
+    }
   }
 
   drawGeometryCanvas();

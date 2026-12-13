@@ -89,8 +89,8 @@ export async function loadData() {
         return state.data;
       }
     }
-  } catch {
-    /* offline or static mode without /api/videos */
+  } catch (err) {
+    console.warn("Could not load the latest analysis", err);    // static mode has no API
   }
   return state.data;
 }
@@ -806,4 +806,22 @@ export const fmtTtc = (s) => (s == null ? "—" : `${Number(s).toFixed(2)} s`);
 
 export function capitalize(s) {
   return s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
+}
+
+/** Split a 1 Hz signal timeline into contiguous windows per group and state. */
+export function signalWindows(timeline) {
+  const windows = [];
+  const open = new Map();
+  [...timeline].sort((a, b) => a.timestamp_s - b.timestamp_s).forEach((o) => {
+    const key = `${o.signal_group}|${o.state}`;
+    let w = open.get(key);
+    if (!w || o.timestamp_s - w.t1 > 1.5) {
+      w = { sg: o.signal_group, state: o.state, t0: o.timestamp_s, t1: o.timestamp_s, items: [] };
+      open.set(key, w);
+      windows.push(w);
+    }
+    w.t1 = o.timestamp_s;
+    w.items.push(o);
+  });
+  return windows;
 }

@@ -159,7 +159,7 @@ export function enhanceTable(tableEl, { search } = {}) {
       const q = search.value.trim().toLowerCase();
       let shown = 0;
       [...tbody.rows].forEach((r) => {
-        const match = !q || r.textContent.toLowerCase().includes(q);
+        const match = !r.dataset.filtered && (!q || r.textContent.toLowerCase().includes(q));
         r.style.display = match ? "" : "none";
         if (match) shown++;
       });

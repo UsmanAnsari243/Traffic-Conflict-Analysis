@@ -261,8 +261,8 @@ export async function refreshStudioVideoList() {
       const payload = await res.json();
       jobs = (payload.videos || payload.jobs || []).filter((j) => !j.status || j.status === "completed");
     }
-  } catch {
-    /* offline or static mode */
+  } catch (err) {
+    console.warn("Could not load the analysis list", err);      // static mode has no API
   }
 
   const curJob = isRealVideoMode() ? dataSource().job_id : "";

@@ -46,3 +46,10 @@ def test_fallback_transformer_does_not_rate_a_report_without_a_score(tmp_path):
                         'const o = M.convertVideoReportToStudioDashboard({"job_id": "s"}, {});'
                         "const result = o.compare.runs[0];")
     assert result["rating"] == "NOT RATED" and result["peak_risk"] is None
+
+
+def test_signal_windows_stay_separate_across_gaps(tmp_path):
+    result = run_module(tmp_path, "data.js",
+                        'const t = [0, 1, 2, 40, 41].map((s) => ({signal_group: "SG1", state: "red", timestamp_s: s}));'
+                        "const result = M.signalWindows(t).map((w) => [w.t0, w.t1, w.items.length]);")
+    assert result == [[0, 2, 3], [40, 41, 2]]

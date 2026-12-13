@@ -1374,7 +1374,7 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
                     reverse=True,
                 )
                 live_videos = [f"raw/videos/{p.name}" for p in vids[:12]]
-            recent_jobs = _list_recent_jobs()
+            recent_jobs = _list_recent_jobs(limit=100)       # pickers and Compare read this list
             return self._send_json({
                 "jobs": recent_jobs,
                 "videos": [j for j in recent_jobs if j.get("status") == "completed"],
