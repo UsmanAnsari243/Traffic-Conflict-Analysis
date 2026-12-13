@@ -1,7 +1,7 @@
 """Standardized adapter for academic trajectory benchmarks (inD, highD, INTERACTION).
 
 Transforms external dataset CSV formats into the internal 10 Hz TRAJ_COLUMNS schema,
-and provides a synthetic benchmark validation suite with ground-truth conflict labels.
+and provides a synthetic benchmark validation suite with scripted conflict labels.
 """
 from __future__ import annotations
 
@@ -236,7 +236,11 @@ adapt_interaction = adapt_roco
 
 
 def generate_benchmark_suite(output_dir: Path | str = "data/processed/benchmark") -> dict[str, tuple[pd.DataFrame, pd.DataFrame]]:
-    """Generate 3 deterministic synthetic kinematic verification scenes with exact ground-truth."""
+    """Generate 3 deterministic synthetic kinematic verification scenes.
+
+    The labels are hand-entered. They are not derived from the trajectories and do not all agree with
+    them (bodies pass through each other after contact), so they are not ground truth.
+    """
     out_path = Path(output_dir)
     out_path.mkdir(parents=True, exist_ok=True)
 
