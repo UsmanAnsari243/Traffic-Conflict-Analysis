@@ -1371,6 +1371,10 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         query = urllib.parse.parse_qs(url.query)
         if self._refuse_foreign(path, False):
             return
+        if path.startswith("/api/v1/cameras/") and path.endswith("/stream"):
+            client_ip = str(getattr(self, "client_address", ("local",))[0])
+            if not _COMPUTE_LIMITER.allow(f"{path}:{client_ip}"):
+                return self._send_json({"error": "Rate limit exceeded; retry shortly"}, status=429)
 
         # Health check probes (Docker, orchestrators, load balancers)
         if path in ("/health", "/api/health", "/api/v1/health"):

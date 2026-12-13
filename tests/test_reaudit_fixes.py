@@ -217,3 +217,11 @@ def test_timeline_reports_a_missing_ttc_as_null():
 
     pairs = pd.DataFrame({"t": [0.0, 0.1], "risk": [10.0, 12.0], "ttc": [np.inf, np.inf]})
     assert [b["min_ttc"] for b in api_server._build_timeline(pairs, pd.DataFrame())] == [None]
+
+
+def test_camera_stream_route_is_rate_limited(monkeypatch):
+    monkeypatch.setattr(api_server, "_COMPUTE_LIMITER", api_server.SlidingWindowRateLimiter(max_requests=1, window_s=60))
+    handler = _handler({"Host": "localhost:8000"}, path="/api/v1/cameras/c1/stream")
+    handler.do_GET()
+    handler.do_GET()
+    assert handler.sent[-1] == 429
