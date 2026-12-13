@@ -34,3 +34,12 @@ def test_model_that_differs_from_its_metadata_is_reported(tmp_path):
 
 def _sha_of(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def test_container_memory_limit_is_read_and_absent_limit_is_unknown(tmp_path):
+    from traffic_conflict.compute.hardware import _cgroup_free_gb
+
+    assert _cgroup_free_gb(tmp_path) is None
+    (tmp_path / "memory.max").write_text(str(4 * 1024**3))
+    (tmp_path / "memory.current").write_text(str(1024**3))
+    assert _cgroup_free_gb(tmp_path) == 3.0

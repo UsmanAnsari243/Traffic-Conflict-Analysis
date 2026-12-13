@@ -90,7 +90,8 @@ def _total_ram_gb() -> float:
     return 0.0
 
 
-def _available_ram_gb() -> float:
+def _available_ram_gb() -> float | None:
+    """Free RAM in GB, capped by the container limit; None when the platform does not report it."""
     try:
         if os.name == "nt":
             class MEMORYSTATUSEX(ctypes.Structure):
@@ -115,11 +116,24 @@ def _available_ram_gb() -> float:
             if meminfo.is_file():
                 for line in meminfo.read_text(encoding="utf-8").splitlines():
                     if line.startswith("MemAvailable:"):
-                        kb = int(line.split()[1])
-                        return round(kb / (1024**2), 2)
+                        host = int(line.split()[1]) / (1024**2)
+                        room = _cgroup_free_gb()
+                        return round(host if room is None else min(host, room), 2)
     except Exception:
         pass
-    return 0.0
+    return None
+
+
+def _cgroup_free_gb(root: Path = Path("/sys/fs/cgroup")) -> float | None:
+    """Memory left under a cgroup v2 limit; /proc/meminfo shows the host's inside a container."""
+    try:
+        limit = (root / "memory.max").read_text(encoding="utf-8").strip()
+        if limit == "max":
+            return None
+        used = int((root / "memory.current").read_text(encoding="utf-8"))
+        return max(0, int(limit) - used) / (1024**3)
+    except (OSError, ValueError):
+        return None
 
 
 def detect_hardware() -> dict[str, Any]:

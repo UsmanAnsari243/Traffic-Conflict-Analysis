@@ -83,7 +83,7 @@ To inspect local ignored media, models, databases, caches and generated outputs 
 # Download YOLO26 weights into models/detector/ (fast=yolo26n.pt, balanced/accurate=yolo26s.pt)
 python scripts/download_weights.py --all
 
-# Offline video conflict + telemetry audit (writes outputs/<stem>/report.json & annotated.mp4)
+# Offline video conflict + telemetry audit (writes CSV/JSON tables and annotated.mp4 to outputs/<stem>/; no report.json)
 python scripts/run_video.py --video data/raw/videos/<clip>.mp4 --mode balanced
 
 # Optional 4-point manual ground calibration (auto vanishing-point calibration runs when omitted)

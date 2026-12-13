@@ -47,6 +47,9 @@ def main(argv: list[str] | None = None) -> int:
             shutil.move(str(cwd_file), str(dest))
         elif cwd_file.exists() and cwd_file.resolve() != dest.resolve():
             cwd_file.unlink(missing_ok=True)
+        if not dest.is_file():
+            print(f"FAILED: {name} was not saved to {dest}", file=sys.stderr)
+            return 1
         print("saved", dest)
     return 0
 

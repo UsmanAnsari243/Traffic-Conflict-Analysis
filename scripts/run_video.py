@@ -210,9 +210,7 @@ def main(argv: list[str] | None = None) -> int:
         "events": int(len(events)),
         "pairs_scored": int(len(pairs)),
     }
-    eval_dir = Path("evaluation/results")
-    eval_dir.mkdir(parents=True, exist_ok=True)
-    (eval_dir / f"video_stats_{scene}.json").write_text(json.dumps(stats, indent=2), encoding="utf-8")
+    (out_dir / f"video_stats_{scene}.json").write_text(json.dumps(stats, indent=2), encoding="utf-8")
     if len(events) or len(tracks):
         render_video(video_str, tracks, events, str(out_dir / "annotated.mp4"), traj=traj, pairs=pairs, H=H)
     return 0

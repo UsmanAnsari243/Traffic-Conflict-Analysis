@@ -20,3 +20,13 @@ data/app_state.sqlite*
 outputs/*.mp4
 outputs/*/*.mp4
 outputs/colab_jobs/
+
+# secrets, local state and caches never belong in the image
+.env
+.env.*
+**/*.sqlite
+**/*.sqlite-*
+.claude/
+AUDIT_WORK/
+**/__pycache__/
+**/*.pyc

@@ -23,7 +23,7 @@ profiles:
     tracker: configs/traffic_botsort.yaml
     imgsz_gpu: 960
     imgsz_cpu: 832
-    multiscale: true
+    multiscale: true        # applied only with CUDA; CPU runs force this off
   accurate:
     weights: yolo26s.pt
     weights_fallback: yolo26n.pt

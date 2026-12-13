@@ -342,7 +342,7 @@ def delta_v_2d(rel_speed, mass_a=1500.0, mass_b=1500.0):
     rel_speed : array_like
         2D relative speed magnitude :math:`\\|\\mathbf{v}_B - \\mathbf{v}_A\\|_2` (:math:`\\text{m/s}`).
     mass_a, mass_b : float or array_like
-        Masses of road users A and B (:math:`\\text{kg}`). Can also be class strings mapped via ``CLASS_MASS_KG``.
+        Masses of road users A and B (:math:`\\text{kg}`).
     """
     rv = np.asarray(rel_speed, dtype=float)
     ma = np.asarray(mass_a, dtype=float)
@@ -370,7 +370,7 @@ def ttc_uncertainty_2d(distance, closing_speed, dist_sigma_m=0.25, vel_sigma_mps
 
     .. math::
         c_{\\text{TTC}} = \\exp\\left(-0.35 \\frac{\\sigma_{\\text{TTC}}}{\\max(\\text{TTC}, 0.5)}\\right)
-                          \\cdot \\exp\\left(-0.12 \\max(\\sigma_d - 0.5, 0)\\right)
+                          \\cdot \\exp\\left(-0.15 \\max(\\sigma_d - 0.5, 0)\\right)
 
     Parameters
     ----------
