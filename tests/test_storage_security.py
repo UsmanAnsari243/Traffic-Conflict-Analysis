@@ -106,7 +106,9 @@ def test_hardware_detection_and_model_registry(tmp_path, monkeypatch):
     from traffic_conflict.models import registry as reg_mod
     monkeypatch.setattr(reg_mod, "ROOT", Path(__file__).resolve().parents[1])
     gbm = Path(__file__).resolve().parents[1] / "models/risk/gbm.joblib"
-    if gbm.is_file():
+    if not gbm.is_file():
+        pytest.skip("needs models/risk/gbm.joblib; registration was not exercised")
+    else:
         entry = register_model(gbm, model_type="risk", version="v_test", activate=True, run_smoke=True)
         assert entry["is_active"] is True
         assert entry["metrics"]["smoke_test"]["danger_score"] > entry["metrics"]["smoke_test"]["safe_score"]

@@ -70,7 +70,9 @@ def test_evaluate_benchmark_catches_all_canonical_scenarios(tmp_path):
 
     # Verify trained calibrated ML model + kinematic gate when gbm.joblib is present
     gbm_path = ROOT / "models/risk/gbm.joblib"
-    if gbm_path.exists():
+    if not gbm_path.exists():
+        pytest.skip("needs models/risk/gbm.joblib; the trained-model half was not run")
+    else:
         df_ml = evaluate_benchmark(
             model_path=gbm_path,
             benchmark_dir=bench_dir,
