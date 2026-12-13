@@ -45,7 +45,7 @@ export function renderOperations(root) {
     </section>
 
     <section class="panel pad-lg" style="margin-bottom:20px">
-      ${sectionHead("Historical Analytics & Recurrence Filter", "Query persistent SQLite records across analyzed videos, live cameras, and warning states.")}
+      ${sectionHead("Historical Analytics & Recurrence Filter", "Query persistent SQLite records across analyzed videos (grouped by analysis time) and live warning states.")}
       <div class="live-controls" style="margin-bottom:16px">
         <div class="live-field">
           <label for="hist-cam-filter">Camera / Source Filter</label>

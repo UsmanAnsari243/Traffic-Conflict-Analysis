@@ -115,7 +115,7 @@ def build_historical_summary(
     total_high = sum(int(r.get("conflicts_high", 0)) for r in records)
     total_vru_conf = sum(int(r.get("vru_conflicts", 0)) for r in records)
 
-    # Hourly diurnal distribution & recurrent pattern counter
+    # Buckets use recorded_at, the UTC time of analysis, not the time of day in the footage
     by_hour: dict[str, dict[str, Any]] = defaultdict(lambda: {"records": 0, "users": 0, "conflicts": 0, "high_risk": 0, "duration_s": 0.0})
     type_totals: dict[str, int] = defaultdict(int)
     trend_series: list[dict[str, Any]] = []
