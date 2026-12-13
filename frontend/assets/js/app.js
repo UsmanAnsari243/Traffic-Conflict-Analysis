@@ -227,8 +227,8 @@ function syncProvenanceBanner() {
 
     badgesEl.innerHTML = [
       pill("info", shortCalib),
-      pill("good", `Ego ${egoPct}`),
-      pill("good", `Depth ${depthPct}`),
+      pill(diag.ego_motion_confidence != null ? "good" : "info", `Ego ${egoPct}`),
+      pill(diag.depth_confidence != null ? "good" : "info", `Depth ${depthPct}`),
       pill("info", `${validTrk} user${validTrk === 1 ? "" : "s"}`),
     ].join("");
 
