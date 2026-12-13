@@ -197,3 +197,15 @@ def test_an_error_mid_stream_does_not_write_a_second_response():
 
     broken_stream(handler)
     assert handler.sent == [] and handler.close_connection
+
+
+def test_upload_refuses_files_that_are_not_video(tmp_path, monkeypatch):
+    import io
+
+    monkeypatch.setattr(api_server, "ROOT", tmp_path)
+    body = (b'--BB\r\nContent-Disposition: form-data; name="video"; filename="run.exe"\r\n\r\nMZ\r\n--BB--\r\n')
+    handler = _handler({"Content-Type": "multipart/form-data; boundary=BB", "Content-Length": str(len(body))})
+    handler.rfile = io.BytesIO(body)
+    handler._handle_upload()
+    assert handler.sent == [415]
+    assert not [p for p in tmp_path.rglob("*") if p.is_file()]

@@ -1416,7 +1416,7 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
             live_videos = []
             if upload_dir.is_dir():
                 vids = sorted(
-                    (p for p in upload_dir.iterdir() if p.is_file() and p.suffix.lower() in (".mp4", ".avi", ".mov", ".mkv", ".m4v") and not p.name.startswith(".tmp_")),
+                    (p for p in upload_dir.iterdir() if p.is_file() and p.suffix.lower() in VIDEO_SUFFIXES and not p.name.startswith(".tmp_")),
                     key=lambda p: p.stat().st_mtime,
                     reverse=True,
                 )
@@ -1806,6 +1806,7 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         dest_path: Path | None = None
         deduplicated = False
         rejected_annotated = False
+        rejected_type = False
         incomplete = False
         too_large = False
 
@@ -1862,6 +1863,9 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
                     clean_name = "".join(c if c.isalnum() or c in "._-" else "_" for c in Path(raw_name).name) or "upload.mp4"
                     if clean_name.lower().startswith(("annotated_", "annotated_conflict_")):
                         rejected_annotated = True
+                        break
+                    if Path(clean_name).suffix.lower() not in VIDEO_SUFFIXES:
+                        rejected_type = True
                         break
                     safe_name = f"{job_id}_{clean_name}"
                     dest_path = dest_dir / safe_name
@@ -1953,6 +1957,9 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
                 dest_path.unlink(missing_ok=True)
             return self._send_json({"error": "File exceeds 500 MB upload limit"}, status=413)
 
+        if rejected_type:
+            return self._send_json(
+                {"error": f"Unsupported file type; upload one of {', '.join(VIDEO_SUFFIXES)}"}, status=415)
         if rejected_annotated:
             return self._send_json(
                 {"error": "Cannot re-upload an annotated output clip; please upload an unannotated source video."},
