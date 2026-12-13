@@ -39,3 +39,15 @@ def test_load_features_reads_existing_scenes_and_names_the_fix_when_none(tmp_pat
         dataset.load_features(["absent"])
     dataset.save_scene("s1", pd.DataFrame({"ttc_capped": [1.0]}))
     assert len(dataset.load_features(["s1", "absent"])) == 1
+
+
+def test_analysis_list_leaves_missing_report_values_unknown(tmp_path, monkeypatch):
+    from traffic_conflict.server import api_server
+
+    run = tmp_path / "outputs" / "job_x"
+    run.mkdir(parents=True)
+    (run / "report.json").write_text('{"job_id": "job_x"}', encoding="utf-8")
+    monkeypatch.setattr(api_server, "ROOT", tmp_path)
+    monkeypatch.setattr(api_server, "JOBS", {})
+    row = api_server._list_recent_jobs()[0]
+    assert row["overall_rating"] is None and row["accident_probability"] is None

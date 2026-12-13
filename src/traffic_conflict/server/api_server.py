@@ -387,6 +387,8 @@ def run_pipeline_worker(
             active_area=active_area, auto_scale=(not has_calib and not auto_calibrated),
         )
         motion_info["auto_calibrated"] = auto_calibrated
+        if has_calib:
+            motion_info["calibration_status"] = "manual_4pt_homography"   # report label only
         warnings.extend(motion_info.get("warnings", []))
         if traj.empty:
             traj = pd.DataFrame(columns=TRAJ_COLUMNS)
@@ -583,8 +585,8 @@ def _list_recent_jobs(limit: int = 12) -> list[dict[str, Any]]:
                     "job_id": jid,
                     "status": "completed",
                     "video_filename": rep.get("video_filename", jid),
-                    "accident_probability": rep.get("accident_probability", 0.0),
-                    "overall_rating": rep.get("overall_rating", "SAFE"),
+                    "accident_probability": rep.get("accident_probability"),
+                    "overall_rating": rep.get("overall_rating"),
                     "total_conflicts": rep.get("total_conflicts", 0),
                     "video_duration_s": rep.get("video_duration_s", 0.0),
                     "analysis_seconds": rep.get("analysis_seconds"),

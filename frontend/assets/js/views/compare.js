@@ -15,11 +15,12 @@ export async function renderCompare(root) {
     if (res.ok) {
       const payload = await res.json();
       const vids = (payload.videos || []).filter((v) => !v.status || v.status === "completed");
+      const known = (n) => (n == null ? null : Number(n));
       runs = vids.map((v) => {
         const name = cleanDisplayName(v.video_filename || v.job_id);
         const total = Number(v.total_conflicts || 0);
-        const high = Number(v.high_risk_conflicts || 0);
-        const med = Math.max(0, total - high);
+        const high = known(v.high_risk_conflicts);          // the list does not report these yet
+        const med = high == null ? null : Math.max(0, total - high);
         const peak = v.accident_probability == null ? null : Math.round(Number(v.accident_probability));
         return {
           job_id: v.job_id,
@@ -29,10 +30,9 @@ export async function renderCompare(root) {
           events: total,
           high,
           medium: med,
-          median_risk: peak ?? 0,
           peak_risk: peak,
           rating: v.overall_rating || "NOT RATED",
-          vehicles: Number(v.vehicles_analyzed || 0),
+          vehicles: known(v.vehicles_analyzed),
           duration_s: v.video_duration_s != null ? Number(v.video_duration_s).toFixed(1) : "—",
         };
       });
@@ -71,6 +71,7 @@ export async function renderCompare(root) {
     }))
     .sort((a, b) => b.share - a.share);
 
+  const hasLevels = per.every((p) => p.high != null);
   const ds = dataSource();
   const realVideo = isRealVideoMode();
   const names = per.map((p) => p.name);
@@ -78,14 +79,14 @@ export async function renderCompare(root) {
   const kpiItems = per.slice(0, 4).map((p) => ({
     label: p.name,
     value: `<span class="num">${fmtInt(p.events)}</span>`,
-    note: `${fmtInt(p.high)} high-risk | Peak ${p.peak_risk == null ? "—" : `${p.peak_risk}%`} (${p.rating || "AUDIT"})`,
+    note: `${p.high == null ? "" : `${fmtInt(p.high)} high-risk | `}Peak ${p.peak_risk == null ? "—" : `${p.peak_risk}%`} (${p.rating || "AUDIT"})`,
   }));
 
   const activeBanner = realVideo
     ? callout(`<b>Comparing Analyzed Real Footage:</b> Active clip <b>${esc(cleanDisplayName(ds.video_filename || ds.job_id))}</b> (${fmtInt(ds.total_conflicts)} conflicts, ${ds.accident_probability == null ? "unreported" : `${ds.accident_probability}%`} peak risk) alongside ${runs.length} real video audit${runs.length === 1 ? "" : "s"}. Click any card or table row to inspect it in Overview.`)
     : "";
 
-  const stacked = chartPanel({
+  const stacked = hasLevels ? chartPanel({
     title: "Conflicts per analyzed video by risk level",
     find: `${worst(per)} shows the highest count of high-risk events (${fmtInt(Math.max(...per.map((p) => p.high)))}).`,
     height: 310,
@@ -93,25 +94,30 @@ export async function renderCompare(root) {
       { name: "High risk", data: per.map((p) => p.high), color: C.high },
       { name: "Medium risk", data: per.map((p) => p.medium), color: C.medium, top: true },
     ], { yName: "events", left: 20 }),
+  }) : chartPanel({
+    title: "Conflicts per analyzed video",
+    find: "The split by risk level is not reported in the analysis list.",
+    height: 310,
+    option: barList(names, per.map((p) => p.events)),
   });
 
-  const shareChart = chartPanel({
+  const shareChart = hasLevels ? chartPanel({
     title: "Share of events that are high risk",
     find: share.length ? `Highest share in ${share[0].name}.` : "",
     height: 310,
     option: barList(share.map((s) => s.name), share.map((s) => s.share), { suffix: "%" }),
-  });
+  }) : null;
 
   const rowsHtml = runs
     .map(
       (r) => `<tr class="row-click" data-jid="${esc(r.job_id || "")}" title="Load ${esc(r.name)} into Studio Overview">
         <td class="strong">${esc(r.name)}</td>
         <td>${esc(r.rating || "AUDIT")}</td>
-        <td class="num">${fmtInt(r.vehicles)}</td>
+        <td class="num">${r.vehicles == null ? "—" : fmtInt(r.vehicles)}</td>
         <td class="num">${esc(r.duration_s)} s</td>
         <td class="num">${fmtInt(r.events)}</td>
-        <td class="num">${fmtInt(r.high)}</td>
-        <td class="num">${fmtInt(r.medium)}</td>
+        <td class="num">${r.high == null ? "—" : fmtInt(r.high)}</td>
+        <td class="num">${r.medium == null ? "—" : fmtInt(r.medium)}</td>
         <td class="num">${r.peak_risk == null ? "—" : Math.round(r.peak_risk) + "%"}</td>
       </tr>`
     )
@@ -134,11 +140,11 @@ export async function renderCompare(root) {
     (loadFailed ? `<p class="caption" role="status">Could not load the analysis list; showing the current clip only.</p>` : "") +
     activeBanner +
     kpis(kpiItems, 0) +
-    `<div class="grid c32">${stacked.html}${shareChart.html}</div>` +
+    (shareChart ? `<div class="grid c32">${stacked.html}${shareChart.html}</div>` : stacked.html) +
     table;
 
   stacked.mount(root, render);
-  shareChart.mount(root, render);
+  shareChart?.mount(root, render);
 
   const tbl = root.querySelector("table.data");
   enhanceTable(tbl);

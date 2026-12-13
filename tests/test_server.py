@@ -388,6 +388,19 @@ def test_empty_detections_on_blank_video_report_zero_vehicles(tmp_path, monkeypa
         rep = api_server.REPORTS["blank_job"]
         assert rep["vehicles_analyzed"] == 0
         assert rep["total_conflicts"] == 0
+
+        calib = tmp_path / "calib.json"
+        calib.write_text('{"pixel_pts": [[40, 200], [280, 200], [200, 80], [120, 80]], "world_pts": [[0, 0], [7, 0], [7, 30], [0, 30]]}', encoding="utf-8")
+        with (
+            patch.object(api_server, "_get_yolo", return_value=MagicMock()),
+            patch.object(api_server, "track_video", return_value=(empty_tracks, 10.0)),
+            patch.object(api_server, "_get_scorer", return_value=None),
+            patch.object(api_server, "_get_explainer", return_value=None),
+            patch.object(api_server, "analyse", return_value=(pd.DataFrame(), pd.DataFrame())),
+            patch.object(api_server, "render_video"),
+        ):
+            api_server.run_pipeline_worker("calib_job", str(blank), calib_path=str(calib), mode="fast")
+        assert api_server.REPORTS["calib_job"]["calibration_status"] == "manual_4pt_homography"
     finally:
         api_server.JOBS.clear()
         api_server.JOBS.update(orig_jobs)
