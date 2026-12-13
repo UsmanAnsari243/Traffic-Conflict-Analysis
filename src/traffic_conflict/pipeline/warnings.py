@@ -158,9 +158,9 @@ class WarningLifecycleEngine:
                 "escalation_rate_per_s": round(esc_rate, 2),
                 "statement_type": "predictive_risk_warning" if tier_conf < 0.8 else "high_confidence_hazard_warning",
                 "uncertainty_note": (
-                    f"Localization uncertainty ±{unc_m:.2f} m; calibrated probabilistic alert, not certainty."
+                    f"Localization uncertainty ±{unc_m:.2f} m; surrogate conflict alert, not certainty."
                     if unc_m is not None
-                    else "Localization uncertainty was not measured; alert is probabilistic, not certainty."
+                    else "Localization uncertainty was not measured; surrogate conflict alert, not certainty."
                 ),
             }
 
