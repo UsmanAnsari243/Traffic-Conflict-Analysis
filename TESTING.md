@@ -58,7 +58,7 @@ Feature extraction caches one parquet file per scene inside `data/processed/feat
 
 ```bash
 python scripts/build_dataset.py --include-extra
-python scripts/train_risk.py --include-extra
+python scripts/train_risk.py --label label_ssm --include-extra
 python scripts/train_risk.py --label label --include-extra --out models/risk/gbm_ttc.joblib
 python scripts/evaluate.py --include-extra
 python scripts/evaluate_benchmark.py
