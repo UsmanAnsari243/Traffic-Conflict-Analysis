@@ -200,6 +200,11 @@ function _normalizeConflictType(rawType) {
   return s.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
+function measuredConfidence(value) {
+  const n = _rnd(value, 2);
+  return n != null && n > 0 && n <= 1 ? n : null;
+}
+
 export function computeCalibrationDiagnostics(report) {
   if (!report || typeof report !== "object") return null;
   if (report.calibration_diagnostics?.diagnostics_schema_version === 2) {
@@ -242,10 +247,6 @@ export function computeCalibrationDiagnostics(report) {
 
   const bevTracks = report.bev_map?.tracks || [];
   const validTracks = Number(report.vehicles_analyzed ?? bevTracks.filter((t) => !t.is_ego).length);
-  const measuredConfidence = (value) => {
-    const n = _rnd(value, 2);
-    return n != null && n > 0 && n <= 1 ? n : null;
-  };
   const egoConf = measuredConfidence(report.ego_motion_confidence);
   const depthConf = measuredConfidence(report.depth_confidence);
   const rawUncertainty = _rnd(report.baseline_uncertainty_m, 2);

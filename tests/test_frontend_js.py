@@ -1,0 +1,33 @@
+"""Run small checks against the browser modules with Node (skipped when Node is absent)."""
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+JS = Path(__file__).resolve().parents[1] / "frontend/assets/js"
+NODE = shutil.which("node")
+pytestmark = pytest.mark.skipif(NODE is None, reason="node is not installed")
+
+
+def run_module(tmp_path, module, body):
+    """Import a copy of a dependency-free frontend module as ESM and print `body`'s result as JSON."""
+    (tmp_path / "mod.mjs").write_text((JS / module).read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "run.mjs").write_text(
+        'import * as M from "./mod.mjs";\n' + body + "\nprocess.stdout.write(JSON.stringify(result));\n",
+        encoding="utf-8")
+    done = subprocess.run([NODE, str(tmp_path / "run.mjs")], capture_output=True, text=True,
+                          encoding="utf-8", timeout=60)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def test_fallback_transformer_handles_a_report_with_events(tmp_path):
+    report = {"job_id": "j", "video_duration_s": 5.0, "vehicles_analyzed": 2,
+              "events": [{"event_id": "j_1", "track_a": 1, "track_b": 2, "time_s": 1.0,
+                          "risk_score": 70, "confidence": 0.8}]}
+    result = run_module(tmp_path, "data.js",
+                        f"const result = M.convertVideoReportToStudioDashboard({json.dumps(report)}, {{}})"
+                        ".events_list.length;")
+    assert result == 1
