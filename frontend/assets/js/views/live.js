@@ -677,6 +677,8 @@ export function renderLive(root) {
   });
 
   return () => {
+    viewedCamera = null;
+    clearInterval(viewTimer);
     stopLiveStream({ silent: true });
     if (_activeRoot === root) _activeRoot = null;
   };

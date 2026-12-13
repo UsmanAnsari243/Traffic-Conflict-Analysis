@@ -143,7 +143,7 @@ export function renderOperations(root) {
                 <td class="num">${w.min_ttc != null ? `${w.min_ttc} s` : "—"}</td>
                 <td>
                   <div style="display:flex;gap:6px;flex-wrap:wrap">
-                    <button type="button" class="btn btn-secondary btn-sm warn-act-btn" data-id="${esc(w.warning_id)}" data-act="ack">Ack</button>
+                    ${w.state === "resolved" || w.state === "expired" ? "" : `<button type="button" class="btn btn-secondary btn-sm warn-act-btn" data-id="${esc(w.warning_id)}" data-act="ack">Ack</button>`}
                     <button type="button" class="btn btn-secondary btn-sm warn-act-btn" data-id="${esc(w.warning_id)}" data-act="resolve">Resolve</button>
                   </div>
                 </td>

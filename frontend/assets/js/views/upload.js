@@ -935,16 +935,17 @@ export function renderUpload(root) {
       }
       jobsList.innerHTML = jobs.map((j) => {
         const rating = String(j.overall_rating || j.status || "").toLowerCase();
-        const badgeCls = rating.includes("high") ? "high" : rating.includes("med") ? "medium" : j.status === "processing" ? "info" : "good";
+        const failed = j.status === "failed";
+        const badgeCls = failed ? "high" : rating.includes("high") ? "high" : rating.includes("med") ? "medium" : j.status === "processing" ? "info" : "good";
         const jScore = j.surrogate_conflict_score ?? j.accident_probability;
-        const pctLabel = jScore != null ? `${jScore}%` : (j.progress != null ? `${j.progress}%` : "—");
+        const pctLabel = failed ? "failed" : jScore != null ? `${jScore}%` : (j.progress != null ? `${j.progress}%` : "—");
         const isDone = !j.status || j.status === "completed";
         return `
           <div class="job-card-row">
             <button type="button" class="job-item" data-job="${esc(j.job_id)}" data-status="${esc(j.status)}">
               <div style="min-width:0">
                 <div class="job-item-title">${esc(cleanDisplayName(j.video_filename || j.job_id))}</div>
-                <div class="job-item-meta">${j.total_conflicts ?? 0} conflicts | ${j.analysis_seconds ? `${j.analysis_seconds}s` : (j.status || "ready")}</div>
+                <div class="job-item-meta">${failed ? "Analysis failed" : `${j.total_conflicts ?? 0} conflicts | ${j.analysis_seconds ? `${j.analysis_seconds}s` : (j.status || "ready")}`}</div>
               </div>
               ${pill(badgeCls, pctLabel)}
             </button>
