@@ -18,3 +18,19 @@ def test_recorded_hashes_match_checked_out_files():
         assert _sha(f"evaluation/results/{name}") == expected, name
     assert _sha("data/manifests/dataset_manifest.json") == run["dataset_manifest_sha256"]
     assert _sha("models/risk/gbm.json") == run["training_metadata_sha256"]
+
+
+def test_model_that_differs_from_its_metadata_is_reported(tmp_path):
+    from traffic_conflict.risk.scorer import model_metadata_mismatch
+
+    model = tmp_path / "gbm.joblib"
+    model.write_bytes(b"model")
+    assert "could not be checked" in model_metadata_mismatch(model)
+    model.with_suffix(".json").write_text(json.dumps({"artifact_sha256": _sha_of(b"model")}))
+    assert model_metadata_mismatch(model) is None
+    model.write_bytes(b"other model")
+    assert "is not the model described" in model_metadata_mismatch(model)
+
+
+def _sha_of(data):
+    return hashlib.sha256(data).hexdigest()

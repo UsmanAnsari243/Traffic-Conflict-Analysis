@@ -1,5 +1,8 @@
 """Combines features into a 0-100 risk score (rule-based first, then LightGBM / HistGBM / GBM)."""
+import hashlib
 import importlib.util
+import json
+from pathlib import Path
 
 import joblib
 import numpy as np
@@ -215,6 +218,20 @@ class MLScorer:
         except Exception:
             pass
         return s
+
+
+def model_metadata_mismatch(path) -> str | None:
+    """Warning text when a model file is not the one described by its sibling .json, else None."""
+    path = Path(path)
+    try:
+        expected = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))["artifact_sha256"]
+        actual = hashlib.sha256(path.read_bytes()).hexdigest()
+    except (OSError, ValueError, KeyError, TypeError):
+        return f"Risk model {path.name} could not be checked against its recorded metadata."
+    if actual == expected:
+        return None
+    return (f"Risk model {path.name} (SHA-256 {actual[:8]}) is not the model described by its metadata "
+            f"({str(expected)[:8]}). Published evaluation figures do not describe these scores.")
 
 
 DEFAULT_LEVELS = {"low": 0.10, "medium": 0.30, "high": 0.60}   # same as configs/risk.yaml

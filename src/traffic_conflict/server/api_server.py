@@ -41,7 +41,7 @@ from traffic_conflict.pipeline.run_pipeline import analyse
 from traffic_conflict.pipeline.stream import LiveConflictDetector
 from traffic_conflict.risk.evt import enrich_safety_indicators, evt_safety_summary
 from traffic_conflict.risk.features import FEATURES, add_features, ensure_feature_columns
-from traffic_conflict.risk.scorer import MLScorer, kinematic_adjust, risk_tier, rule_components, rule_score, tier_thresholds
+from traffic_conflict.risk.scorer import MLScorer, kinematic_adjust, model_metadata_mismatch, risk_tier, rule_components, rule_score, tier_thresholds
 from traffic_conflict.server.routes_platform import handle_v1_delete, handle_v1_get, handle_v1_post
 from traffic_conflict.server.security import (
     SlidingWindowRateLimiter,
@@ -280,6 +280,9 @@ def run_pipeline_worker(
         if not model_p.exists():
             raise FileNotFoundError("Risk model models/risk/gbm.joblib is missing (models are not in git). "
                                     "Train it first: python scripts/train_risk.py --label label_ssm")
+        mismatch = model_metadata_mismatch(model_p)
+        if mismatch:
+            warnings.append(mismatch)
 
         # 1. Run SOTA Multi-Scale Detection & Tracking via shared profile spec
         spec = resolve_profile_spec(str(mode or "balanced").lower())
