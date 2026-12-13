@@ -26,7 +26,7 @@ outputs/colab_jobs/
 .env.*
 **/*.sqlite
 **/*.sqlite-*
-.claude/
+**/*.local.json
 AUDIT_WORK/
 **/__pycache__/
 **/*.pyc
