@@ -114,7 +114,7 @@ python src/traffic_conflict/server/api_server.py 8000
 Place raw footage in `data/raw/videos/`, download detector weights once, calibrate ground points if camera geometry is fixed, and run either offline analysis or live streaming:
 
 ```bash
-python scripts/download_weights.py
+python scripts/download_weights.py --all
 python scripts/calibrate.py --video data/raw/videos/junction1.mp4 --out configs/calib_junction1.json
 python scripts/run_video.py --video data/raw/videos/junction1.mp4 --calib configs/calib_junction1.json
 python scripts/stream_conflict.py --source data/raw/videos/junction1.mp4 --calib configs/calib_junction1.json --out outputs/live_junction1.mp4
