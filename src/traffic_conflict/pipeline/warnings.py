@@ -129,7 +129,7 @@ class WarningLifecycleEngine:
             target_state, sev = _classify_warning_state(risk, tier_conf, ttc, vru, esc_rate)
             if target_state == "normal":
                 self._pending_hits.pop(key, None)
-                if cur is not None and cur["state"] in ("developing_risk", "warning", "critical"):
+                if cur is not None and cur["state"] in ("developing_risk", "warning", "critical", "acknowledged"):
                     if (ts - float(cur.get("last_hot_t", ts))) >= self.resolve_grace_s:
                         cur["state"] = "resolved"
                         cur["last_seen_t"] = ts
@@ -199,7 +199,9 @@ class WarningLifecycleEngine:
             else:
                 old_state = cur["state"]
                 # Preserve acknowledged/suppressed UNLESS genuinely escalating to a strictly higher tier
-                escalated = SEVERITY_RANK.get(target_state, 0) > SEVERITY_RANK.get(old_state, 0)
+                # an acknowledged record keeps the tier it was acknowledged at
+                base_state = cur.get("acked_state", old_state) if old_state in ("acknowledged", "suppressed") else old_state
+                escalated = SEVERITY_RANK.get(target_state, 0) > SEVERITY_RANK.get(base_state, 0)
                 if old_state not in ("acknowledged", "suppressed") or escalated:
                     cur["state"] = target_state
                 cur["event_type"] = ev_type
@@ -238,7 +240,7 @@ class WarningLifecycleEngine:
 
         active_list = sorted(
             [
-                {k: v for k, v in rec.items() if k != "last_hot_t"}
+                {k: v for k, v in rec.items() if k not in ("last_hot_t", "acked_state")}
                 for rec in self._active.values()
                 if rec["state"] in ("developing_risk", "warning", "critical")
             ],
@@ -257,10 +259,12 @@ class WarningLifecycleEngine:
             raise ValueError(f"Unsupported manual transition: {new_state!r}")
         for key, rec in list(self._active.items()):
             if rec["warning_id"] == warning_id:
+                if rec["state"] not in ("acknowledged", "suppressed"):
+                    rec["acked_state"] = rec["state"]
                 rec["state"] = new_state
                 self._flush_db(rec, force=True)
                 if new_state == "resolved":
                     self._history.append(rec)
                     self._active.pop(key, None)
-                return {k: v for k, v in rec.items() if k != "last_hot_t"}
+                return {k: v for k, v in rec.items() if k not in ("last_hot_t", "acked_state")}
         return None

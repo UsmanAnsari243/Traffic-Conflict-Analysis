@@ -116,3 +116,18 @@ def test_unmeasured_confidence_is_stored_as_null(tmp_path, monkeypatch):
     assert out["active_warnings"][0]["confidence"] is None
     assert out["active_warnings"][0]["state"] == "developing_risk"
     assert list_warnings()[0]["confidence"] is None
+
+
+def test_acknowledgement_survives_until_a_higher_tier_and_then_resolves():
+    eng = WarningLifecycleEngine(camera_id="cam_ack", persist_frames=1, persist_to_db=False)
+    pair = {"id_a": 1, "id_b": 2, "confidence": 0.9}
+    wid = eng.step(0.0, [{**pair, "risk": 40.0, "ttc": 2.2}])["active_warnings"][0]["warning_id"]
+    eng.acknowledge(wid)
+    same = eng.step(0.2, [{**pair, "risk": 40.0, "ttc": 2.2}])
+    assert same["transitions"] == [] and same["active_warnings"] == []
+    higher = eng.step(0.4, [{**pair, "risk": 90.0, "ttc": 0.6}])
+    assert higher["active_warnings"][0]["state"] == "critical"
+    eng.acknowledge(wid)
+    eng.step(1.0, [{**pair, "risk": 4.0, "ttc": 9.0}])
+    done = eng.step(3.0, [{**pair, "risk": 4.0, "ttc": 9.0}])
+    assert done["transitions"][0]["state"] == "resolved"
