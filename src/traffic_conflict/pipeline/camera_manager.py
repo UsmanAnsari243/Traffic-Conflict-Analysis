@@ -76,6 +76,8 @@ class CameraSession:
             self.allow_private_network = bool(allow_private_network)
         self._detector_factory = detector_factory
         self.stopped_by_request = False
+        self._removed = False
+        self._persist_lock = threading.Lock()
         self._source_fps: float = 0.0
 
         self._stop_event = threading.Event()
@@ -165,6 +167,16 @@ class CameraSession:
             if error is not None:
                 self.status["error"] = error
                 self.status["error_history"].append({"ts": round(time.time(), 1), "error": error})
+        with self._persist_lock:
+            if not self._removed:      # a slow worker must not re-create a deleted camera
+                self._persist_state(state)
+
+    def forget(self) -> None:
+        """Stop writing this session to the database."""
+        with self._persist_lock:
+            self._removed = True
+
+    def _persist_state(self, state: str) -> None:
         try:
             update_camera_Runtime_state(
                 self.camera_id,
@@ -596,6 +608,9 @@ class CameraManager:
     def remove_camera(self, camera_id: str) -> None:
         """Stop and forget a session, so a deleted camera does not linger in listings."""
         with self._start_lock(camera_id):
+            sess = self.get_session(camera_id)
+            if sess is not None:
+                sess.forget()
             self.stop_camera(camera_id)
             with self._lock:
                 self._sessions.pop(camera_id, None)

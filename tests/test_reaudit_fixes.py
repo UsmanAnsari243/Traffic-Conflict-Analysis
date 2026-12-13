@@ -52,3 +52,15 @@ def test_camera_start_never_downloads_missing_weights(monkeypatch, tmp_path):
     with pytest.raises(FileNotFoundError, match="not installed"):
         stream.LiveConflictDetector(weights="yolo26s.pt")
     assert loaded == []
+
+
+def test_deleted_camera_is_not_recreated_by_its_worker(monkeypatch):
+    from traffic_conflict.pipeline import camera_manager as cm
+
+    writes = []
+    monkeypatch.setattr(cm, "update_camera_Runtime_state", lambda *a, **k: writes.append(a))
+    sess = cm.CameraSession("gone", source="x.mp4", allow_private_network=False)
+    sess._set_state("running")
+    sess.forget()
+    sess._set_state("stopped")
+    assert len(writes) == 1
