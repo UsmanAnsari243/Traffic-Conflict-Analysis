@@ -64,3 +64,31 @@ def test_deleted_camera_is_not_recreated_by_its_worker(monkeypatch):
     sess.forget()
     sess._set_state("stopped")
     assert len(writes) == 1
+
+
+def test_simultaneous_starts_respect_the_camera_limit(monkeypatch):
+    from traffic_conflict.pipeline import camera_manager as cm
+
+    alive = set()
+
+    def slow_start(self):
+        time.sleep(0.02)
+        alive.add(self.camera_id)
+
+    monkeypatch.setattr(cm.CameraSession, "start", slow_start)
+    monkeypatch.setattr(cm.CameraSession, "is_alive", lambda self: self.camera_id in alive)
+    monkeypatch.setattr(cm, "resolve_compute_profile", lambda mode: {"max_workers": 2})
+    manager, refused = cm.CameraManager(), []
+
+    def start(i):
+        try:
+            manager.start_camera(f"c{i}", source="x.mp4", allow_private_network=False)
+        except cm.CameraLimitError:
+            refused.append(i)
+
+    threads = [threading.Thread(target=start, args=(i,)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(alive) == 2 and len(refused) == 6

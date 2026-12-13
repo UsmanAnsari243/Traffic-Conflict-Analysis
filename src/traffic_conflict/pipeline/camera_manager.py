@@ -541,6 +541,7 @@ class CameraManager:
         self._lock = threading.Lock()
         self._sessions: dict[str, CameraSession] = {}
         self._start_locks: dict[str, threading.RLock] = {}
+        self._admission = threading.Lock()     # the limit check and registration are one step
 
     def _start_lock(self, camera_id: str) -> threading.RLock:
         with self._lock:
@@ -569,7 +570,7 @@ class CameraManager:
         allow_private_network: bool | None = None,
         detector_factory: Callable[..., Any] | None = None,
     ) -> CameraSession:
-        with self._start_lock(camera_id):
+        with self._start_lock(camera_id), self._admission:
             limit = int(resolve_compute_profile(mode).get("max_workers", 2))
             with self._lock:
                 others = sum(1 for cid, other in self._sessions.items() if cid != camera_id and other.is_alive())
