@@ -1282,6 +1282,7 @@ def _guard_route(method):
     """Answer an unexpected route error with JSON instead of dropping the connection."""
     @functools.wraps(method)
     def wrapper(self, *args, **kwargs):
+        self._response_started = False
         try:
             return method(self, *args, **kwargs)
         except ConnectionError:
@@ -2040,6 +2041,8 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
             return self._send_json({"error": err or "Body must be JSON"}, status=err_code)
         try:
             res = _predict_sandbox(payload)
+        except (TypeError, ValueError):
+            return self._send_json({"error": "Inputs must be numbers"}, status=400)
         except Exception as exc:
             return self._send_json({"error": safe_error_message(exc, "Prediction failed")}, status=500)
         return self._send_json(res)
