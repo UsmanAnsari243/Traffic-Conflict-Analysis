@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+import warnings
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -80,11 +81,8 @@ def fcd_to_trajectories(fcd_xml: str, scene_id: str, step_length: float = 0.1,
         for v in el.findall("vehicle"):
             rows.append((t, v.get("id"), float(v.get("x")), float(v.get("y")),
                          float(v.get("speed")), float(v.get("angle")), v.get("type"), v.get("lane"), False))
-        vehicle_ids = {v.get("id") for v in el.findall("vehicle")}
         for p in el.findall("person"):
-            # SUMO numbers persons and vehicles separately; keep a clash from merging two road users
-            pid = f"person:{p.get('id')}" if p.get("id") in vehicle_ids else p.get("id")
-            rows.append((t, pid, float(p.get("x")), float(p.get("y")),
+            rows.append((t, p.get("id"), float(p.get("x")), float(p.get("y")),
                          float(p.get("speed") or 0.0), float(p.get("angle") or 0.0),
                          p.get("type") or "person", p.get("lane") or p.get("edge") or "", True))
         el.clear()
@@ -92,6 +90,9 @@ def fcd_to_trajectories(fcd_xml: str, scene_id: str, step_length: float = 0.1,
         return pd.DataFrame(columns=TRAJ_COLUMNS + ["lane_change"])
 
     df = pd.DataFrame(rows, columns=["t", "vid", "x", "y", "speed", "angle", "vtype", "lane", "is_person"])
+    # SUMO numbers persons and vehicles separately; keep a clash anywhere in the run from merging two road users
+    clash = df["is_person"] & df["vid"].isin(set(df.loc[~df["is_person"], "vid"]))
+    df.loc[clash, "vid"] = "person:" + df.loc[clash, "vid"]
     df["cls"] = [_map_sumo_vtype(vt, ip) for vt, ip in zip(df["vtype"], df["is_person"])]
     # SUMO angle: degrees, 0 = north, clockwise. Convert to maths heading (0 = east, CCW).
     rad = np.deg2rad(df["angle"])
@@ -164,6 +165,7 @@ def parse_ground_truth(ssm_xml: str, collision_xml: str | None, scene_id: str) -
     ttc_thr, pet_thr, drac_thr = g("ttc_s", 1.5), g("pet_s", 1.0), g("drac_ms2", 3.35)
     use = set(g("measures", ["ttc", "pet", "collision"]))
     rows = []
+    skipped = 0
     for _, el in ET.iterparse(ssm_xml, events=("end",)):
         if el.tag != "conflict":
             continue
@@ -174,12 +176,20 @@ def parse_ground_truth(ssm_xml: str, collision_xml: str | None, scene_id: str) -
                                               (t_drac, "drac", drac, drac > drac_thr)) if ok and m in use]
         if hits:
             t, m, v = min(hits)                       # earliest violated measure
-            rows.append((int(el.get("ego")), int(el.get("foe")), t, m, v))
+            if el.get("ego", "").isdigit() and el.get("foe", "").isdigit():
+                rows.append((int(el.get("ego")), int(el.get("foe")), t, m, v))
+            else:
+                skipped += 1
         el.clear()
     if "collision" in use and collision_xml and Path(collision_xml).exists():
         for _, el in ET.iterparse(collision_xml, events=("end",)):
             if el.tag == "collision":
-                rows.append((int(el.get("collider")), int(el.get("victim")), float(el.get("time")), "collision", 0.0))
+                if el.get("collider", "").isdigit() and el.get("victim", "").isdigit():
+                    rows.append((int(el.get("collider")), int(el.get("victim")), float(el.get("time")), "collision", 0.0))
+                else:
+                    skipped += 1
+    if skipped:
+        warnings.warn(f"{scene_id}: skipped {skipped} ground-truth events with non-numeric SUMO ids", stacklevel=2)
     gt = pd.DataFrame(rows, columns=["a", "b", "t_crit", "measure", "value"])
     gt = gt.iloc[::-1]                                   # collisions were appended last: keep them over a duplicate SSM row
     if gt.empty:

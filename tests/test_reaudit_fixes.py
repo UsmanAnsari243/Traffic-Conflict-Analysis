@@ -135,3 +135,24 @@ def test_empty_result_is_reported_alongside_other_warnings():
     warnings = ["Camera motion was large."]
     api_server._note_no_road_users(warnings)
     assert len(warnings) == 2 and "No road users" in warnings[-1]
+
+
+def test_sumo_person_and_vehicle_ids_never_merge(tmp_path):
+    from traffic_conflict.simulation.sumo_runner import fcd_to_trajectories
+
+    fcd = tmp_path / "fcd.xml"
+    fcd.write_text(
+        '<fcd-export><timestep time="0.00"><person id="0" x="0" y="0" speed="1" angle="0"/></timestep>'
+        '<timestep time="1.00"><vehicle id="0" x="50" y="0" speed="5" angle="90" type="car" lane="e_0"/></timestep>'
+        "</fcd-export>")
+    assert fcd_to_trajectories(str(fcd), "s").track_id.nunique() == 2
+
+
+def test_sumo_ground_truth_skips_non_numeric_ids(tmp_path):
+    from traffic_conflict.simulation.sumo_runner import parse_ground_truth
+
+    ssm = tmp_path / "ssm.xml"
+    ssm.write_text('<SSMLog><conflict begin="0" end="1" ego="flow.0" foe="2">'
+                   '<minTTC time="0.5" value="0.4"/></conflict></SSMLog>')
+    with pytest.warns(UserWarning, match="non-numeric"):
+        assert parse_ground_truth(str(ssm), None, "s").empty
