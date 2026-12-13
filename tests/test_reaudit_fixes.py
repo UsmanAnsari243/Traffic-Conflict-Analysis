@@ -92,3 +92,14 @@ def test_simultaneous_starts_respect_the_camera_limit(monkeypatch):
     for t in threads:
         t.join()
     assert len(alive) == 2 and len(refused) == 6
+
+
+def test_previous_model_is_kept_before_retraining(tmp_path):
+    import run_all
+
+    model = tmp_path / "gbm.joblib"
+    model.write_bytes(b"old")
+    model.with_suffix(".json").write_text("{}")
+    run_all.keep_previous_model(model)
+    assert model.read_bytes() == b"old"
+    assert sorted(p.suffix for p in tmp_path.glob("gbm_previous_*")) == [".joblib", ".json"]

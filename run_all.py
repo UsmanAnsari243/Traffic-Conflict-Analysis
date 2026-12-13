@@ -172,12 +172,7 @@ def ensure_model(retrain: bool) -> None:
     if MODEL.exists():
         # timestamped copies: a later retrain never overwrites an earlier backup, and the model stays in
         # place if training fails
-        stamp = time.strftime("%Y%m%d-%H%M%S")
-        for source in (MODEL, MODEL.with_suffix(".json")):
-            if source.exists():
-                backup = source.with_name(f"{source.stem}_previous_{stamp}{source.suffix}")
-                shutil.copy2(source, backup)
-                print(f"previous {source.name} kept as {backup.relative_to(ROOT)}")
+        keep_previous_model(MODEL)
     run([sys.executable, "scripts/train_risk.py", "--label", "label_ssm", "--include-extra", "--out", str(MODEL)],
         "training the risk model")
 
@@ -192,9 +187,21 @@ def ensure_dashboard() -> None:
 
 
 # --------------------------------------------------------------------------- full pipeline
+def keep_previous_model(model: Path) -> None:
+    """Copy a model and its metadata aside before a training run overwrites them."""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    for source in (model, model.with_suffix(".json")):
+        if source.exists():
+            backup = source.with_name(f"{source.stem}_previous_{stamp}{source.suffix}")
+            shutil.copy2(source, backup)
+            print(f"previous {source.name} kept as {backup.name}")
+
+
 def full_pipeline() -> list[tuple[str, float, bool]]:
     """Rebuild everything from the simulation up. Returns (step, seconds, ok) for the summary."""
     py = sys.executable
+    keep_previous_model(MODEL)
+    keep_previous_model(MODEL.with_name("gbm_ttc.joblib"))
     steps = [  # (title, command, fatal)
         ("Build SUMO scenarios", [py, "scripts/build_scenarios.py"], True),
         ("Run all simulations (train/val/test)",
