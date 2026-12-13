@@ -1018,8 +1018,8 @@ export function renderUpload(root) {
     const speedLimit = sp.speed_limit_kmh ?? 50;
     const medianSpd = sp.median_v50 ?? "—";
     const v85Spd = sp.p85_v85 ?? "—";
-    const medianDisp = Math.round(Number(medianSpd) || 0);
-    const v85Disp = Math.round(Number(v85Spd) || 0);
+    const medianDisp = sp.median_v50 == null ? "—" : Math.round(Number(medianSpd));
+    const v85Disp = sp.p85_v85 == null ? "—" : Math.round(Number(v85Spd));
     const expVal = Math.round(Number(exp.conflicts_per_1k_vehicles ?? 0));
 
     const counts = cv.counts || {};

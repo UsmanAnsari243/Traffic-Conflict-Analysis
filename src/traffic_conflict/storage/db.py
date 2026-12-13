@@ -867,7 +867,7 @@ def record_historical_metric(rec: dict[str, Any], db_path: Path | None = None) -
                 int(rec.get("conflicts_high", 0) or 0),
                 int(rec.get("vru_conflicts", 0) or 0),
                 int(rec.get("max_queue_len", 0) or 0),
-                float(rec.get("mean_speed_kmh", 0.0) or 0.0),
+                float(rec["mean_speed_kmh"]) if rec.get("mean_speed_kmh") is not None else None,
                 float(rec.get("congestion_index", 0.0) or 0.0),
                 float(rec.get("exposure_rate_per_1k", 0.0) or 0.0),
                 _json_dumps(rec.get("metrics") or {}),

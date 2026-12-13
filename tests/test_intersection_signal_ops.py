@@ -86,3 +86,5 @@ def test_empty_site_is_not_scored_or_given_zero_speeds():
     assert diag["speeds_kmh"]["p85_v85"] is None
     rec = record_audit_history({"job_id": "empty", "traffic_analytics": {"speeds_kmh": diag["speeds_kmh"]}})
     assert rec["mean_speed_kmh"] is None and rec["metrics"]["overall_rating"] == "NOT RATED"
+    from traffic_conflict.storage.db import query_historical_metrics
+    assert query_historical_metrics()[0]["mean_speed_kmh"] is None
