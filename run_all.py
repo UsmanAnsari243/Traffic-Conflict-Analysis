@@ -28,6 +28,7 @@ import argparse
 import hashlib
 import importlib.util
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -169,9 +170,14 @@ def ensure_model(retrain: bool) -> None:
         run([sys.executable, "scripts/build_dataset.py", "--include-extra"], "building the dataset")
     step("Training the primary risk model (models/risk/gbm.joblib)")
     if MODEL.exists():
-        backup = MODEL.with_name("gbm_previous.joblib")
-        MODEL.replace(backup)
-        print(f"previous model kept as {backup.relative_to(ROOT)}")
+        # timestamped copies: a later retrain never overwrites an earlier backup, and the model stays in
+        # place if training fails
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        for source in (MODEL, MODEL.with_suffix(".json")):
+            if source.exists():
+                backup = source.with_name(f"{source.stem}_previous_{stamp}{source.suffix}")
+                shutil.copy2(source, backup)
+                print(f"previous {source.name} kept as {backup.relative_to(ROOT)}")
     run([sys.executable, "scripts/train_risk.py", "--label", "label_ssm", "--include-extra", "--out", str(MODEL)],
         "training the risk model")
 
