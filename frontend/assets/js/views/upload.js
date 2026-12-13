@@ -1126,7 +1126,7 @@ export function renderUpload(root) {
           <div id="traffic-speed-chart" class="chart" style="height:230px"></div>
         </div>
         <div class="panel" style="padding:18px 20px;box-shadow:none">
-          ${sectionHead("Flow & Mean Speed Timeline", "Equal-interval corridor flow rate (veh/hr) & average flowing speed")}
+          ${sectionHead("Flow & Mean Speed Timeline", "Road users present in each equal time interval & average flowing speed")}
           <div id="traffic-flow-chart" class="chart" style="height:230px"></div>
         </div>
       </div>

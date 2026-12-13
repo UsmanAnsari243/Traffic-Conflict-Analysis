@@ -299,7 +299,7 @@ export function flowTimeline(seriesPoints) {
     },
     yAxis: [
       {
-        type: "value", name: "Flow (veh/hr)", nameGap: 14, nameTextStyle: { ...nameStyle, align: "left" },
+        type: "value", name: "Road users present", nameGap: 14, nameTextStyle: { ...nameStyle, align: "left" },
         splitLine: { lineStyle: { color: C.grid, type: "dashed" } },
         axisLabel, axisLine: { show: false }, axisTick: { show: false },
       },
@@ -311,7 +311,7 @@ export function flowTimeline(seriesPoints) {
     ],
     series: [
       {
-        name: "Flow (veh/hr)", type: "bar", data: pts.map((d) => Number(d.flow_vph || 0)),
+        name: "Road users present", type: "bar", data: pts.map((d) => Number(d.active_users || 0)),
         barMaxWidth: 22, itemStyle: { color: C.accent, borderRadius: [4, 4, 0, 0] },
       },
       {
