@@ -1,6 +1,6 @@
 """ONE command for everything:  python run_all.py
 
-Works from a fresh clone with any Python 3.10+ on PATH. By default it rebuilds the WHOLE project, then serves it:
+Works from a fresh clone. CPython 3.11 is the supported version; 3.10 or newer is allowed to run but not release-verified. By default it rebuilds the WHOLE project, then serves it:
 
   setup     1. creates .venv (if missing) and re-launches itself inside it
             2. installs requirements.txt (first run, and again whenever requirements.txt changes)

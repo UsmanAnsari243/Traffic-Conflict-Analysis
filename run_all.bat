@@ -15,7 +15,7 @@ if exist ".venv\Scripts\python.exe" (
 )
 if errorlevel 1 (
   echo.
-  echo Something failed - see the messages above. If Python is missing, install Python 3.10+ from python.org
+  echo Something failed - see the messages above. If Python is missing, install Python 3.11 from python.org
   echo and tick "Add python.exe to PATH", then run this again.
 )
 pause
