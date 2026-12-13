@@ -83,11 +83,11 @@ export function renderOverview(root) {
 
   if (!ov.n) {
     const durNote = ov.duration_s ? `${ov.duration_s} s clip` : `${fmtInt(ov.minutes)} min`;
-    const safePeakScore = ov.surrogate_conflict_score ?? ov.peak_risk ?? 0;
+    const safePeakScore = ov.surrogate_conflict_score ?? ov.peak_risk;
     const safeKpis = [
-      { label: "Overall Safety Rating", value: `<span class="num">${esc(ov.overall_rating || "SAFE")}</span>`, note: "0 near-miss conflicts flagged" },
+      { label: "Overall Safety Rating", value: `<span class="num">${esc(ov.overall_rating || "NOT RATED")}</span>`, note: "0 near-miss conflicts flagged" },
       { label: "Road Users Tracked", value: `<span class="num">${fmtInt(ov.vehicles)}</span>`, note: `Analyzed across ${durNote}` },
-      { label: "Peak Conflict Risk", value: `<span class="num">${safePeakScore}%</span>`, note: "surrogate conflict score; not a crash probability" },
+      { label: "Peak Conflict Risk", value: `<span class="num">${safePeakScore == null ? "—" : `${safePeakScore}%`}</span>`, note: "surrogate conflict score; not a crash probability" },
       { label: "Baseline Uncertainty", value: `<span class="num">${diag?.baseline_uncertainty_m != null ? `±${diag.baseline_uncertainty_m} m` : "Not measured"}</span>`, note: diag?.calibration_status || "Calibration not reported" },
     ];
     root.innerHTML =

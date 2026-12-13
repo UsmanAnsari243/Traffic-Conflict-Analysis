@@ -1038,3 +1038,15 @@ def test_unexpected_route_errors_answer_with_json(monkeypatch, error, status):
     h.do_GET()
     h.send_response.assert_called_with(status)
     assert json.loads(h.wfile.getvalue())["error"]
+
+
+def test_studio_payload_reports_unknowns_as_unknown():
+    from traffic_conflict.server.studio_bridge import convert_video_report_to_studio_dashboard
+
+    out = convert_video_report_to_studio_dashboard({"job_id": "sparse"}, baseline_dashboard={})
+    source = out["data_source"]
+    assert source["fps"] is None
+    assert source["detector"] == "not reported" and source["device"] == "not reported"
+    assert source["overall_rating"] == "NOT RATED"
+    assert source["surrogate_conflict_score"] is None
+    assert out["kpis"]["peak_risk_pct"] is None

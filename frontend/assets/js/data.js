@@ -515,7 +515,7 @@ export function convertVideoReportToStudioDashboard(report, baselineDashboard = 
       reason: e.reason,
     }));
 
-  const peakScore = _rnd(report.surrogate_conflict_score ?? report.accident_probability, 1) ?? 0;
+  const peakScore = _rnd(report.surrogate_conflict_score ?? report.accident_probability, 1) ?? null;
 
   const overviewSlice = {
     n: nEvents,
@@ -529,7 +529,7 @@ export function convertVideoReportToStudioDashboard(report, baselineDashboard = 
     median_risk: medianRisk,
     peak_risk: peakScore,
     surrogate_conflict_score: peakScore,
-    overall_rating: String(report.overall_rating || "SAFE"),
+    overall_rating: String(report.overall_rating || "NOT RATED"),
     top_type: topType,
     when: { minutes: minutesAxis, busiest: busiestMin, high: highPerMin, medium: medPerMin },
     types: sortedTypes.map(([name, count]) => ({ name, count })),
@@ -680,7 +680,7 @@ export function convertVideoReportToStudioDashboard(report, baselineDashboard = 
     runs: 1,
     peak_risk: peakScore,
     surrogate_conflict_score: peakScore,
-    rating: String(report.overall_rating || "SAFE"),
+    rating: String(report.overall_rating || "NOT RATED"),
     vehicles: vehiclesAnalyzed,
   };
   const compareSlice = {
@@ -700,7 +700,7 @@ export function convertVideoReportToStudioDashboard(report, baselineDashboard = 
         median_risk: medianRisk,
         peak_risk: peakScore,
         surrogate_conflict_score: peakScore,
-        rating: String(report.overall_rating || "SAFE"),
+        rating: String(report.overall_rating || "NOT RATED"),
         vehicles: vehiclesAnalyzed,
         duration_s: _rnd(durationS, 1) ?? 0,
       },
@@ -721,7 +721,7 @@ export function convertVideoReportToStudioDashboard(report, baselineDashboard = 
       total_conflicts: nEvents,
       peak_risk: peakScore,
       surrogate_conflict_score: peakScore,
-      overall_rating: String(report.overall_rating || "SAFE"),
+      overall_rating: String(report.overall_rating || "NOT RATED"),
       calibration_diagnostics: calibDiag,
       primary_factors: report.primary_factors || [],
       evt_metrics: report.evt_metrics || {},
@@ -737,7 +737,7 @@ export function convertVideoReportToStudioDashboard(report, baselineDashboard = 
     fps,
     detector,
     device,
-    overall_rating: String(report.overall_rating || "SAFE"),
+    overall_rating: String(report.overall_rating || "NOT RATED"),
     surrogate_conflict_score: peakScore,
     accident_probability: peakScore,
     total_conflicts: nEvents,

@@ -375,10 +375,10 @@ def convert_video_report_to_studio_dashboard(
     clean_name = _clean_display_name(video_filename)
     duration_s = float(report.get("video_duration_s") or 0.0)
     minutes = round(max(duration_s / 60.0, 0.1), 2)
-    fps = float(report.get("fps") or 30.0)
+    fps = float(report["fps"]) if report.get("fps") else None
     vehicles_analyzed = int(report.get("vehicles_analyzed") or 0)
-    detector = str(report.get("detector") or "yolo26s+botsort")
-    device = str(report.get("device") or "cpu")
+    detector = str(report.get("detector") or "not reported")
+    device = str(report.get("device") or "not reported")
 
     calib_diag = compute_calibration_diagnostics(report)
     raw_unc = _rnd(calib_diag.get("baseline_uncertainty_m"), 2)
@@ -675,11 +675,11 @@ def convert_video_report_to_studio_dashboard(
         "conflicts_per_min": round(n_events / max(duration_s / 60.0, 0.1), 1),
         "closest_ttc": closest_ttc,
         "median_risk": median_risk,
-        "peak_risk": _rnd(report.get("surrogate_conflict_score", report.get("accident_probability")), 1) or 0.0,
-        "surrogate_conflict_score": _rnd(report.get("surrogate_conflict_score", report.get("accident_probability")), 1) or 0.0,
-        "accident_probability": _rnd(report.get("accident_probability", report.get("surrogate_conflict_score")), 1) or 0.0,
+        "peak_risk": _rnd(report.get("surrogate_conflict_score", report.get("accident_probability")), 1),
+        "surrogate_conflict_score": _rnd(report.get("surrogate_conflict_score", report.get("accident_probability")), 1),
+        "accident_probability": _rnd(report.get("accident_probability", report.get("surrogate_conflict_score")), 1),
         "score_semantics": str(report.get("score_semantics") or "calibrated_surrogate_conflict_score"),
-        "overall_rating": str(report.get("overall_rating") or "SAFE"),
+        "overall_rating": str(report.get("overall_rating") or "NOT RATED"),
         "top_type": top_type,
         "when": {
             "minutes": minutes_axis,
@@ -887,8 +887,8 @@ def convert_video_report_to_studio_dashboard(
             "medium": float(max(0, on_ev - on_hi)),
             "median_risk": float(omed),
             "runs": 1,
-            "peak_risk": _rnd(rep_item.get("accident_probability"), 1) or 0.0,
-            "rating": str(rep_item.get("overall_rating") or "SAFE"),
+            "peak_risk": _rnd(rep_item.get("accident_probability"), 1),
+            "rating": str(rep_item.get("overall_rating") or "NOT RATED"),
             "vehicles": int(rep_item.get("vehicles_analyzed") or 0),
         })
         runs_list.append({
@@ -900,8 +900,8 @@ def convert_video_report_to_studio_dashboard(
             "high": on_hi,
             "medium": max(0, on_ev - on_hi),
             "median_risk": omed,
-            "peak_risk": _rnd(rep_item.get("accident_probability"), 1) or 0.0,
-            "rating": str(rep_item.get("overall_rating") or "SAFE"),
+            "peak_risk": _rnd(rep_item.get("accident_probability"), 1),
+            "rating": str(rep_item.get("overall_rating") or "NOT RATED"),
             "vehicles": int(rep_item.get("vehicles_analyzed") or 0),
             "duration_s": _rnd(rep_item.get("video_duration_s"), 1) or 0.0,
         })
@@ -935,8 +935,8 @@ def convert_video_report_to_studio_dashboard(
         "fps": fps,
         "vehicles_analyzed": vehicles_analyzed,
         "total_conflicts": n_events,
-        "peak_risk": _rnd(report.get("accident_probability"), 1) or 0.0,
-        "overall_rating": str(report.get("overall_rating") or "SAFE"),
+        "peak_risk": _rnd(report.get("accident_probability"), 1),
+        "overall_rating": str(report.get("overall_rating") or "NOT RATED"),
         "calibration_diagnostics": calib_diag,
         "primary_factors": report.get("primary_factors") or [],
         "evt_metrics": report.get("evt_metrics") or {},
@@ -965,9 +965,9 @@ def convert_video_report_to_studio_dashboard(
         "fps": fps,
         "detector": detector,
         "device": device,
-        "overall_rating": str(report.get("overall_rating") or "SAFE"),
-        "accident_probability": _rnd(report.get("accident_probability"), 1) or 0.0,
-        "surrogate_conflict_score": _rnd(report.get("surrogate_conflict_score", report.get("accident_probability")), 1) or 0.0,
+        "overall_rating": str(report.get("overall_rating") or "NOT RATED"),
+        "accident_probability": _rnd(report.get("accident_probability"), 1),
+        "surrogate_conflict_score": _rnd(report.get("surrogate_conflict_score", report.get("accident_probability")), 1),
         "score_semantics": str(report.get("score_semantics") or "calibrated_surrogate_conflict_score"),
         "total_conflicts": n_events,
         "vehicles_analyzed": vehicles_analyzed,
@@ -976,11 +976,11 @@ def convert_video_report_to_studio_dashboard(
     }
 
     kpis_block = {
-        "peak_risk_pct": _rnd(report.get("accident_probability"), 1) or 0.0,
-        "surrogate_conflict_score": _rnd(report.get("surrogate_conflict_score", report.get("accident_probability")), 1) or 0.0,
-        "accident_probability": _rnd(report.get("accident_probability"), 1) or 0.0,
+        "peak_risk_pct": _rnd(report.get("accident_probability"), 1),
+        "surrogate_conflict_score": _rnd(report.get("surrogate_conflict_score", report.get("accident_probability")), 1),
+        "accident_probability": _rnd(report.get("accident_probability"), 1),
         "score_semantics": str(report.get("score_semantics") or "calibrated_surrogate_conflict_score"),
-        "overall_rating": str(report.get("overall_rating") or "SAFE"),
+        "overall_rating": str(report.get("overall_rating") or "NOT RATED"),
         "total_conflicts": n_events,
         "high_risk_conflicts": n_high,
         "closest_ttc_s": closest_ttc,

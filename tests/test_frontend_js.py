@@ -39,3 +39,10 @@ def test_headings_escape_report_strings(tmp_path):
                       f"const p = {json.dumps(payload)};"
                       'const result = M.sectionHead(p, p) + M.pageHead(p, "plain");')
     assert "<img" not in html and "&#39;" in html
+
+
+def test_fallback_transformer_does_not_rate_a_report_without_a_score(tmp_path):
+    result = run_module(tmp_path, "data.js",
+                        'const o = M.convertVideoReportToStudioDashboard({"job_id": "s"}, {});'
+                        "const result = o.compare.runs[0];")
+    assert result["rating"] == "NOT RATED" and result["peak_risk"] is None

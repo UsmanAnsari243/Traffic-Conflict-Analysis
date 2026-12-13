@@ -1211,7 +1211,7 @@ export function renderUpload(root) {
     ];
 
     const otherCompleted = recentJobsCache.filter((j) => j.job_id !== rep.job_id && j.status === "completed");
-    const compareOpts = otherCompleted.map((j) => `<option value="${esc(j.job_id)}">${esc(cleanDisplayName(j.video_filename || j.job_id))} (${j.surrogate_conflict_score ?? j.accident_probability ?? 0}%)</option>`).join("");
+    const compareOpts = otherCompleted.map((j) => `<option value="${esc(j.job_id)}">${esc(cleanDisplayName(j.video_filename || j.job_id))} (${j.surrogate_conflict_score ?? j.accident_probability ?? "—"}%)</option>`).join("");
 
     const diag = computeCalibrationDiagnostics(rep) || {};
     const mountMeta = diag.camera_mount_type ? ` | Mount: ${diag.camera_mount_type}` : "";
@@ -1284,7 +1284,7 @@ export function renderUpload(root) {
             <span style="font-family:var(--font);font-size:11px;font-weight:700;color:var(--accent-text);text-transform:uppercase;letter-spacing:0.08em">Completed Safety Audit</span>
             <h2 style="margin:4px 0 2px;font-size:22px;font-weight:700;color:var(--ink)">${esc(cleanDisplayName(rep.video_filename))}</h2>
             <p class="sec-find">
-              ${rep.vehicles_analyzed} road users tracked across ${rep.video_duration_s} s | Detector: <code>${esc(rep.detector || "yolo26s+botsort")}</code> |
+              ${rep.vehicles_analyzed} road users tracked across ${rep.video_duration_s} s | Detector: <code>${esc(rep.detector || "not reported")}</code> |
               ${rep.camera === "moving"
                 ? `Moving camera (ego ${rep.ego_speed_kmh != null ? "~" + rep.ego_speed_kmh + " km/h" : "speed unknown"})`
                 : "Fixed camera view"}${telText}

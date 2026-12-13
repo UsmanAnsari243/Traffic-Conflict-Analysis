@@ -19,7 +19,7 @@ export async function renderCompare(root) {
         const total = Number(v.total_conflicts || 0);
         const high = Number(v.high_risk_conflicts || 0);
         const med = Math.max(0, total - high);
-        const peak = Math.round(Number(v.accident_probability || 0));
+        const peak = v.accident_probability == null ? null : Math.round(Number(v.accident_probability));
         return {
           job_id: v.job_id,
           scenario: v.job_id,
@@ -28,9 +28,9 @@ export async function renderCompare(root) {
           events: total,
           high,
           medium: med,
-          median_risk: peak,
+          median_risk: peak ?? 0,
           peak_risk: peak,
-          rating: v.overall_rating || "SAFE",
+          rating: v.overall_rating || "NOT RATED",
           vehicles: Number(v.vehicles_analyzed || 0),
           duration_s: v.video_duration_s != null ? Number(v.video_duration_s).toFixed(1) : "—",
         };
@@ -77,11 +77,11 @@ export async function renderCompare(root) {
   const kpiItems = per.slice(0, 4).map((p) => ({
     label: p.name,
     value: `<span class="num">${fmtInt(p.events)}</span>`,
-    note: `${fmtInt(p.high)} high-risk | Peak ${p.peak_risk ?? 0}% (${p.rating || "AUDIT"})`,
+    note: `${fmtInt(p.high)} high-risk | Peak ${p.peak_risk == null ? "—" : `${p.peak_risk}%`} (${p.rating || "AUDIT"})`,
   }));
 
   const activeBanner = realVideo
-    ? callout(`<b>Comparing Analyzed Real Footage:</b> Active clip <b>${esc(cleanDisplayName(ds.video_filename || ds.job_id))}</b> (${fmtInt(ds.total_conflicts)} conflicts, ${ds.accident_probability ?? 0}% peak risk) alongside ${runs.length} real video audit${runs.length === 1 ? "" : "s"}. Click any card or table row to inspect it in Overview.`)
+    ? callout(`<b>Comparing Analyzed Real Footage:</b> Active clip <b>${esc(cleanDisplayName(ds.video_filename || ds.job_id))}</b> (${fmtInt(ds.total_conflicts)} conflicts, ${ds.accident_probability == null ? "unreported" : `${ds.accident_probability}%`} peak risk) alongside ${runs.length} real video audit${runs.length === 1 ? "" : "s"}. Click any card or table row to inspect it in Overview.`)
     : "";
 
   const stacked = chartPanel({
