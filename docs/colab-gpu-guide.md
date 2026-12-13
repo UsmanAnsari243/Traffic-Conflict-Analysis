@@ -4,9 +4,9 @@ This guide explains how to offload heavy SUMO simulation, LightGBM retraining, Y
 
 ---
 
-## 1. What Google One / Colab Pro Provides vs. Local Antigravity Boundaries
+## 1. What Google One / Colab Pro Provides vs. Local Boundaries
 
-| Capability | Provided by Colab Pro | Local Windows Laptop / Antigravity |
+| Capability | Provided by Colab Pro | Local Windows Laptop |
 | :--- | :--- | :--- |
 | **Cloud NVIDIA GPU** | T4 (16 GB), L4 (24 GB), or A100 (40/80 GB) VRAM for FP16 YOLO26 + BoT-SORT / ByteTrack at high throughput | CPU-only unless local CUDA GPU is installed |
 | **Cloud Extras (`lightgbm`, `onnxruntime-gpu`, `transformers`)** | Installed inside the Linux Colab VM (`--install-extras`) without touching your local Windows `.venv` | Stays clean; local `.venv` only keeps core dependencies |
@@ -14,7 +14,7 @@ This guide explains how to offload heavy SUMO simulation, LightGBM retraining, Y
 | **Silent Remote Control** | **Not possible from local IDE.** Google Colab requires interactive browser OAuth and runtime allocation in your Google account. | You open `notebooks/colab_gpu_runner.ipynb` in Colab once with a GPU runtime selected and run the cells. |
 
 > [!NOTE]
-> Local Antigravity cannot silently log into your Google account or start Colab runtimes in the background. Open [`notebooks/colab_gpu_runner.ipynb`](../notebooks/colab_gpu_runner.ipynb) in [Google Colab](https://colab.research.google.com/), choose **Runtime → Change runtime type → T4 / L4 / A100 GPU**, and run the cells interactively.
+> A local IDE cannot silently log into your Google account or start Colab runtimes in the background. Open [`notebooks/colab_gpu_runner.ipynb`](../notebooks/colab_gpu_runner.ipynb) in [Google Colab](https://colab.research.google.com/), choose **Runtime → Change runtime type → T4 / L4 / A100 GPU**, and run the cells interactively.
 
 ---
 
@@ -98,3 +98,19 @@ Local read-only check on Windows:
 ```powershell
 .\.venv\Scripts\python.exe scripts/colab_train_and_serve.py --check
 ```
+
+---
+
+## Command-line flags not covered above
+
+`python scripts/colab_train_and_serve.py --help` is the authoritative list.
+
+| Flag | Purpose |
+| :--- | :--- |
+| `--with-tensorrt` | Also install TensorRT with `--install-extras` |
+| `--force-sim`, `--real-benchmark` | Regenerate base SUMO runs; include the benchmark suite features in `--retrain` |
+| `--train-detector` | Fine-tune a traffic detector into `models/detector/traffic_sota.pt` |
+| `--detector-dataset`, `--detector-arch`, `--detector-epochs`, `--detector-imgsz`, `--detector-fraction` | Settings for `--train-detector` |
+| `--imgsz` | Input size for `--export-detector` |
+| `--mode sota` | Additional profile accepted by `--batch-dir` |
+| `--job-manifest` | JSON job file produced by `/api/v1/compute/colab-bundle` |

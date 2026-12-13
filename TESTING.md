@@ -6,7 +6,7 @@ This guide takes you from a fresh clone to a working Web Studio application, RES
 
 ## 1. Set up (once)
 
-You need **Python 3.11 to 3.14** and git. SUMO installs directly via pip (`eclipse-sumo` in `requirements.txt`), so no separate SUMO installation is required.
+You need **CPython 3.11** (what CI and Docker use; other versions are not release-verified) and git. SUMO installs directly via pip (`eclipse-sumo` in `requirements.txt`), so no separate SUMO installation is required.
 
 ```bash
 git clone https://github.com/UsmanAnsari243/Traffic-Conflict-Analysis.git
@@ -36,7 +36,7 @@ The install includes PyTorch, Eclipse SUMO, Ultralytics YOLO26, scikit-learn, SH
 pytest -q -p no:cacheprovider
 ```
 
-**Last recorded expectation:** `177+ passed` (covering core physics/SSM, EVT, pipeline/stream, server/API, SQLite persistence, SSRF/CORS/auth hardening, multi-camera warning FSM, intersection/signal diagnostics, history rollups, IDM follower-wave counterfactuals, and overhaul regression scenarios). This count is historical and is not a guarantee that the current checkout passes. `tests/conftest.py` isolates `TCA_DB_PATH` to a temporary SQLite database during `pytest` runs. GitHub Actions runs the suite on pushes and pull requests.
+All tests should pass. `tests/conftest.py` isolates `TCA_DB_PATH` to a temporary SQLite database during `pytest` runs. GitHub Actions runs the suite on pushes and pull requests.
 
 ## 3. Generate simulation data
 
@@ -89,7 +89,7 @@ Event-level performance (`evaluation/results/event_level_vs_sumo.csv`):
 
 Moment-level PR-AUC, ROC-AUC, Calibration & F1 (`evaluation/results/comprehensive_metrics.json`):
 - **SUMO labels** (`risk_vs_baseline_sumo_labels.csv`): ML risk score reaches PR-AUC **0.6675**, ROC-AUC **0.9891**, F1 **0.6449** (Precision `0.6923`, Recall `0.6036`, ECE `0.0005`, Brier `0.0016`) vs Baseline `TTC < 1.5 s` PR-AUC **0.083**, F1 **0.200**.
-- **VRU subset (`vru_subset_ssm_eval`, 14,230 rows):** Precision **0.5769**, Recall **0.7143**, F1 **0.6383**, PR-AUC **0.6107**, ROC-AUC **0.9993** (`vru_involved` global TreeSHAP `0.030`).
+- **VRU subset (`vru_subset_ssm_eval`, 14,230 rows):** Precision **0.5769**, Recall **0.7143**, F1 **0.6383**, PR-AUC **0.6107**, ROC-AUC **0.9993** (`vru_involved` global TreeSHAP `0.037`).
 - **Calibration** (`calibration_sumo_labels.csv`): observed SUMO conflict rate rises monotonically across score bands: `0.001` (`[0, 10]`), `0.178` (`(10, 30]`), `0.539` (`(30, 60]`), `0.767` (`(60, 80]`), `0.953` (`(80, 100]`).
 - **Canonical benchmark suite** (`benchmark_comparison.csv`): `benchmark_highway_rear_end`, `benchmark_junction_crossing`, and `benchmark_highway_cut_in` all return `ml_caught = True`.
 

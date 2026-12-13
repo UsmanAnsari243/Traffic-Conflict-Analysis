@@ -4,7 +4,7 @@
 **Domain:** Intelligent Transportation Systems & Computer Vision  
 **Repository:** `Traffic-Conflict-Analysis`
 
-> **Evidence scope:** Reported model metrics are against SUMO-generated held-out scenes and SUMO SSM labels, not real crash outcomes. The current tracked training metadata and evaluation files do not share artifact hashes, so the historical headline metrics are not verified against the local model binary until training and evaluation are rerun together. See `docs/project_audit.md`.
+> **Evidence scope:** Reported model metrics are against SUMO-generated held-out scenes and SUMO SSM labels, not real crash outcomes. The training metadata, dataset manifest and result files share recorded hashes. A local model binary is not tracked, so check that its SHA-256 matches `models/risk/gbm.json` before attributing these metrics to it. See `docs/project_audit.md`.
 
 ---
 
@@ -39,7 +39,7 @@ To eliminate trajectory leakage, Eclipse SUMO scenes are split strictly by rando
 
 - **Train (`44` synthetic scenes, `4,393,149` rows):** 3×3 urban grid scenarios (`safe_interaction`, `potentially_dangerous`, `near_miss`, `after_intervention`) across seeds `[1, 4, 5, 6, 8]` plus multi-topology `highway_cutin`, `rural_opposing`, and mixed-VRU `arterial_cross` across seeds `[1, 4, 5, 6, 8, 101, 102, 103]` (`--with-vru --simulate`).
 - **Validation (`7` synthetic scenes, `854,984` rows):** Seed `2` (urban grid) and `104` (extra topologies), used for isotonic calibration and validation F1 threshold selection (`val_f1 = 0.58`, threshold `27.8` in `models/risk/gbm.json`).
-- **Held-Out Test (`7` synthetic scenes, `950,135` rows, `172` SUMO SSM conflicts):** Seed `3` and `105` across all 7 topologies (`safe_interaction`, `potentially_dangerous`, `near_miss`, `after_intervention`, `highway_cutin`, `rural_opposing`, `arterial_cross`).
+- **Held-Out Test (`7` synthetic scenes, `950,135` rows, `172` SUMO SSM conflicts):** Seed `3` and `105` across all 7 scenarios (4 road networks, also used in training; splits differ by seed) (`safe_interaction`, `potentially_dangerous`, `near_miss`, `after_intervention`, `highway_cutin`, `rural_opposing`, `arterial_cross`).
 - **Real-World Video Evaluation (`data/raw/videos/`):** Evaluated strictly out-of-domain (`is_synthetic_only_training: true`) with uncertainty-aware ego-target gating and SQLite historical persistence (`real_scooter_nearmiss`, `real_motorcycle_overtake`, `real_traffic_corridor_clip`).
 
 ---
@@ -55,7 +55,6 @@ Evaluated on the **7 held-out test scenes** (`172` independent SUMO SSM conflict
 | Baseline: `TTC < 2.5 s` | 95 | 55.2% | 9.8% | 22.829 | 2.30 s | 43.0% |
 | Baseline: `TTC < 3.5 s` | 99 | 57.6% | 7.2% | 34.686 | 2.40 s | 44.8% |
 | Rule-based score (`thr 55`) | 87 | 50.6% | 9.8% | 19.771 | 2.00 s | 39.0% |
-| ML risk score (TTC label, `thr 77`) | 70 | 40.7% | 13.0% | 11.457 | 1.90 s | 30.8% |
 | **ML risk score (SUMO label, `thr 29`)** | **133** | **77.3%** | **67.9%** | **1.686** | **1.80 s** | **60.5%** |
 
 ### 3.2 Moment-Level, VRU Subset, Calibration & Per-Topology Breakdown (`comprehensive_metrics.json`)
@@ -63,7 +62,7 @@ On held-out SUMO SSM moments (`risk_vs_baseline_sumo_labels.csv` and `calibratio
 - **Moment Precision:** `0.6923` | **Recall:** `0.6036` | **F1:** `0.6449` | **PR-AUC:** `0.6675` | **ROC-AUC:** `0.9891` | **ECE:** `0.0005` | **Brier:** `0.0016` (`FPR = 0.001`).
 - **VRU Subset (`vru_subset_ssm_eval`, `14,230` rows):** Precision `0.5769` | Recall `0.7143` | F1 `0.6383` | PR-AUC `0.6107` | ROC-AUC `0.9993` (`arterial_cross` topology F1 improved to `0.6119` / PR-AUC `0.6970`).
 - **Probability calibration across predicted score bands:** `[0, 10] -> 0.1%`, `(10, 30] -> 17.8%`, `(30, 60] -> 53.9%`, `(60, 80] -> 76.7%`, `(80, 100] -> 95.3%`.
-- **Top Global SHAP Drivers (`evaluation/results/shap_global.csv`, 18 features):** `psd` (`1.084`), `ttc_obb_capped` (`1.075`), `distance` (`0.732`), `in_zone` (`0.608`), `speed_max` (`0.443`), `heading_diff` (`0.400`), `abs_lat` (`0.390`), `rel_speed` (`0.362`), `closing_trend` (`0.287`), `density` (`0.263`), ..., `vru_involved` (`0.030`).
+- **Top Global SHAP Drivers (`evaluation/results/shap_global.csv`, 18 features):** `ttc_obb_capped` (`1.069`), `psd` (`1.056`), `distance` (`0.720`), `in_zone` (`0.574`), `speed_max` (`0.424`), `heading_diff` (`0.394`), `rel_speed` (`0.373`), `abs_lat` (`0.371`), `closing_trend` (`0.284`), `density` (`0.260`), ..., `vru_involved` (`0.037`).
 - **Canonical Synthetic Verification Suite (`evaluation/results/benchmark_comparison.csv`):** All 3 deterministic scenarios caught (`benchmark_highway_rear_end`: `76.9%` peak risk, `+0.3 s` lead gain; `benchmark_junction_crossing`: `60.0%`; `benchmark_highway_cut_in`: `60.0%`, `+0.6 s` lead gain).
 
 ---
@@ -73,7 +72,7 @@ On held-out SUMO SSM moments (`risk_vs_baseline_sumo_labels.csv` and `calibratio
 1. **Synthetic-Only Supervised Training:** ML risk weights come purely from Eclipse SUMO trajectories (`is_synthetic_only_training: true`); real-world video relies on out-of-domain `kinematic_adjust()` gating until labeled real trajectories (`inD`, `highD`, `INTERACTION`) are ingested.
 2. **Sparse Opposing-Traffic Gap (`rural_opposing`):** While `arterial_cross` improved substantially (`0.697` PR-AUC / `54.7%` recall), sparse opposing-lane conflicts (`rural_opposing`: `0.100` PR-AUC / `9.8%` recall) still require more domain scenarios and geometry features.
 3. **Unfinetuned Detector Default & GPU Offload:** `configs/detection.yaml` prioritizes `models/detector/traffic_sota.pt`, which requires running `scripts/train_detector.py` (or `--job-manifest` via `scripts/colab_train_and_serve.py`) on Colab GPU (`T4`/`L4`/`A100`) before replacing generic COCO `yolo26s.pt`.
-4. **Monocular Depth Inactive Without `transformers`:** `DepthAnchor` (`calibration.py`) requires optional `transformers` + `timm` installation (enabled on Colab GPU, inactive in lightweight CPU environments).
+4. **Monocular Depth Not Wired In:** `DepthAnchor` (`calibration.py`) exists but no part of the analysis pipeline calls it, whether or not `transformers` and `timm` are installed.
 
 ---
 
