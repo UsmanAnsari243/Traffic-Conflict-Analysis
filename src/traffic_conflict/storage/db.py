@@ -634,6 +634,8 @@ def _hydrate_intersection(row: sqlite3.Row) -> dict[str, Any]:
 def upsert_intersection(item: dict[str, Any], db_path: Path | None = None) -> dict[str, Any]:
     iid = str(item.get("id") or item.get("intersection_id") or f"int_{int(time.time())}")
     now = _utc_now()
+    # a partial update keeps stored fields; send an empty value to clear one
+    item = {**(get_intersection(iid, db_path=db_path) or {}), **item}
     with transaction(db_path) as conn:
         existing = conn.execute("SELECT created_at FROM intersections WHERE id = ?", (iid,)).fetchone()
         created = existing["created_at"] if existing else now

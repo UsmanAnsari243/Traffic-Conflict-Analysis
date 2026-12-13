@@ -159,3 +159,15 @@ def test_concurrent_job_upserts_do_not_collide(tmp_path):
             t.join()
     assert errors == []
     assert get_job("job_29", db_path=db)["progress"] == 5
+
+
+def test_partial_intersection_update_keeps_other_fields(tmp_path):
+    from traffic_conflict.storage.db import upsert_intersection
+
+    db = tmp_path / "sites.sqlite"
+    line = {"name": "NB", "p1": [0, -5], "p2": [4, -5]}
+    upsert_intersection({"id": "s1", "name": "Site", "stop_lines": [line], "settings": {"limit": 40}}, db_path=db)
+    site = upsert_intersection({"id": "s1", "name": "Renamed"}, db_path=db)
+    assert site["name"] == "Renamed"
+    assert site["stop_lines"] == [line] and site["settings"] == {"limit": 40}
+    assert upsert_intersection({"id": "s1", "stop_lines": []}, db_path=db)["stop_lines"] == []
