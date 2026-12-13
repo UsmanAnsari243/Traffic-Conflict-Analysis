@@ -164,12 +164,15 @@ def test_model_registry_rejects_traversal_outside_paths_urls_and_invalid_extensi
         assert "error" in body
 
 
-def test_model_registry_failed_smoke_test_preserves_active_model_and_sync_preserves_metrics(tmp_path):
+def test_model_registry_failed_smoke_test_preserves_active_model_and_sync_preserves_metrics(tmp_path, monkeypatch):
     import joblib
     from sklearn.dummy import DummyClassifier
 
     db_file = tmp_path / "reg_persist.sqlite"
-    risk_dir = MODELS_ROOT / "risk"
+    models_root = (tmp_path / "models").resolve()          # never write into the repository's models/
+    monkeypatch.setattr("traffic_conflict.models.registry.ROOT", tmp_path.resolve())
+    monkeypatch.setattr("traffic_conflict.models.registry.MODELS_ROOT", models_root)
+    risk_dir = models_root / "risk"
     risk_dir.mkdir(parents=True, exist_ok=True)
 
     # Model artifacts are intentionally gitignored. Create a small valid fixture on clean CI clones.
