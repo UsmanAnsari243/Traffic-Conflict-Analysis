@@ -2440,7 +2440,7 @@ def _prewarm_models():
     try:
         _get_scorer()
         pref_exp = bool(get("detection", "prefer_exported", default=False))
-        resolved = resolve_weights(WEIGHTS, prefer_exported=pref_exp, prefer_finetuned=True)
+        resolved = resolve_weights(resolve_profile_spec("balanced")["weights"], prefer_exported=pref_exp, prefer_finetuned=False)
         w_path = Path(resolved) if resolved else (ROOT / WEIGHTS)
         if w_path.is_file() or str(resolved).endswith(("_openvino_model", ".onnx")):
             _get_yolo(str(w_path), claim=False)
