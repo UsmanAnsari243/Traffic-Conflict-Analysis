@@ -30,3 +30,12 @@ outputs/colab_jobs/
 AUDIT_WORK/
 **/__pycache__/
 **/*.pyc
+
+data/raw/videos/
+outputs/**/*.json
+outputs/**/*.csv
+outputs/**/*.webm
+outputs/**/*.avi
+outputs/**/*.mov
+**/.env
+**/.env.*
