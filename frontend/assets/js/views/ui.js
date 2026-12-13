@@ -508,3 +508,41 @@ export function askInlineConfirm(btn, labelOrOpts = "Click again to confirm", on
   }, 4000);
   btn.dataset.confirmTimer = String(tid);
 }
+
+/** Lets a pointer-only canvas be used from the keyboard: arrows move a marker, Enter or Space clicks there. */
+export function keyboardPointer(canvas) {
+  if (!canvas) return;
+  const host = canvas.parentElement;
+  host.style.position = "relative";
+  const mark = document.createElement("div");
+  mark.setAttribute("aria-hidden", "true");
+  mark.style.cssText = "position:absolute;width:14px;height:14px;margin:-7px 0 0 -7px;border:2px solid #B8520A;border-radius:50%;box-shadow:0 0 0 2px #fff;pointer-events:none;display:none";
+  host.appendChild(mark);
+  canvas.tabIndex = 0;
+  canvas.setAttribute("role", "application");
+  canvas.setAttribute("aria-label", `${canvas.getAttribute("aria-label")}. Arrow keys move the marker (Shift for larger steps), Enter places a point.`);
+  let x = 0.5;
+  let y = 0.5;
+  const show = () => {
+    mark.style.left = `${canvas.offsetLeft + x * canvas.offsetWidth}px`;
+    mark.style.top = `${canvas.offsetTop + y * canvas.offsetHeight}px`;
+    mark.style.display = "block";
+  };
+  canvas.addEventListener("focus", show);
+  canvas.addEventListener("blur", () => { mark.style.display = "none"; });
+  canvas.addEventListener("keydown", (e) => {
+    const step = e.shiftKey ? 0.1 : 0.01;
+    const move = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+    if (move) {
+      x = Math.min(1, Math.max(0, x + move[0]));
+      y = Math.min(1, Math.max(0, y + move[1]));
+      show();
+    } else if (e.key === "Enter" || e.key === " ") {
+      const r = canvas.getBoundingClientRect();
+      canvas.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: r.left + x * r.width, clientY: r.top + y * r.height }));
+    } else {
+      return;
+    }
+    e.preventDefault();
+  });
+}

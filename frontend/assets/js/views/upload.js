@@ -2,7 +2,7 @@
 // Traffic Engineering Telemetry, BEV Spatial Map, Synchronized Risk Timeline, EVT Crash Tail & Audit Comparator
 import { render, disposeAll, speedDistribution, flowTimeline, chartColors as C, chartFont } from "../charts.js";
 import { loadVideoIntoStudio, computeCalibrationDiagnostics } from "../data.js";
-import { pageHead, callout, kpis, sectionHead, pill, esc, meter, searchInput, enhanceTable, cleanDisplayName, upgradeAllControls, showToast, apiRequest, setButtonBusy, askInlineConfirm } from "./ui.js";
+import { pageHead, callout, kpis, sectionHead, pill, esc, meter, searchInput, enhanceTable, cleanDisplayName, upgradeAllControls, showToast, apiRequest, setButtonBusy, askInlineConfirm, keyboardPointer } from "./ui.js";
 
 const STAGES = [
   { key: "ingest", label: "Upload & Ingest" },
@@ -228,6 +228,7 @@ export function renderUpload(root) {
   const calibStatus = root.querySelector("#calib-status");
   const calibVisualGrid = root.querySelector("#calib-visual-grid");
   const calibCanvas = root.querySelector("#calib-canvas");
+  keyboardPointer(calibCanvas);
   const calibToolSeg = root.querySelector("#calib-tool-seg");
   const calibGuidance = root.querySelector("#calib-guidance");
   const calibWidth = root.querySelector("#calib-width");

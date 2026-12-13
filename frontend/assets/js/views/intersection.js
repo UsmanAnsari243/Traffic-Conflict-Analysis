@@ -1,7 +1,7 @@
 // Intersection & Signalized Diagnostics Studio — Geometry Editor, Movement Matrix, Queues & Recommendations
 import { render, barList, chartColors as C, chartFont } from "../charts.js";
 import { dataSource, isRealVideoMode, signalWindows } from "../data.js";
-import { pageHead, sectionHead, kpis, callout, pill, esc, cleanDisplayName, upgradeAllControls, apiRequest, setButtonBusy, showToast, askInlineConfirm } from "./ui.js";
+import { pageHead, sectionHead, kpis, callout, pill, esc, cleanDisplayName, upgradeAllControls, apiRequest, setButtonBusy, showToast, askInlineConfirm, keyboardPointer } from "./ui.js";
 
 const GEOM_TOOLS = [
   { id: "approach", label: "Approach Poly", kind: "poly", color: "#C26B00" },
@@ -144,6 +144,7 @@ export function renderIntersection(root) {
   const speedInput = root.querySelector("#int-speed-limit");
   const noteEl = root.querySelector("#int-status-note");
   const canvas = root.querySelector("#int-geom-canvas");
+  keyboardPointer(canvas);
   const geomSummary = root.querySelector("#int-geom-summary");
   const sigListEl = root.querySelector("#sig-timeline-list");
   const resultsEl = root.querySelector("#int-results-root");
