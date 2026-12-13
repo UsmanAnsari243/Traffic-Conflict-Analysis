@@ -2,7 +2,7 @@ model: yolo26s.pt        # baseline COCO weights (auto-upgrades to models/detect
 finetuned_model: models/detector/traffic_sota.pt
 prefer_finetuned: true
 prefer_exported: false
-conf_threshold: 0.16     # low floor feeds tracker 2-stage association; weak isolated sparks filtered post-tracking
+conf_threshold: 0.16     # used only when no profile is in play; server and CLI profiles set their own. low floor feeds tracker 2-stage association; weak isolated sparks filtered post-tracking
 min_track_conf: 0.25
 filter_ego_mount: true
 assign_display_ids: true

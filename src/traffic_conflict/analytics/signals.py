@@ -197,7 +197,8 @@ def _crosses_segment(p0: tuple[float, float], p1: tuple[float, float], s1: tuple
     a2 = ccw(s1, s2, p1)
     b1 = ccw(p0, p1, s1)
     b2 = ccw(p0, p1, s2)
-    return ((a1 > 0 and a2 < 0) or (a1 < 0 and a2 > 0)) and ((b1 > 0 and b2 < 0) or (b1 < 0 and b2 > 0))
+    # a0 sample exactly on the line counts once, on the segment that arrives there
+    return ((a1 > 0 and a2 <= 0) or (a1 < 0 and a2 >= 0)) and ((b1 > 0 and b2 < 0) or (b1 < 0 and b2 > 0))
 
 
 def summarize_signal_timeline(
@@ -335,14 +336,20 @@ def analyze_signal_safety(
             sg_ts = sg_rows["timestamp_s"].to_numpy(dtype=float)
             sg_st = sg_rows["state"].astype(str).to_numpy()
             sg_cf = sg_rows["confidence"].to_numpy(dtype=float)
+            sg_du = (sg_rows["duration_s"].fillna(0.0).to_numpy(dtype=float)
+                     if "duration_s" in sg_rows.columns else np.zeros(len(sg_ts)))
 
             for i in range(1, len(xs)):
                 if float(spds[i]) < 1.5:
                     continue
                 if _crosses_segment((xs[i - 1], ys[i - 1]), (xs[i], ys[i]), p1, p2):
-                    idx = int(np.argmin(np.abs(sg_ts - ts[i])))
-                    if abs(float(sg_ts[idx]) - float(ts[i])) > 1.5:
-                        continue
+                    started = np.flatnonzero((sg_ts <= ts[i]) & (ts[i] <= sg_ts + sg_du))
+                    if len(started):                     # an entry that states its duration covers that span
+                        idx = int(started[np.argmax(sg_ts[started])])
+                    else:
+                        idx = int(np.argmin(np.abs(sg_ts - ts[i])))
+                        if abs(float(sg_ts[idx]) - float(ts[i])) > 1.5:
+                            continue
                     st = str(sg_st[idx])
                     cf = float(sg_cf[idx])
                     if cf < min_signal_confidence or st == "unknown":

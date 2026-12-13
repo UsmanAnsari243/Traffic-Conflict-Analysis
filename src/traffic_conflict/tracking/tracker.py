@@ -146,8 +146,9 @@ def _densify_strided_tracks(df: pd.DataFrame, stride: int, total_frames: int) ->
     group_cols = ["scene_id", "track_id"] if has_scene else ["track_id"]
 
     out_frames: list[dict] = df.to_dict("records")
+    last_seen_frame = int(df["frame"].max())
     for key, grp in df.groupby(group_cols, sort=False):
-        sc, tid = (key[0], int(key[1])) if has_scene else ("", int(key))
+        sc, tid = (key[0], int(key[1])) if has_scene else ("", int(np.ravel(key)[0]))
         grp = grp.sort_values("frame")
         fr = grp["frame"].to_numpy(dtype=int)
         x1 = grp["x1"].to_numpy(dtype=float)
@@ -186,9 +187,12 @@ def _densify_strided_tracks(df: pd.DataFrame, stride: int, total_frames: int) ->
                         "x2": x2[idx] + alpha * (x2[idx + 1] - x2[idx]),
                         "y2": y2[idx] + alpha * (y2[idx + 1] - y2[idx]),
                     })
-        # Fill final stride tail up to total_frames - 1 so last boxes don't vanish early
+        # Fill the final stride tail so boxes don't vanish early, but only for tracks still present on the
+        # last processed frame; one that left mid-clip must not be frozen in place
         last_f = int(fr[-1])
         tail_end = min(last_f + stride, total_frames) if total_frames > 0 else last_f + stride
+        if last_f < last_seen_frame:
+            tail_end = last_f + 1
         for step_f in range(last_f + 1, tail_end):
             out_frames.append({
                 **_extra_fields(),
@@ -920,7 +924,7 @@ def stitch_fragmented_tracks(
 
     meta: dict[tuple[Any, int], dict[str, Any]] = {}
     for key, g in work.groupby(group_cols, sort=False):
-        sc, tid = (key[0], int(key[1])) if has_scene else (0, int(key))
+        sc, tid = (key[0], int(key[1])) if has_scene else (0, int(np.ravel(key)[0]))
         fr = g["frame"].to_numpy(dtype=int)
         cx = (0.5 * (g["x1"].to_numpy(dtype=float) + g["x2"].to_numpy(dtype=float)))
         cy = (0.5 * (g["y1"].to_numpy(dtype=float) + g["y2"].to_numpy(dtype=float)))

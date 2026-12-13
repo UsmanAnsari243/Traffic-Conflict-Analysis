@@ -4,6 +4,7 @@ import pandas as pd
 import shap
 
 from ..risk.features import FEATURES, ensure_feature_columns
+from ..risk.scorer import risk_tier
 from ..utils.config import get
 
 PHRASES = {
@@ -97,12 +98,16 @@ class RiskExplainer:
             override = bool(rm_val is not None and boost >= 5.0)
             if override:
                 reasons.append(_kinematic_override_reason(ev, boost, rm_val))
+            elif rm_val is not None and boost <= -5.0:
+                reasons.append(f"score capped by kinematic rules ({-boost:.0f} pts below ML model {rm_val:.0f}%)")
 
             primary = top.index[0] if len(top) else ("kinematic_override" if override else "")
             if override and (not len(top) or boost >= 25.0):
                 primary = "kinematic_override"
 
-            summary = (f"{ev.risk_level.capitalize()} risk {risk_val:.0f}% "
+            level = ev.get("risk_level")
+            level = level if isinstance(level, str) and level else risk_tier(risk_val)
+            summary = (f"{level.capitalize()} risk {risk_val:.0f}% "
                        f"({ev.conflict_type.replace('_', ' ')}): " + ", ".join(reasons))
             out.append({
                 "event_id": ev.event_id,
@@ -118,7 +123,8 @@ def full_contributions(model, rows: pd.DataFrame, explainer: RiskExplainer | Non
     """Every feature's SHAP contribution (positive AND negative) for each row, plus the model's base value.
 
     Returns (contributions DataFrame with one column per feature, base_value). Contributions are in log-odds;
-    base + sum(contributions) is the log-odds of the risk score, so a waterfall chart ends at the real score.
+    base + sum(contributions) is the classifier's raw log-odds. The displayed score is calibrated and may be
+    capped or raised by kinematic rules, so a waterfall chart does not end at it.
     """
     cols = explainer.feature_cols if explainer is not None else _model_feature_cols(model)
     ex = explainer.explainer if explainer is not None else shap.TreeExplainer(model)

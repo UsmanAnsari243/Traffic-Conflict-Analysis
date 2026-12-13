@@ -241,3 +241,15 @@ def test_get_device_spec_and_resolve_exported_weights(tmp_path):
             assert resolve_weights(str(pt), prefer_exported=True).endswith(".onnx")
 
 
+
+
+def test_densify_pads_only_tracks_present_at_the_end_and_needs_no_scene_id():
+    import pandas as pd
+
+    from traffic_conflict.tracking.tracker import _densify_strided_tracks
+
+    box = {"cls": "car", "conf": 0.9, "x1": 0.0, "y1": 0.0, "x2": 1.0, "y2": 1.0}
+    tracks = pd.DataFrame([{"frame": f, "track_id": t, **box} for t, f in [(1, 0), (1, 4), (2, 4), (2, 8)]])
+    out = _densify_strided_tracks(tracks, stride=4, total_frames=100)
+    assert out[out.track_id == 1]["frame"].max() == 4      # left mid-clip: no frozen tail
+    assert out[out.track_id == 2]["frame"].max() == 11

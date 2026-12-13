@@ -193,7 +193,7 @@ export function renderEvents(root) {
               label: { show: true, position: "right", distance: 8, color: C.ink, fontSize: 12, fontWeight: 600, fontFamily: chartFont, formatter: (p) => `+${(+p.value).toFixed(2)}` },
             }],
           },
-          caption: "Log-odds SHAP contribution pushing peak risk higher.",
+          caption: "Contribution to the model's raw log-odds. The score shown is calibrated and can be raised or capped by kinematic rules.",
         })
       : null;
 

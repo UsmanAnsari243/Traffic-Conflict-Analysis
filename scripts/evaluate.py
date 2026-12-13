@@ -129,11 +129,13 @@ print(f"\n== Per SUMO conflict ({len(gt)} in {len(test_scenes)} test scenes, {mi
 print("   SUMO conflicts by measure:", gt.measure.value_counts().to_dict())
 
 # calibration: does 'risk 80%' mean ~80% of such moments become conflicts?
+written_calibrations: list[str] = []          # only files from this run may be hashed as its results
 for name, label, fname in [(TTC_MODEL_NAME, "label", "calibration.csv"), (PRIMARY_MODEL_NAME, "label_ssm", "calibration_sumo_labels.csv")]:
     if name in score_cols:
         bands = pd.cut(te[name], [0, 10, 30, 60, 80, 100.01], include_lowest=True)
         cal = te.groupby(bands, observed=True)[label].agg(moments="size", conflict_rate="mean").round(3)
         cal.to_csv(OUT / fname)
+        written_calibrations.append(fname)
         print(f"\nCalibration of '{name}' vs {label}:\n", cal.to_string())
 
 # early warning: conflicts the TTC baseline cannot see yet (TTC still >= threshold now)
@@ -215,7 +217,7 @@ feature_scene_hashes = {
 }
 result_files = (
     "risk_vs_baseline.csv", "risk_vs_baseline_sumo_labels.csv", "event_level_vs_sumo.csv",
-    "calibration.csv", "calibration_sumo_labels.csv", "classification_check.csv",
+    *written_calibrations, "classification_check.csv",
 )
 result_hashes = {name: _sha256(OUT / name) for name in result_files if (OUT / name).is_file()}
 evaluation_code_paths = [
