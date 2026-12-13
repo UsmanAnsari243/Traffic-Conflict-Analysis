@@ -88,3 +88,13 @@ def test_empty_site_is_not_scored_or_given_zero_speeds():
     assert rec["mean_speed_kmh"] is None and rec["metrics"]["overall_rating"] == "NOT RATED"
     from traffic_conflict.storage.db import query_historical_metrics
     assert query_historical_metrics()[0]["mean_speed_kmh"] is None
+
+
+def test_stop_line_screening_uses_duration_and_counts_a_sample_on_the_line():
+    import pandas as pd
+
+    traj = pd.DataFrame({"track_id": 1, "cls": "car", "t": [9.9, 10.0, 10.1],
+                         "x": 0.0, "y": [-1.0, 0.0, 1.0], "speed": 10.0})
+    lines = [{"p1": [-5, 0], "p2": [5, 0], "signal_group": "SG1"}]
+    red = [{"signal_group": "SG1", "state": "red", "timestamp_s": 0.0, "duration_s": 30.0, "confidence": 0.9}]
+    assert analyze_signal_safety(traj, red, lines)["potential_red_light_entries"] == 1

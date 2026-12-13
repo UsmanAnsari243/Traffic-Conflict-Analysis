@@ -133,3 +133,15 @@ def test_compare_detects_secondary_rear_end_collision():
     assert res["vehicle"] == 2
     assert res["secondary_risk_created"] is True
     assert res["max_secondary_risk"] >= 30.0
+
+
+def test_explainer_discloses_a_capped_score_and_tolerates_a_missing_level():
+    rng = np.random.default_rng(1)
+    f = pd.DataFrame(rng.uniform(0, 10, (300, len(FEATURES))), columns=FEATURES)
+    f["label"] = (f.ttc_capped < 2).astype(int)
+    scorer = MLScorer().fit(f)
+    ev = f.head(1).copy()
+    ev["event_id"], ev["conflict_type"], ev["risk_level"] = ["e1"], "crossing", np.nan
+    ev["risk_model"], ev["risk_peak"] = 90.0, 25.0
+    summary = RiskExplainer(scorer.model).explain(ev).summary.iloc[0]
+    assert "capped by kinematic rules" in summary and summary.startswith("Low risk 25%")
