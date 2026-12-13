@@ -133,3 +133,29 @@ def test_annotation_schema_and_quality_audit(tmp_path):
     ann_csv.write_text("track_id_a,track_id_b,conflict_type,t_crit,severity\n1,2,vru_crossing,4.5,high\n", encoding="utf-8")
     loaded = load_conflict_annotations(ann_csv)
     assert loaded.iloc[0]["conflict_type"] == "vru_crossing"
+
+
+def test_concurrent_job_upserts_do_not_collide(tmp_path):
+    import threading
+    from traffic_conflict.storage.db import get_job, upsert_job
+
+    db = tmp_path / "jobs.sqlite"
+    upsert_job("seed", {"status": "queued"}, db_path=db)
+    errors = []
+
+    def write(barrier, job_id):
+        barrier.wait()
+        try:
+            upsert_job(job_id, {"status": "processing", "progress": 5}, db_path=db)
+        except Exception as exc:
+            errors.append(exc)
+
+    for n in range(30):
+        barrier = threading.Barrier(4)
+        threads = [threading.Thread(target=write, args=(barrier, f"job_{n}")) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    assert errors == []
+    assert get_job("job_29", db_path=db)["progress"] == 5

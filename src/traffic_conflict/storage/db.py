@@ -299,11 +299,10 @@ def backup_database(dest_path: Path | str, db_path: Path | None = None) -> Path:
 def upsert_job(job_id: str, fields: dict[str, Any], db_path: Path | None = None) -> None:
     now = _utc_now()
     with transaction(db_path) as conn:
-        existing = conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
-        if existing is None:
-            conn.execute(
+        # insert first: a read-then-insert lets two threads both see a missing row
+        inserted = conn.execute(
                 """
-                INSERT INTO jobs (job_id, status, progress, stage, step, elapsed_s,
+                INSERT OR IGNORE INTO jobs (job_id, status, progress, stage, step, elapsed_s,
                     video_filename, video_path, mode, camera_id, intersection_id,
                     report_path, summary_json, error, created_at, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -326,9 +325,9 @@ def upsert_job(job_id: str, fields: dict[str, Any], db_path: Path | None = None)
                     now,
                     now,
                 ),
-            )
-        else:
-            merged = dict(existing)
+        ).rowcount
+        if not inserted:
+            merged = dict(conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone())
             conn.execute(
                 """
                 UPDATE jobs SET status=?, progress=?, stage=?, step=?, elapsed_s=?,
