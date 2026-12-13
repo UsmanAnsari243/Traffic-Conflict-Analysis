@@ -1289,6 +1289,9 @@ def _guard_route(method):
             return None
         except Exception as exc:
             _LOG.exception("unhandled error")
+            if self._response_started:        # a second status line would corrupt the open stream
+                self.close_connection = True
+                return None
             if isinstance(exc, KeyError):
                 status, msg = 400, f"Missing field: {safe_error_message(exc, 'unknown')}"
             elif isinstance(exc, (ValueError, TypeError)):
@@ -1350,7 +1353,10 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         frontend_dir = str(ROOT / "frontend")
         super().__init__(*args, directory=frontend_dir, **kwargs)
 
+    _response_started = False
+
     def end_headers(self):
+        self._response_started = True
         self.send_header("Content-Security-Policy", _CSP)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")

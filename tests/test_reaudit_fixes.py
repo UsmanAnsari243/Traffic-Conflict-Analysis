@@ -178,3 +178,22 @@ def test_relative_paths_stay_readable_and_absolute_ones_are_shortened():
     assert "models/risk" in api_server.safe_error_message(ValueError("models/risk/gbm.joblib is missing"))
     assert api_server._public_path(api_server.ROOT / "data" / "raw" / "a.mp4") == "data/raw/a.mp4"
     assert api_server._public_path(ROOT.anchor + "elsewhere/b.mp4") == "b.mp4"
+
+
+def test_non_numeric_prediction_input_is_a_client_error():
+    handler = _handler({})
+    handler._read_json_body = lambda: ({"dist": "far"}, None)
+    api_server.TrafficApiHandler._handle_predict(handler)
+    assert handler.sent == [400]
+
+
+def test_an_error_mid_stream_does_not_write_a_second_response():
+    handler = _handler({})
+
+    @api_server._guard_route
+    def broken_stream(self):
+        self._response_started = True
+        raise RuntimeError("detector died")
+
+    broken_stream(handler)
+    assert handler.sent == [] and handler.close_connection
