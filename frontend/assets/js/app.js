@@ -194,8 +194,8 @@ function buildScenePicker() {
   sel.innerHTML = Object.entries(groups)
     .map(([scenario, list]) => {
       const name = scenario.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
-      const opts = list.map((s) => `<option value="${s.id}">${cleanLabel(s.label)}</option>`).join("");
-      return `<optgroup label="${name}">${opts}</optgroup>`;
+      const opts = list.map((s) => `<option value="${esc(s.id)}">${esc(cleanLabel(s.label))}</option>`).join("");
+      return `<optgroup label="${esc(name)}">${opts}</optgroup>`;
     })
     .join("");
   sel.value = sceneId();

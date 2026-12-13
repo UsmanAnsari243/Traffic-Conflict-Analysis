@@ -1,7 +1,7 @@
 // Shared flat UI builders (zero gradients, zero emojis, zero dot labels).
 
 export function esc(s) {
-  return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
 export function cleanText(s) {
@@ -47,7 +47,7 @@ export function kpis(items, lead = 0) {
 
 export function sectionHead(title, find, rightHtml = "") {
   const left = `<div class="sec-head-copy"><h2 class="sec-title">${esc(title)}</h2>${
-    find ? `<p class="sec-find">${cleanText(find)}</p>` : ""
+    find ? `<p class="sec-find">${esc(cleanText(find))}</p>` : ""
   }</div>`;
   return `<div class="sec-head">${left}${rightHtml}</div>`;
 }

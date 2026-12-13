@@ -33,6 +33,8 @@ const nameStyle = { color: C.muted, fontSize: 11.5, fontFamily: FONT };
 const registry = new WeakMap();
 const roRegistry = new WeakMap();
 
+const escText = (s) => String(s).replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+
 export function render(el, option, height = 280, label = "") {
   el.style.height = `${height}px`;
   if (label && !el.getAttribute("aria-label")) {
@@ -185,7 +187,7 @@ export function dumbbell(rows, { refX = 30, refText = "medium risk" } = {}) {
       formatter: (p) => {
         const r = rows[p.dataIndex];
         if (!r) return "";
-        return `${r.label}<br/>Original <b>${r.before}%</b> &rarr; After <b>${r.after}%</b><br/><span style="color:#7C7167">${r.change}</span>`;
+        return `${escText(r.label)}<br/>Original <b>${escText(r.before)}%</b> &rarr; After <b>${escText(r.after)}%</b><br/><span style="color:#7C7167">${escText(r.change)}</span>`;
       },
     },
     xAxis: {

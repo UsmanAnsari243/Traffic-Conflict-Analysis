@@ -31,3 +31,11 @@ def test_fallback_transformer_handles_a_report_with_events(tmp_path):
                         f"const result = M.convertVideoReportToStudioDashboard({json.dumps(report)}, {{}})"
                         ".events_list.length;")
     assert result == 1
+
+
+def test_headings_escape_report_strings(tmp_path):
+    payload = "<img src=x onerror=alert(1)>'"
+    html = run_module(tmp_path, "views/ui.js",
+                      f"const p = {json.dumps(payload)};"
+                      'const result = M.sectionHead(p, p) + M.pageHead(p, "plain");')
+    assert "<img" not in html and "&#39;" in html

@@ -31,7 +31,7 @@ export function renderOperations(root) {
       ${sectionHead(
         "Active Clip Traffic Operations",
         isRealVideoMode()
-          ? `Operational telemetry for ${esc(dataSource().video_filename || dataSource().job_id)}`
+          ? `Operational telemetry for ${dataSource().video_filename || dataSource().job_id}`
           : "Load an analyzed real video to inspect single-clip counts & speeds; SQLite historical records appear below."
       )}
       ${kpis(curKpis, 0)}

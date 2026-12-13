@@ -149,7 +149,7 @@ export function renderEvidence(root) {
 
   const shap = ev.shap?.length ? chartPanel({
     title: "What drives the score overall",
-    find: `${esc(ev.shap[0].name)} matters most, then ${esc(ev.shap[1].name.toLowerCase())} and ${esc(ev.shap[2].name.toLowerCase())}.`,
+    find: `${ev.shap[0].name} matters most, then ${ev.shap[1].name.toLowerCase()} and ${ev.shap[2].name.toLowerCase()}.`,
     height: 330,
     option: barList(ev.shap.map((s) => s.name), ev.shap.map((s) => s.mean_abs_shap), { dp: 2 }),
     caption: "Mean absolute SHAP value per input over test moments — how much each moves the score.",
@@ -165,7 +165,7 @@ export function renderEvidence(root) {
     && provenance.dataset_manifest_match === "matched"
     && provenance.export_integrity?.pairing_status === "matched";
   const provenanceNote = provenanceMatched
-    ? `Evaluation used model ${String(provenance.model_sha256 || "").slice(0, 12)}… and dataset manifest ${String(provenance.dataset_manifest_sha256 || "").slice(0, 12)}…; ${esc(provenance.evaluation_split || "held-out test")} scenes: ${Number(provenance.test_scenes?.length || 0)}.`
+    ? `Evaluation used model ${String(provenance.model_sha256 || "").slice(0, 12)}… and dataset manifest ${String(provenance.dataset_manifest_sha256 || "").slice(0, 12)}…; ${provenance.evaluation_split || "held-out test"} scenes: ${Number(provenance.test_scenes?.length || 0)}.`
     : "Model and dataset hashes are not both matched. These result files do not prove which exact model binary and dataset snapshot produced the displayed metrics.";
   const provenancePanel = `<section class="panel pad-lg" style="margin-top:20px">${sectionHead("Evaluation provenance", provenanceNote, pill(provenanceMatched ? "good" : "info", provenanceMatched ? "HASHES MATCHED" : "UNVERIFIED"))}</section>`;
 

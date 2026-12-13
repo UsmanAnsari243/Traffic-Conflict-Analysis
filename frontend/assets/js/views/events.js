@@ -111,7 +111,7 @@ export function renderEvents(root) {
           const aLbl = e.track_a_label || `#${e.track_id_a ?? e.track_a}`;
           const bLbl = e.track_b_label || `#${e.track_id_b ?? e.track_b}`;
           const rVal = Math.round(e.risk_peak ?? e.peak_risk ?? 0);
-          return `<option value="${i}">#${i + 1} | ${e.type_name || e.conflict_type} (${aLbl} vs ${bLbl}) at ${fmtTime(e.t_peak ?? e.peak_time)} — Peak Risk ${rVal}%</option>`;
+          return `<option value="${i}">#${i + 1} | ${esc(e.type_name || e.conflict_type)} (${esc(aLbl)} vs ${esc(bLbl)}) at ${fmtTime(e.t_peak ?? e.peak_time)} — Peak Risk ${rVal}%</option>`;
         }).join("")
       : `<option value="">No events match filter</option>`;
     upgradeAllControls(select.parentElement || select);

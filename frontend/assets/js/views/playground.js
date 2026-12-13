@@ -75,7 +75,7 @@ export function renderPlayground(root) {
     ${pageHead(
       "Risk Sensitivity Calculator",
       isRealVideoMode()
-        ? `${seeded.sourceNote} — interactive single-pair evaluation wired to calibrated HistGBM + TreeSHAP.`
+        ? `${esc(seeded.sourceNote)} — interactive single-pair evaluation wired to calibrated HistGBM + TreeSHAP.`
         : "Interactive single-pair kinematic sensitivity explorer backed exclusively by POST /api/predict (HistGBM + TreeSHAP)."
     )}
 
