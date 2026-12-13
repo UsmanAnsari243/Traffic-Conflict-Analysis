@@ -551,11 +551,11 @@ def diagnose_intersection(
     n_tot = int(exp.get("total_conflicts", 0))
     n_vru_c = int(exp.get("vru_conflicts", 0))
     safety_penalty = min(85.0, n_high * 18.0 + max(0, n_tot - n_high) * 8.0 + n_vru_c * 8.0)
-    safety_score = round(max(0.0, 100.0 - safety_penalty), 1)
+    safety_score = None if non_ego.empty else round(max(0.0, 100.0 - safety_penalty), 1)   # no users: not assessed
 
     cong = float(queues.get("congestion_index", 0.0))
     cw_blk = int(queues.get("crosswalk_blockage_events", 0))
-    ops_score = round(max(0.0, 100.0 - cong * 65.0 - min(25.0, cw_blk * 8.0)), 1)
+    ops_score = None if non_ego.empty else round(max(0.0, 100.0 - cong * 65.0 - min(25.0, cw_blk * 8.0)), 1)
 
     return {
         "intersection_id": str(cfg.get("id") or "default_site"),

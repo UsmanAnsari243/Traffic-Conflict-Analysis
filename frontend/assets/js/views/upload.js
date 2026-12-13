@@ -1016,8 +1016,8 @@ export function renderUpload(root) {
       : `Short clip (${durS} s) | ${totalUsers} ${userNoun} (${vm.vru_count ?? 0} VRU)`;
 
     const speedLimit = sp.speed_limit_kmh ?? 50;
-    const medianSpd = sp.median_v50 ?? 0;
-    const v85Spd = sp.p85_v85 ?? 0;
+    const medianSpd = sp.median_v50 ?? "—";
+    const v85Spd = sp.p85_v85 ?? "—";
     const medianDisp = Math.round(Number(medianSpd) || 0);
     const v85Disp = Math.round(Number(v85Spd) || 0);
     const expVal = Math.round(Number(exp.conflicts_per_1k_vehicles ?? 0));
@@ -1122,7 +1122,7 @@ export function renderUpload(root) {
 
       <div class="grid c2" style="margin-bottom:16px">
         <div class="panel" style="padding:18px 20px;box-shadow:none">
-          ${sectionHead("Speed Distribution", `Mean ${sp.mean ?? 0} km/h | V50 ${medianSpd} km/h | V85 ${v85Spd} km/h (red bands >= ${speedLimit} km/h limit)`)}
+          ${sectionHead("Speed Distribution", `Mean ${sp.mean ?? "—"} km/h | V50 ${medianSpd} km/h | V85 ${v85Spd} km/h (red bands >= ${speedLimit} km/h limit)`)}
           <div id="traffic-speed-chart" class="chart" style="height:230px"></div>
         </div>
         <div class="panel" style="padding:18px 20px;box-shadow:none">

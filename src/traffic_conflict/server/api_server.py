@@ -1139,6 +1139,10 @@ def _video_duration(video_path: str, fps: float) -> float:
     return float(n) / fps if n and fps else 0.0
 
 
+def _md_value(value: Any) -> Any:
+    return "not measured" if value is None else value
+
+
 def generate_markdown_report(report: dict[str, Any]) -> str:
     """Format safety analysis results into an official engineering audit report."""
     job_id = report.get("job_id", "N/A")
@@ -1185,7 +1189,7 @@ def generate_markdown_report(report: dict[str, Any]) -> str:
         f"- **Footage Duration Evaluated:** {duration} s",
         f"- **Peak DRAC:** {evt.get('max_drac_ms2', 0.0)} m/s² | **Min MTTC:** {evt.get('min_mttc_s') if evt.get('min_mttc_s') is not None else '—'} s | **Min PSD:** {evt.get('min_psd') if evt.get('min_psd') is not None else '—'}",
         f"- **Peak Collision Impulse (Delta-V):** {evt.get('peak_delta_v_kmh', 0.0)} km/h | **VRU Incidents:** {evt.get('vru_events', 0)} | **EVT Severe Tail Rate:** {evt.get('severe_tail_rate_per_hr', 0.0)} / hr",
-        f"- **Traffic Flow & Speeds:** {vol.get('hourly_flow_rate', 0.0)} veh/hr (`hourly_flow_rate`) | **V85 Speed (`p85_v85`):** {spd.get('p85_v85', 0.0)} km/h | **V50:** {spd.get('median_v50', 0.0)} km/h | **Speeding:** {spd.get('speeding_count', 0)} (limit {spd.get('speed_limit_kmh', 50.0)} km/h)",
+        f"- **Traffic Flow & Speeds:** {vol.get('hourly_flow_rate', 0.0)} veh/hr (`hourly_flow_rate`) | **V85 Speed (`p85_v85`):** {_md_value(spd.get('p85_v85'))} km/h | **V50:** {_md_value(spd.get('median_v50'))} km/h | **Speeding:** {spd.get('speeding_count', 0)} (limit {spd.get('speed_limit_kmh', 50.0)} km/h)",
         f"- **Headway & Exposure:** **Tailgating (`tailgating_events`):** {hw.get('tailgating_events', 0)} (median headway {med_hw_str}) | **Conflicts per 1k Vehicles (`conflicts_per_1k_vehicles`):** {exp.get('conflicts_per_1k_vehicles', 0.0)}",
         f"- **Compliance Violations:** Total {comp.get('total_violations', 0)} — wrong-way: {comp_counts.get('wrong_way', 0)}, hard braking: {comp_counts.get('hard_braking', 0)}, crosswalk non-yield: {comp_counts.get('crosswalk_non_yield', 0)}, rolling stops: {comp_counts.get('rolling_stops', 0)}",
         "",

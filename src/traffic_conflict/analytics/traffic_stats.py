@@ -301,10 +301,10 @@ def _compute_speeds(
     empty_hist = [{"range": label, "count": 0} for _, _, label in SPEED_BINS]
     if non_ego.empty:
         return {
-            "mean": 0.0,
-            "median_v50": 0.0,
-            "p85_v85": 0.0,
-            "max": 0.0,
+            "mean": None,
+            "median_v50": None,
+            "p85_v85": None,
+            "max": None,
             "speeding_count": 0,
             "speeding_pct": 0.0,
             "speed_limit_kmh": limit,
@@ -316,10 +316,10 @@ def _compute_speeds(
     parked_count = len(parked_keys)
     if flowing.empty:
         return {
-            "mean": 0.0,
-            "median_v50": 0.0,
-            "p85_v85": 0.0,
-            "max": 0.0,
+            "mean": None,
+            "median_v50": None,
+            "p85_v85": None,
+            "max": None,
             "speeding_count": 0,
             "speeding_pct": 0.0,
             "speed_limit_kmh": limit,

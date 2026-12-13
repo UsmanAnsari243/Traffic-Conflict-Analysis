@@ -72,3 +72,17 @@ def test_signal_roi_classification_and_stop_line_screening():
     sig_res = analyze_signal_safety(traj, sig_tl, stop_lines, source_mode="visual_roi_detector")
     assert sig_res["potential_red_light_entries"] >= 1
     assert "not certified" in sig_res["events"][0]["legal_disclaimer"].lower()
+
+
+def test_empty_site_is_not_scored_or_given_zero_speeds():
+    import pandas as pd
+    from traffic_conflict.analytics.history import record_audit_history
+    from traffic_conflict.analytics.intersection import diagnose_intersection
+    from traffic_conflict.utils.io import TRAJ_COLUMNS
+
+    diag = diagnose_intersection(pd.DataFrame(columns=TRAJ_COLUMNS))
+    assert diag["indicators"]["safety_health_index"]["score"] is None
+    assert diag["indicators"]["operations_flow_index"]["score"] is None
+    assert diag["speeds_kmh"]["p85_v85"] is None
+    rec = record_audit_history({"job_id": "empty", "traffic_analytics": {"speeds_kmh": diag["speeds_kmh"]}})
+    assert rec["mean_speed_kmh"] is None and rec["metrics"]["overall_rating"] == "NOT RATED"

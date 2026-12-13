@@ -373,7 +373,7 @@ def test_time_series_empty_ego_only_multi_scene_and_strict_json_roundtrip():
     ego_res = compute_traffic_analytics(ego_only)
     _assert_strict_json_native(ego_res)
     assert ego_res["volume_and_mix"]["total_road_users"] == 0
-    assert ego_res["speeds_kmh"]["mean"] == 0.0
+    assert ego_res["speeds_kmh"]["mean"] is None
     assert len(ego_res["time_series"]) >= 1
     assert all(b["active_users"] == 0 for b in ego_res["time_series"])
 

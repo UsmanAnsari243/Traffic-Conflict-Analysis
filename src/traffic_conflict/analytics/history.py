@@ -52,7 +52,7 @@ def record_audit_history(
         "conflicts_high": n_high,
         "vru_conflicts": n_vru_c,
         "max_queue_len": int(queues.get("max_queue_vehicles", 0) or 0),
-        "mean_speed_kmh": float(spd.get("mean") if spd.get("mean") is not None else (spd.get("mean_kmh") or 0.0)),
+        "mean_speed_kmh": next((float(v) for v in (spd.get("mean"), spd.get("mean_kmh")) if v is not None), None),
         "congestion_index": float(queues.get("congestion_index", 0.0) or 0.0),
         "exposure_rate_per_1k": rate_1k,
         "metrics": {
@@ -60,8 +60,8 @@ def record_audit_history(
             "accident_probability": report.get("accident_probability", 0.0),
             "surrogate_conflict_score": report.get("surrogate_conflict_score", report.get("accident_probability", 0.0)),
             "score_semantics": report.get("score_semantics", "calibrated_surrogate_conflict_score"),
-            "overall_rating": report.get("overall_rating", "SAFE"),
-            "data_provenance": report.get("data_provenance", "real_world_video_eval"),
+            "overall_rating": report.get("overall_rating", "NOT RATED"),
+            "data_provenance": report.get("data_provenance", "not reported"),
             "event_types": _count_event_types(report.get("events", [])),
         },
     }
