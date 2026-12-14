@@ -14,8 +14,8 @@ services:
       - ./data:/app/data
       - ./outputs:/app/outputs
       - ./configs:/app/configs
-      # Model weights are ignored by Git and may be absent from a clean build context.
-      # Mount populated model folders when provisioning local weights; avoid an empty ./models mount.
+      # The image contains no model weights: the detector and risk model come from this folder.
+      - ./models:/app/models
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/health || exit 1"]
       interval: 30s

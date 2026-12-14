@@ -39,3 +39,19 @@ outputs/**/*.avi
 outputs/**/*.mov
 **/.env
 **/.env.*
+
+# model weights and results are mounted at run time (docker-compose.yml), never baked in
+models/**
+!models/**/
+!models/**/.gitkeep
+!models/risk/gbm.json
+outputs/**
+!outputs/**/
+!outputs/**/.gitkeep
+
+# local tooling, environments and working notes
+.claude/
+.venv*/
+.impeccable/
+data/backups/
+PHASE6/
