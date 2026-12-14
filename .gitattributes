@@ -2,3 +2,4 @@
 evaluation/results/*.csv text eol=crlf
 data/manifests/dataset_manifest.json text eol=crlf
 models/risk/gbm.json text eol=crlf
+*.ttf binary

@@ -98,9 +98,9 @@ _YOLO_IN_USE: set[str] = set()
 _YOLO_THREAD_LOCAL = threading.local()
 _LOG = logging.getLogger("traffic_conflict.server")
 _RATE_LIMITER = SlidingWindowRateLimiter(max_requests=45, window_s=60.0)
-# Google Fonts is the only external origin the Studio loads.
-_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-        "font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; "
+# The Studio loads nothing from another origin.
+_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "font-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; "
         "object-src 'none'; base-uri 'self'; frame-ancestors 'self'")
 _COMPUTE_LIMITER = SlidingWindowRateLimiter(max_requests=240, window_s=60.0)   # sliders call /api/predict often
 _COMPUTE_POSTS = {"/api/predict", "/api/calibrate-preview", "/api/reanalyze-analytics",

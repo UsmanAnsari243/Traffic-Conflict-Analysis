@@ -5,6 +5,15 @@
    - 10% Single Burnt Amber Accent (#D96B18) + High-Contrast Semantic Risk Triad
    Zero gradients, zero emojis, zero circular dot status labels. */
 
+/* Montserrat, SIL Open Font License 1.1 (assets/fonts/OFL.txt); served from here, not from a third party */
+@font-face {
+  font-family: "Montserrat";
+  src: url("../fonts/Montserrat-wght.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   /* 60% / 30% Warm Solid Editorial Surfaces */
   --bg: #F5ECE2;
