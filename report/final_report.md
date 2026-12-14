@@ -63,7 +63,7 @@ On held-out SUMO SSM moments (`risk_vs_baseline_sumo_labels.csv` and `calibratio
 - **VRU Subset (`vru_subset_ssm_eval`, `14,230` rows):** Precision `0.5769` | Recall `0.7143` | F1 `0.6383` | PR-AUC `0.6107` | ROC-AUC `0.9993` (`arterial_cross` topology F1 improved to `0.6119` / PR-AUC `0.6970`).
 - **Probability calibration across predicted score bands:** `[0, 10] -> 0.1%`, `(10, 30] -> 17.8%`, `(30, 60] -> 53.9%`, `(60, 80] -> 76.7%`, `(80, 100] -> 95.3%`.
 - **Top Global SHAP Drivers (`evaluation/results/shap_global.csv`, 18 features):** `ttc_obb_capped` (`1.069`), `psd` (`1.056`), `distance` (`0.720`), `in_zone` (`0.574`), `speed_max` (`0.424`), `heading_diff` (`0.394`), `rel_speed` (`0.373`), `abs_lat` (`0.371`), `closing_trend` (`0.284`), `density` (`0.260`), ..., `vru_involved` (`0.037`).
-- **Canonical Synthetic Verification Suite (`evaluation/results/benchmark_comparison.csv`):** All 3 deterministic scenarios caught (`benchmark_highway_rear_end`: `76.9%` peak risk, `+0.3 s` lead gain; `benchmark_junction_crossing`: `60.0%`; `benchmark_highway_cut_in`: `60.0%`, `+0.6 s` lead gain).
+- **Canonical Synthetic Verification Suite (`evaluation/results/benchmark_comparison.csv`):** All 3 deterministic scenarios caught (`benchmark_highway_rear_end`: `76.9%` peak risk, `+0.3 s` lead gain; `benchmark_junction_crossing`: `60.0%`; `benchmark_highway_cut_in`: `60.0%`, `+0.6 s` lead gain). The critical times and minimum TTC values in this suite are hand-entered scripted labels, not ground truth derived from the trajectories (in the rear-end scene the follower passes through the lead), so the lead-time figures measure behaviour on a script, not accuracy.
 
 ---
 

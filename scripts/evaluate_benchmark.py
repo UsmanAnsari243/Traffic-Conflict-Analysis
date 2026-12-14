@@ -112,7 +112,7 @@ def evaluate_benchmark(
     for r in results:
         print(
             f"Scenario: {r['scenario']:<30} | Type: {r['conflict_type']:<10}\n"
-            f"  - Ground-Truth Impact Time : t = {r['t_critical']} s (Min TTC: {r['min_ttc']} s)\n"
+            f"  - Scripted critical time   : t = {r['t_critical']} s (Min TTC: {r['min_ttc']} s)\n"
             f"  - ML Risk Model Peak Score : {r['peak_risk_ml']}%  (Caught: {r['ml_caught']})\n"
             f"  - ML Early Warning Lead    : {r['ml_lead_time_s']} s before critical point\n"
             f"  - Baseline (TTC < 1.5s)    : {r['baseline_lead_time_s']} s lead time\n"
