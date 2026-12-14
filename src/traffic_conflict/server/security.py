@@ -22,20 +22,15 @@ def default_bind_host() -> str:
 
 
 def allowed_cors_origin(request_origin: str | None) -> str | None:
-    """Return allowed Origin header (strict localhost/configured origins, never blanket '*' by default)."""
+    """The Access-Control-Allow-Origin value for another origin: only what TCA_CORS_ORIGINS lists.
+
+    The Studio is served by this server, so it needs none, and another port on this machine is another origin.
+    """
     explicit = os.environ.get("TCA_CORS_ORIGINS", "").strip()
     if explicit == "*":
         return "*"
-    if explicit:
-        allowed = {o.strip().rstrip("/") for o in explicit.split(",") if o.strip()}
-        if request_origin and request_origin.rstrip("/") in allowed:
-            return request_origin
-        return None
-    if not request_origin:
-        return None
-    parsed = urllib.parse.urlparse(request_origin)
-    host = (parsed.hostname or "").lower()
-    if host in LOCAL_BIND_HOSTS:
+    allowed = {o.strip().rstrip("/") for o in explicit.split(",") if o.strip()}
+    if request_origin and request_origin.rstrip("/") in allowed:
         return request_origin
     return None
 
@@ -63,7 +58,7 @@ def cross_site_request(headers: Any, changes_state: bool) -> bool:
         return False
     if origin and changes_state:
         return urllib.parse.urlparse(origin).netloc.lower() != str(headers.get("Host") or "").lower()
-    return fetch_site == "cross-site"
+    return fetch_site in ("cross-site", "same-site")          # same-site includes other ports on this machine
 
 
 def check_bearer_auth(headers: Any) -> tuple[bool, str | None]:

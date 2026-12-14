@@ -74,6 +74,8 @@ python src/traffic_conflict/server/api_server.py 8000
 ```
 By default, `api_server.py` binds to `127.0.0.1`. Any non-loopback bind requires `TCA_API_TOKEN` of at least 32 bytes. Docker Compose binds the host port to `127.0.0.1` by default and requires a token for its container listener; set a strong random token before `docker compose up`. Use a TLS and authentication reverse proxy for remote access, and do not publish the service directly to an untrusted network. On a loopback bind it answers only to loopback, Colab and trycloudflare host names; add other proxy host names to `TCA_ALLOWED_HOSTS` (comma-separated). It refuses state-changing requests from other sites. The server enforces configured CORS, validates remote stream URLs against SSRF on registration and reconnect, confines registered model paths under `models/`, and persists jobs/reports and operations state in SQLite. Uploaded videos load into the real-video workspace; synthetic benchmark evidence is shown separately and is never presented as a loaded video.
 
+Only pages served by this server may use it from a browser. If you reach it under another host name, set `TCA_ALLOWED_HOSTS` (names, comma-separated); to allow a page from another origin, set `TCA_CORS_ORIGINS`.
+
 When a token is set, the web page asks for it once per browser tab.
 
 IP cameras on your own network are refused until you start the server with `TCA_ALLOW_PRIVATE_CAMERAS=1`.

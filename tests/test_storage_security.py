@@ -82,7 +82,7 @@ def test_ssrf_and_security_controls(monkeypatch):
     monkeypatch.delenv("TCA_HOST", raising=False)
     monkeypatch.delenv("TCA_CORS_ORIGINS", raising=False)
     assert default_bind_host() == "127.0.0.1"
-    assert allowed_cors_origin("http://localhost:8000") == "http://localhost:8000"
+    assert allowed_cors_origin("http://localhost:3000") is None      # the Studio is same-origin and needs none
     assert allowed_cors_origin("https://evil.example.com") is None
 
     # Bearer token
