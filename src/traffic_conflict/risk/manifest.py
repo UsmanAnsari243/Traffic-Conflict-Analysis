@@ -44,6 +44,23 @@ def classify_scene_provenance(scene_id: str) -> str:
     return "synthetic_sumo"
 
 
+def topology_of(scene: str) -> str:
+    """The road network a scene was simulated on; the four base scenarios share urban_grid."""
+    base = str(scene).rsplit("_s", 1)[0]
+    return "urban_grid" if base in set(cfg("splits").get("scenarios") or []) else base
+
+
+def topology_holdout_split(train, val, test, holdout: str) -> tuple[list[str], list[str], list[str]]:
+    """Train and validate without one road network, and test only on it (every seed of it)."""
+    kept_train = [s for s in train if topology_of(s) != holdout]
+    kept_val = [s for s in val if topology_of(s) != holdout]
+    held = [s for s in dict.fromkeys([*train, *val, *test]) if topology_of(s) == holdout]
+    if not (kept_train and kept_val and held):
+        raise ValueError(f"holding out {holdout!r} leaves train={len(kept_train)}, validation={len(kept_val)}, "
+                         f"test={len(held)} scenes; each needs at least one")
+    return kept_train, kept_val, held
+
+
 def validate_scene_splits(
     train_scenes: list[str],
     val_scenes: list[str],

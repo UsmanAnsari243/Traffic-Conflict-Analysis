@@ -27,6 +27,7 @@ from traffic_conflict.risk.manifest import (
     classify_scene_provenance,
     compute_comprehensive_metrics,
     validate_feature_dataframe,
+    topology_holdout_split,
     validate_scene_splits,
 )
 from traffic_conflict.risk.scorer import MLScorer
@@ -103,6 +104,13 @@ def _load_real_directory(dir_path: Path, adapter_fn, prefix: str, default_fps: f
     return tr_parts, va_parts
 
 
+def manifest_target(out_path: Path) -> Path | None:
+    """None (the canonical manifest) only when training the canonical model."""
+    if (ROOT / out_path).resolve() == (ROOT / "models/risk/gbm.joblib").resolve():
+        return None
+    return Path(out_path).with_suffix(".manifest.json")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--label", default="label", choices=["label", "label_ssm"])
@@ -113,7 +121,11 @@ def main() -> None:
     ap.add_argument("--ind-dir", type=str, default=None, help="optional directory of inD/highD track CSVs")
     ap.add_argument("--roco-dir", type=str, default=None, help="optional directory of ROCO/INTERACTION roundabout CSVs")
     ap.add_argument("--real-benchmark", action="store_true", help="ingest real-world CSVs from --ind-dir / --roco-dir or data/raw/")
+    ap.add_argument("--holdout-topology", default=None,
+                    help="train without one road network and test only on it, e.g. highway_cutin (needs --out)")
     args = ap.parse_args()
+    if args.holdout_topology and manifest_target(Path(args.out)) is None:
+        raise SystemExit("--holdout-topology changes what the model is; give a new --out path")
 
     train_scenes = list(scenes_for("train"))
     val_scenes = list(scenes_for("val"))
@@ -122,6 +134,10 @@ def main() -> None:
     extra_tr = [s for s in extra_train_scenes() if (FEATURE_DIR / f"{s}.parquet").exists()] if args.include_extra else []
     extra_va = [s for s in _extra_scenes_for("extra_val_seeds") if (FEATURE_DIR / f"{s}.parquet").exists()] if args.include_extra else []
     extra_te = [s for s in _extra_scenes_for("extra_test_seeds") if (FEATURE_DIR / f"{s}.parquet").exists()] if args.include_extra else []
+    if args.holdout_topology:
+        train_scenes, val_scenes, test_scenes = topology_holdout_split(
+            train_scenes + extra_tr, val_scenes + extra_va, test_scenes + extra_te, args.holdout_topology)
+        extra_tr, extra_va, extra_te = [], [], []
 
     train_parts = [load_features(train_scenes)]
     if extra_tr:
@@ -178,6 +194,7 @@ def main() -> None:
         train_scenes=all_train_scenes,
         val_scenes=all_val_scenes,
         test_scenes=all_test_scenes,
+        out_path=manifest_target(Path(args.out)),
     )
     train_prov = [classify_scene_provenance(s) for s in all_train_scenes]
     n_syn = sum(1 for pr in train_prov if pr == "synthetic_sumo")
@@ -198,7 +215,7 @@ def main() -> None:
         return digest.hexdigest()
 
     model_sha256 = _sha256(out_path)
-    dataset_manifest_path = ROOT / "data/manifests/dataset_manifest.json"
+    dataset_manifest_path = ROOT / (manifest_target(Path(args.out)) or "data/manifests/dataset_manifest.json")
     dataset_manifest_sha256 = _sha256(dataset_manifest_path)
     feature_scene_hashes = {}
     for scene in sorted(set(all_train_scenes + all_val_scenes + all_test_scenes)):
