@@ -43,6 +43,8 @@ from traffic_conflict.pipeline.run_pipeline import analyse
 from traffic_conflict.pipeline.stream import LiveConflictDetector
 from traffic_conflict.risk.evt import enrich_safety_indicators, evt_safety_summary
 from traffic_conflict.risk.features import FEATURES, add_features, ensure_feature_columns
+from traffic_conflict.models.trust import UntrustedModel, verify_weights
+from traffic_conflict.risk.scorer import resolve_risk_model
 from traffic_conflict.risk.scorer import MLScorer, kinematic_adjust, model_metadata_mismatch, risk_tier, rule_components, rule_score, tier_thresholds
 from traffic_conflict.server.assessment import NOT_EVALUATED, assess, assessment_of, without_unassessed_scores
 from traffic_conflict.server.routes_platform import handle_v1_delete, handle_v1_get, handle_v1_post
@@ -93,7 +95,7 @@ REPORTS: dict[str, dict[str, Any]] = {}
 _STATE_LOCK = threading.Lock()
 _EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS, thread_name_prefix="tca-worker")
 _SCORER_LOCK = threading.Lock()
-_CACHED_SCORER: tuple[float, MLScorer, RiskExplainer] | None = None
+_CACHED_SCORER: tuple[tuple, MLScorer, RiskExplainer] | None = None
 _YOLO_LOCK = threading.Lock()
 _CACHED_YOLO: dict[str, Any] = {}
 _YOLO_IN_USE: set[str] = set()
@@ -318,9 +320,9 @@ def run_pipeline_worker(
         cap.release()
 
         warnings: list[str] = []
-        model_p = ROOT / "models/risk/gbm.joblib"
+        model_p, _ = resolve_risk_model(default=ROOT / "models/risk/gbm.joblib")
         if not model_p.exists():
-            raise FileNotFoundError("Risk model models/risk/gbm.joblib is missing (models are not in git). "
+            raise FileNotFoundError(f"Risk model {model_p.name} is missing (models are not in git). "
                                     "Train it first: python scripts/train_risk.py --label label_ssm")
         mismatch = model_metadata_mismatch(model_p)
         if mismatch:
@@ -488,6 +490,7 @@ def run_pipeline_worker(
             camera_id=camera_id, intersection_id=intersection_id,
         )
         report["analysis_seconds"] = round(time.time() - t_start, 2)
+        report.update(_risk_model_used(scorer))
         (out_dir / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
         _store_report(job_id, report)
         _update_job(
@@ -553,16 +556,22 @@ def _stored_report(job_id: str) -> dict[str, Any] | None:
 
 def _get_scorer() -> MLScorer | None:
     global _CACHED_SCORER
-    model_p = ROOT / "models/risk/gbm.joblib"
+    model_p, expected = resolve_risk_model(default=ROOT / "models/risk/gbm.joblib")
     if not model_p.is_file():
         return None
-    mtime = model_p.stat().st_mtime
+    key = (str(model_p), expected, model_p.stat().st_mtime_ns)     # changes on activation or a changed file
     with _SCORER_LOCK:
-        if _CACHED_SCORER is None or _CACHED_SCORER[0] != mtime:
-            sc = MLScorer.load(model_p)
+        if _CACHED_SCORER is None or _CACHED_SCORER[0] != key:
+            sc = MLScorer.load(model_p, expected_sha256=expected)
             ex = RiskExplainer(sc.model)
-            _CACHED_SCORER = (mtime, sc, ex)
+            _CACHED_SCORER = (key, sc, ex)
         return _CACHED_SCORER[1]
+
+
+def _risk_model_used(scorer) -> dict[str, Any]:
+    """Which model file produced the scores, for reports and predictions."""
+    sha = getattr(scorer, "sha256", None)
+    return {"risk_model": {"file": scorer.path.name, "sha256": sha}} if isinstance(sha, str) else {}
 
 
 def _get_explainer() -> RiskExplainer | None:
@@ -587,6 +596,7 @@ def _get_yolo(weights_path: str, claim: bool = True):
         from ultralytics import YOLO
 
         require_local_weights(weights_path)
+        verify_weights(weights_path)
         model = YOLO(weights_path)
         with _YOLO_LOCK:
             return _CACHED_YOLO.setdefault(key, model)
@@ -602,6 +612,7 @@ def _get_yolo(weights_path: str, claim: bool = True):
     from ultralytics import YOLO
 
     require_local_weights(weights_path)
+    verify_weights(weights_path)
     model = YOLO(weights_path)
     tl_cache[key] = model
     with _YOLO_LOCK:
@@ -762,6 +773,7 @@ def _predict_sandbox(payload: dict[str, Any]) -> dict[str, Any]:
     kinematic_override = bool(abs(risk_val - raw_model_score) >= 1.5)
 
     return {
+        **_risk_model_used(scorer),
         "riskScore": round(risk_val, 1),
         "rawModelScore": round(raw_model_score, 1),
         "kinematicOverride": kinematic_override,
@@ -2121,6 +2133,8 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
             return self._send_json({"error": err or "Body must be JSON"}, status=err_code)
         try:
             res = _predict_sandbox(payload)
+        except UntrustedModel as exc:
+            return self._send_json({"error": safe_error_message(exc, "The risk model was not loaded")}, status=409)
         except (TypeError, ValueError):
             return self._send_json({"error": "Inputs must be numbers"}, status=400)
         except Exception as exc:
@@ -2193,7 +2207,7 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
             require_local_weights(spec["weights"])
             detector = LiveConflictDetector(
                 weights=spec["weights"],
-                model_path=str(ROOT / "models/risk/gbm.joblib"),
+                model_path="active",
                 conf=spec["conf"],
                 fps_default=fps_val,
                 tracker=tracker_cfg,

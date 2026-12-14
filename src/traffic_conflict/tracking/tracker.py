@@ -4,7 +4,6 @@ from __future__ import annotations
 from importlib.util import find_spec
 from pathlib import Path
 import re
-import shutil
 import time
 from typing import Any, Callable
 
@@ -337,12 +336,27 @@ def resolve_weights(
     return str(resolved)
 
 
+def _chosen_detector() -> str | None:
+    """Path of the detector a user activated in the registry, if any."""
+    from ..models.registry import active_model
+    from ..storage.db import get_db_path
+
+    if not get_db_path().is_file():                     # no database yet: nothing was activated
+        return None
+    entry = active_model("detector")
+    if not entry or not entry["chosen"]:
+        return None
+    path = ROOT / str(entry["path"]).replace("\\", "/")
+    return str(path) if path.is_file() else None
+
+
 def resolve_profile_spec(profile: str = "balanced", prefer_finetuned: bool | None = None) -> dict[str, Any]:
     """Return SOTA hardware-aware detector/tracker profile settings for fast/balanced/accurate/sota."""
     prof = str(profile or "balanced").lower()
     if prof not in ("fast", "balanced", "accurate", "sota"):
         prof = "balanced"
 
+    explicit_preference = prefer_finetuned
     cuda_ok = torch.cuda.is_available()
     vram_gb = (torch.cuda.get_device_properties(0).total_memory / 1e9) if cuda_ok else 0.0
     if prefer_finetuned is None:
@@ -407,6 +421,11 @@ def resolve_profile_spec(profile: str = "balanced", prefer_finetuned: bool | Non
         multiscale = bool(p_cfg.get("multiscale", True))
         conf = float(p_cfg.get("conf", 0.15))
 
+    if explicit_preference is None:                     # a detector the user activated replaces the profile's own
+        chosen = _chosen_detector()
+        if chosen:
+            weight_name, model_label, using_finetuned = chosen, Path(chosen).stem, False
+
     resolved_w = resolve_weights(weight_name, prefer_finetuned=False)
     return {
         "profile": prof,
@@ -431,27 +450,15 @@ def require_local_weights(weights: str) -> None:
 
 
 def _load_yolo_into_detector_dir(weights: str) -> YOLO:
-    """Load a YOLO checkpoint and keep newly downloaded .pt weights inside models/detector/ with safe fallback."""
-    det_dir = ROOT / "models" / "detector"
-    det_dir.mkdir(parents=True, exist_ok=True)
-    w_path = Path(weights)
-    if w_path.is_file() or w_path.is_dir():
-        return YOLO(str(w_path))
-    try:
-        model = YOLO(weights)
-    except Exception:
-        fallback_name = "yolo26s.pt" if (det_dir / "yolo26s.pt").is_file() else "yolo26n.pt"
-        fallback_path = det_dir / fallback_name
-        model = YOLO(str(fallback_path if fallback_path.is_file() else fallback_name))
-        w_path = Path(fallback_name)
-    cwd_file = Path(w_path.name)
-    target = det_dir / w_path.name
-    if cwd_file.is_file() and not target.exists():
-        try:
-            shutil.move(str(cwd_file), str(target))
-        except OSError:
-            pass
-    return model
+    """Load detector weights that are on disk, after checking their hash. Nothing is downloaded here."""
+    from ..models.trust import verify_weights
+
+    path = Path(weights)
+    if not path.exists():
+        raise FileNotFoundError(
+            f"Detector weights {path.name} are not installed. Run: python scripts/download_weights.py --all")
+    verify_weights(path)
+    return YOLO(str(path))
 
 
 class _DetectionsAdapter:

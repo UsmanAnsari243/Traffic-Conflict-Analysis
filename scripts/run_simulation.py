@@ -21,7 +21,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--scenario", required=True)
 ap.add_argument("--seed", type=int, default=42)
 ap.add_argument("--end", type=int, default=get("simulation", "end_s", default=300))
-ap.add_argument("--model", default="models/risk/gbm.joblib")
+ap.add_argument("--model", default="active")
 ap.add_argument("--no-analyse", action="store_true", help="only export trajectories and ground truth")
 args = ap.parse_args()
 

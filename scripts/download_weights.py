@@ -28,6 +28,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     from ultralytics import YOLO
 
+    sys.path.insert(0, str(ROOT / "src"))
+    from traffic_conflict.models.trust import record_created
+
     args = parse_args(argv)
     DEST_DIR.mkdir(parents=True, exist_ok=True)
     names = ["yolo26n.pt", "yolo26s.pt"] if (args.all or args.sota) else ["yolo26n.pt"]
@@ -50,6 +53,7 @@ def main(argv: list[str] | None = None) -> int:
         if not dest.is_file():
             print(f"FAILED: {name} was not saved to {dest}", file=sys.stderr)
             return 1
+        record_created(dest)
         print("saved", dest)
     return 0
 

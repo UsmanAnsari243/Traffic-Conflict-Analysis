@@ -121,6 +121,8 @@ def test_stream_detector_fuses_rider_enriches_indicators_and_tags_vru():
 
 def test_export_detector_cli_and_mocked_export(tmp_path):
     import sys
+    import hashlib
+
     from scripts.export_detector import main as export_main, parse_args
 
     args = parse_args(["--weights", "models/detector/yolo26n.pt", "--format", "openvino", "--half", "--dynamic"])
@@ -130,7 +132,9 @@ def test_export_detector_cli_and_mocked_export(tmp_path):
     pt.write_bytes(b"pt")
     with patch("ultralytics.YOLO") as mock_yolo:
         mock_yolo.return_value.export.return_value = str(tmp_path / "yolo26n.onnx")
-        rc = export_main(["--weights", str(pt), "--format", "onnx", "--dynamic", "--simplify"])
+        assert export_main(["--weights", str(pt), "--format", "onnx"]) == 1       # unregistered: not loaded
+        rc = export_main(["--weights", str(pt), "--format", "onnx", "--dynamic", "--simplify",
+                          "--sha256", hashlib.sha256(b"pt").hexdigest()])
     assert rc == 0
     mock_yolo.return_value.export.assert_called_once()
 

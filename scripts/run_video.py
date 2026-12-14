@@ -25,7 +25,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description="Run full offline video conflict & traffic analytics pipeline")
     ap.add_argument("--video", required=True, help="Input video file path")
     ap.add_argument("--calib", default=None, help="Optional camera calibration JSON (auto-estimated if omitted)")
-    ap.add_argument("--model", default="models/risk/gbm.joblib", help="Trained risk model path")
+    ap.add_argument("--model", default="active", help="Registered risk model file (default: the active one)")
     ap.add_argument("--mode", default="balanced", choices=["fast", "balanced", "accurate", "sota"],
                     help="Detection/tracking profile (default: balanced)")
     ap.add_argument("--weights", default=None, help="Optional detector weights override")

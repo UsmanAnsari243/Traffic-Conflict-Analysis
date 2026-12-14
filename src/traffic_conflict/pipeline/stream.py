@@ -24,6 +24,7 @@ except ImportError:
 from ..metrics.pairs import UNMEASURABLE_PAIR_STATES, build_pairs
 from ..risk.evt import enrich_safety_indicators
 from ..risk.features import add_features
+from ..models.trust import UntrustedModel, verify_weights
 from ..risk.scorer import MLScorer, kinematic_adjust, risk_tier, rule_score
 from ..tracking.tracker import (
     require_local_weights,
@@ -74,7 +75,7 @@ class LiveConflictDetector:
         self,
         weights: str | None = None,
         homography: np.ndarray | None = None,
-        model_path: str | None = "models/risk/gbm.joblib",
+        model_path: str | None = "active",
         conf: float | None = None,
         history_len: int = 30,
         fps_default: float = 25.0,
@@ -121,11 +122,15 @@ class LiveConflictDetector:
             raise ImportError("ultralytics is required for LiveConflictDetector. Install with: pip install ultralytics")
         try:
             require_local_weights(resolved_weights)
+            verify_weights(resolved_weights)
             self.detector = YOLO(resolved_weights)
+        except UntrustedModel:
+            raise                                   # never swap in another detector for a tampered one
         except Exception:
             fallback_w = resolve_weights("yolo26n.pt", prefer_exported=prefer_exported, prefer_finetuned=False)
             require_local_weights(fallback_w)
             self.device_spec = get_device_spec(fallback_w)
+            verify_weights(fallback_w)
             self.detector = YOLO(fallback_w)
 
         self._target_cls_ids, self._id_to_name = resolve_model_class_ids(self.detector)
@@ -147,7 +152,7 @@ class LiveConflictDetector:
         # Load ML Scorer if present
         self.ml_scorer = None
         self.ml_error: str | None = None
-        if model_path and Path(model_path).exists():
+        if model_path and (model_path == "active" or Path(model_path).exists()):
             try:
                 self.ml_scorer = MLScorer.load(model_path)
             except Exception as exc:
@@ -378,7 +383,8 @@ class LiveConflictDetector:
         """Say once that live risk is coming from the rule score instead of the trained model."""
         if getattr(self, "ml_error", None) is None:
             _LOG.warning("ML risk scorer failed, using the rule score: %s: %s", type(exc).__name__, exc)
-        self.ml_error = f"ML scorer unavailable ({type(exc).__name__}); using the rule score"
+        why = str(exc) if isinstance(exc, UntrustedModel) else f"ML scorer unavailable ({type(exc).__name__})"
+        self.ml_error = f"{why}; using the rule score"
 
     def process_frame(
         self, frame: np.ndarray, timestamp: float | None = None

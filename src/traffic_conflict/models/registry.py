@@ -82,16 +82,63 @@ def _sha256_file(path: Path) -> str:
 
 
 def _utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
 
-def smoke_test_risk_model(path: Path) -> tuple[bool, dict[str, Any]]:
+def shown_path(path: str | Path) -> str:
+    """Repository-relative path for messages and matching; just the file name for anything outside."""
+    try:
+        return Path(path).resolve().relative_to(ROOT).as_posix()
+    except (ValueError, OSError):
+        return Path(path).name
+
+
+def _model_type(path: Path) -> str:
+    return "risk" if path.suffix.lower() in (".joblib", ".pkl") else "detector"
+
+
+def _rows(db_path: Path | None) -> list[dict[str, Any]]:
+    """Registered models, most recently registered or activated first."""
+    with transaction(db_path) as conn:
+        rows = conn.execute("SELECT * FROM model_registry ORDER BY created_at DESC, rowid DESC").fetchall()
+    return [dict(r) for r in rows]
+
+
+def pinned_sha(path: Path, actual: str, db_path: Path | None = None) -> str | None:
+    """The hash the registry holds for this file, or None when it has never been registered.
+
+    The hash registered for the path wins. A file elsewhere is accepted when its bytes are a registered model.
+    """
+    sync_local_models(db_path=db_path)
+    rows = _rows(db_path)
+    wanted = shown_path(path)
+    for row in rows:
+        if str(row["path"]).replace("\\", "/") == wanted:
+            return str(row["sha256"])
+    kind = _model_type(path)
+    return actual if any(r["model_type"] == kind and r["sha256"] == actual for r in rows) else None
+
+
+def active_model(model_type: str, db_path: Path | None = None) -> dict[str, Any] | None:
+    """The active registry entry, with ``chosen`` true when a person activated it rather than the first-run default."""
+    sync_local_models(db_path=db_path)
+    for row in _rows(db_path):
+        if row["model_type"] == model_type and row["is_active"]:
+            try:
+                metrics = json.loads(row.get("metrics_json") or "{}")
+            except ValueError:
+                metrics = {}
+            return {**row, "chosen": bool(metrics.get("chosen_by_user"))}
+    return None
+
+
+def smoke_test_risk_model(path: Path, sha256: str | None = None) -> tuple[bool, dict[str, Any]]:
     """Verify a risk model checkpoint deserializes cleanly and scores realistic valid/edge inputs."""
     try:
         from ..risk.scorer import MLScorer
 
         t0 = time.perf_counter()
-        scorer = MLScorer.load(path)
+        scorer = MLScorer.load(path, expected_sha256=sha256)
         sample = pd.DataFrame([
             {
                 "distance": 4.2, "rel_speed": 14.0, "closing_speed": 13.5, "ttc_capped": 0.8,
@@ -151,11 +198,21 @@ def register_model(
     activate: bool = False,
     run_smoke: bool = True,
     db_path: Path | None = None,
+    expected_sha256: str | None = None,
+    first_run: bool = False,
 ) -> dict[str, Any]:
-    """Register, checksum, validate, and optionally activate a risk or detector checkpoint."""
+    """Register, checksum, validate, and optionally activate a risk or detector checkpoint.
+
+    The smoke test unpickles a risk model, so it only runs on a file whose hash the caller states
+    (``expected_sha256``) or that is already registered. ``first_run`` is for sync_local_models.
+    """
     p = validate_model_artifact_path(model_path, model_type=model_type)
+    if not first_run:
+        sync_local_models(db_path=db_path)
 
     sha = _sha256_file(p)
+    if expected_sha256 and sha != expected_sha256.strip().lower():
+        raise ValueError("The given SHA-256 does not match the file")
     meta_sidecar = p.with_suffix(".json")
     loaded_meta = {}
     if meta_sidecar.is_file() and meta_sidecar.resolve().is_relative_to(MODELS_ROOT):
@@ -168,7 +225,9 @@ def register_model(
     smoke_info: dict[str, Any] = {}
     if run_smoke:
         if model_type == "risk":
-            smoke_ok, smoke_info = smoke_test_risk_model(p)
+            if not expected_sha256 and pinned_sha(p, sha, db_path) != sha:
+                raise ValueError("This file is not registered. Give its sha256 so it can be checked before loading")
+            smoke_ok, smoke_info = smoke_test_risk_model(p, sha)
         elif model_type == "detector":
             smoke_ok, smoke_info = smoke_test_detector_model(p)
         if not smoke_ok:
@@ -181,6 +240,8 @@ def register_model(
         merged_metrics.update(metrics)
     if smoke_info:
         merged_metrics["smoke_test"] = smoke_info
+    if activate and not first_run:
+        merged_metrics["chosen_by_user"] = True
 
     backend = str(loaded_meta.get("backend") or smoke_info.get("backend") or p.suffix.lstrip("."))
     prov = str(loaded_meta.get("data_provenance") or provenance)
@@ -196,7 +257,7 @@ def register_model(
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(model_id) DO UPDATE SET
                 path=excluded.path, backend=excluded.backend, provenance=excluded.provenance,
-                metrics_json=excluded.metrics_json,
+                metrics_json=excluded.metrics_json, sha256=excluded.sha256, created_at=excluded.created_at,
                 is_active=MAX(excluded.is_active, model_registry.is_active)
             """,
             (mid, model_type, ver, rel_path, sha, backend, prov, json.dumps(merged_metrics), 1 if activate else 0, now),
@@ -252,8 +313,15 @@ def activate_model(model_id: str, db_path: Path | None = None) -> dict[str, Any]
         if not m_path.exists():
             raise FileNotFoundError(f"Registered model path missing on disk: {m_path}")
 
+    from .trust import PICKLED_SUFFIXES, read_verified
+
+    if m_path.suffix.lower() in PICKLED_SUFFIXES:
+        read_verified(m_path, str(row["sha256"]))
+    elif _sha256_file(m_path) != row["sha256"]:
+        raise ValueError("The file is not the one that was registered")
+
     if m_type == "risk":
-        ok, info = smoke_test_risk_model(m_path)
+        ok, info = smoke_test_risk_model(m_path, str(row["sha256"]))
         if not ok:
             raise ValueError(f"Smoke test failed before activation: {info}")
     elif m_type == "detector":
@@ -263,7 +331,11 @@ def activate_model(model_id: str, db_path: Path | None = None) -> dict[str, Any]
 
     with transaction(db_path) as conn:
         conn.execute("UPDATE model_registry SET is_active = 0 WHERE model_type = ?", (m_type,))
-        conn.execute("UPDATE model_registry SET is_active = 1 WHERE model_id = ?", (model_id,))
+        metrics = json.loads(row["metrics_json"] or "{}")
+        metrics["chosen_by_user"] = True
+        # activating also makes this the hash trusted for its path
+        conn.execute("UPDATE model_registry SET is_active = 1, created_at = ?, metrics_json = ? WHERE model_id = ?",
+                     (_utc_now(), json.dumps(metrics), model_id))
         updated = conn.execute("SELECT * FROM model_registry WHERE model_id = ?", (model_id,)).fetchone()
     d = dict(updated)
     d["is_active"] = True
@@ -272,67 +344,27 @@ def activate_model(model_id: str, db_path: Path | None = None) -> dict[str, Any]
 
 
 def sync_local_models(db_path: Path | None = None) -> None:
-    """Ensure local risk/detector files present on disk are indexed once in SQLite without clobbering active state."""
+    """First use only, separately for each model type: record the files already in models/ as trusted.
+
+    Once a type has entries, a new or changed file is not picked up; it has to be registered on purpose.
+    """
     with transaction(db_path) as conn:
-        rows = conn.execute("SELECT model_id, model_type, path, sha256, is_active FROM model_registry").fetchall()
-
-    existing_by_path_sha: dict[tuple[str, str], dict[str, Any]] = {}
-    existing_by_sha: dict[tuple[str, str], dict[str, Any]] = {}
-    has_active_by_type: dict[str, bool] = {"risk": False, "detector": False}
-
-    for r in rows:
-        rd = dict(r)
-        m_type = str(rd.get("model_type") or "")
-        m_path_str = str(rd.get("path") or "")
-        norm_rel = m_path_str.replace("\\", "/")
-        sha = str(rd.get("sha256") or "")
-        existing_by_path_sha[(norm_rel, sha)] = rd
-        existing_by_sha[(m_type, sha)] = rd
-        if rd.get("is_active"):
-            m_full = ROOT / m_path_str if not Path(m_path_str).is_absolute() else Path(m_path_str)
-            if m_full.is_file():
-                has_active_by_type[m_type] = True
-
-    risk_dir = ROOT / "models" / "risk"
-    if risk_dir.is_dir():
-        for p in sorted(risk_dir.glob("*.joblib")):
-            if not p.is_file():
-                continue
-            try:
-                sha = _sha256_file(p)
-                rel_norm = str(p.resolve().relative_to(ROOT)).replace("\\", "/")
-                if (rel_norm, sha) in existing_by_path_sha or ("risk", sha) in existing_by_sha:
-                    continue
-                act = (not has_active_by_type["risk"]) and (p.name == "gbm.joblib")
-                register_model(p, model_type="risk", activate=act, run_smoke=False, db_path=db_path)
-                if act:
-                    has_active_by_type["risk"] = True
-            except Exception:
-                pass
+        known = {r[0] for r in conn.execute("SELECT DISTINCT model_type FROM model_registry").fetchall()}
 
     det_dir = ROOT / "models" / "detector"
-    if det_dir.is_dir():
-        has_fine = (det_dir / "traffic_sota.pt").is_file()
-        for pat in ("*.pt", "*.onnx", "*.engine"):
-            for p in sorted(det_dir.glob(pat)):
-                if not p.is_file():
-                    continue
-                try:
-                    sha = _sha256_file(p)
-                    rel_norm = str(p.resolve().relative_to(ROOT)).replace("\\", "/")
-                    if (rel_norm, sha) in existing_by_path_sha or ("detector", sha) in existing_by_sha:
-                        continue
-                    is_default_det = (p.name == "traffic_sota.pt") or (not has_fine and p.name == "yolo26s.pt")
-                    act = (not has_active_by_type["detector"]) and is_default_det
-                    register_model(
-                        p,
-                        model_type="detector",
-                        provenance="coco_pretrained" if "yolo" in p.name else "finetuned",
-                        activate=act,
-                        run_smoke=False,
-                        db_path=db_path,
-                    )
-                    if act:
-                        has_active_by_type["detector"] = True
-                except Exception:
-                    pass
+    has_fine = (det_dir / "traffic_sota.pt").is_file()
+    found: list[tuple[Path, str, bool, str]] = []
+    if "risk" not in known:
+        found += [(p, "risk", p.name == "gbm.joblib", "local") for p in sorted((ROOT / "models" / "risk").glob("*.joblib"))]
+    if "detector" not in known:
+        for pattern in ("*.pt", "*.onnx", "*.engine"):
+            for p in sorted(det_dir.glob(pattern)):
+                default = p.name == "traffic_sota.pt" or (not has_fine and p.name == "yolo26s.pt")
+                found.append((p, "detector", default, "coco_pretrained" if "yolo" in p.name else "finetuned"))
+
+    for path, model_type, activate, provenance in found:
+        try:
+            register_model(path, model_type=model_type, provenance=provenance, activate=activate,
+                           run_smoke=False, db_path=db_path, first_run=True)
+        except (OSError, ValueError):
+            continue

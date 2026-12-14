@@ -374,9 +374,9 @@ class CameraSession:
                 self.status["degraded_reason"] = "; ".join(compute["degraded_reasons"])
         if self._detector_factory is not None:
             return self._detector_factory(weights=spec["weights"], mode=spec["profile"], tracker=self.tracker or spec["tracker"], imgsz=compute["imgsz"])
-        return LiveConflictDetector(
+        detector = LiveConflictDetector(
             weights=spec["weights"],
-            model_path=str(ROOT / "models/risk/gbm.joblib"),
+            model_path="active",
             conf=spec["conf"],
             fps_default=float(compute["target_fps"]),
             tracker=self.tracker or spec["tracker"],
@@ -384,6 +384,10 @@ class CameraSession:
             mode=spec["profile"],
             multiscale=bool(compute["multiscale"]),
         )
+        sha = getattr(detector.ml_scorer, "sha256", None)
+        with self._lock:
+            self.status["risk_model"] = sha if isinstance(sha, str) else None
+        return detector
 
     def _process_loop(self) -> None:
         try:

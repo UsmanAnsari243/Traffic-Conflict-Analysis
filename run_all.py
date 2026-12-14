@@ -148,6 +148,8 @@ def model_loads() -> bool:
                          cwd=ROOT, capture_output=True, text=True)
     if res.returncode != 0:
         last = (res.stderr.strip().splitlines() or ["unknown error"])[-1]
+        if "UntrustedModel" in last:      # deliberately refused, not broken: retraining would replace it
+            sys.exit(last.split("UntrustedModel: ", 1)[-1])
         print(f"risk model: present but cannot be loaded ({last})")
     return res.returncode == 0
 

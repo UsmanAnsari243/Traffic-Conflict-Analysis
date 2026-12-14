@@ -296,6 +296,8 @@ def main(argv: list[str] | None = None) -> int:
         raise FileNotFoundError(f"Training finished without best/last weights under {save_dir}")
 
     shutil.copy2(best_pt, out_pt)
+    from traffic_conflict.models.trust import record_created
+    record_created(out_pt)
 
     # Validate final exported checkpoint cleanly
     best_model = YOLO(str(out_pt))

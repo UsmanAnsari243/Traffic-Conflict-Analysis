@@ -30,6 +30,7 @@ from traffic_conflict.risk.manifest import (
     topology_holdout_split,
     validate_scene_splits,
 )
+from traffic_conflict.models.trust import record_created
 from traffic_conflict.risk.scorer import MLScorer
 from traffic_conflict.trajectory.benchmark_adapter import adapt_ind_highd, adapt_roco
 from traffic_conflict.utils.config import cfg, extra_train_scenes, scenes_for
@@ -286,6 +287,7 @@ def main() -> None:
     meta_path = out_path.with_suffix(".json")
     temp_meta_path = meta_path.with_name(f".{meta_path.name}.tmp")
     temp_meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    record_created(out_path)          # loading checks the registry for this hash
     os.replace(temp_meta_path, meta_path)
     print(
         f"saved {args.out} (backend={scorer.backend}, features={len(scorer.feature_cols)}); "

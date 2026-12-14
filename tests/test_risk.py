@@ -1,9 +1,14 @@
+import hashlib
 import numpy as np
 import pandas as pd
 
 from traffic_conflict.risk.events import extract_events
 from traffic_conflict.risk.features import EXTENDED_FEATURES, FEATURES, add_features, add_future_label
 from traffic_conflict.risk.scorer import MLScorer, kinematic_adjust, risk_level, rule_score
+
+
+def sha_of(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def test_future_label_looks_ahead_only():
@@ -38,7 +43,7 @@ def test_ml_scorer_and_levels(tmp_path):
     f["label"] = (f.ttc < 2).astype(int)
     scorer = MLScorer().fit(f)
     scorer.save(tmp_path / "m.joblib")
-    s = MLScorer.load(tmp_path / "m.joblib").score(f[FEATURES])
+    s = MLScorer.load(tmp_path / "m.joblib", expected_sha256=sha_of(tmp_path / "m.joblib")).score(f[FEATURES])
     assert s[f.label == 1].mean() > 50 > s[f.label == 0].mean()
     assert list(risk_level(pd.Series([5, 15, 40, 80]))) == ["safe", "low", "medium", "high"]   # cuts from configs/risk.yaml
 
@@ -84,7 +89,7 @@ def test_scorer_backends_and_legacy_model_compat(tmp_path):
     for backend in ("hist_gbm", "gbm", "auto"):
         sc = MLScorer(backend=backend).fit(f)
         sc.save(tmp_path / f"{backend}.joblib")
-        loaded = MLScorer.load(tmp_path / f"{backend}.joblib")
+        loaded = MLScorer.load(tmp_path / f"{backend}.joblib", expected_sha256=sha_of(tmp_path / f"{backend}.joblib"))
         scores = loaded.score(f)
         assert scores[f.label == 1].mean() > scores[f.label == 0].mean()
 
@@ -92,7 +97,7 @@ def test_scorer_backends_and_legacy_model_compat(tmp_path):
     legacy = GradientBoostingClassifier(n_estimators=20, max_depth=3, random_state=0).fit(f[FEATURES], f["label"])
     legacy_path = tmp_path / "legacy.joblib"
     joblib.dump({"model": legacy, "iso": None}, legacy_path)
-    loaded_legacy = MLScorer.load(legacy_path)
+    loaded_legacy = MLScorer.load(legacy_path, expected_sha256=sha_of(legacy_path))
     assert loaded_legacy.feature_cols == FEATURES
     assert len(loaded_legacy.score(f)) == len(f)
 

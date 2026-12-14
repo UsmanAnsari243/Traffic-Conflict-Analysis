@@ -200,7 +200,8 @@ def test_model_registry_failed_smoke_test_preserves_active_model_and_sync_preser
 
         corrupt_path.write_bytes(b"not a valid joblib archive")
         with pytest.raises(ValueError, match="smoke test failed"):
-            register_model(corrupt_path, model_type="risk", activate=True, run_smoke=True, db_path=db_file)
+            register_model(corrupt_path, model_type="risk", activate=True, run_smoke=True, db_path=db_file,
+                           expected_sha256=hashlib.sha256(corrupt_path.read_bytes()).hexdigest())
 
         # Verify active model was NOT deactivated by the failed registration
         models_after_fail = list_registered_models("risk", db_path=db_file)
@@ -249,6 +250,7 @@ def test_yolo_thread_local_concurrency_returns_isolated_instances(tmp_path):
         patch.dict(api_server._CACHED_YOLO, {}, clear=True),
         patch.object(api_server, "_YOLO_IN_USE", set()),
         patch("ultralytics.YOLO", side_effect=lambda w: MagicMock(name=f"yolo_{uuid.uuid4().hex[:4]}")),
+        patch.object(api_server, "verify_weights"),          # the stub is not a registered checkpoint
     ):
         # Clear thread-local on main thread
         if hasattr(api_server._YOLO_THREAD_LOCAL, "models"):

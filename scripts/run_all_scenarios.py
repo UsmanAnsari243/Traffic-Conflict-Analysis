@@ -76,7 +76,7 @@ def run(scene: str) -> None:
 
         traj = pd.read_csv(traj_p) if traj_p.exists() else fcd_to_trajectories(str(fcd_p), scene)
         gt = pd.read_csv(gt_p) if gt_p.exists() else (parse_ground_truth(str(ssm_p), str(coll_p), scene) if ssm_p.exists() else None)
-        _, events = analyse(traj, "models/risk/gbm.joblib", str(ROOT / "outputs" / scene), zone=_zone_for(scene), ground_truth=gt)
+        _, events = analyse(traj, "active", str(ROOT / "outputs" / scene), zone=_zone_for(scene), ground_truth=gt)
         print(f"{scene}: analysed cached simulation -> events: {len(events)}", flush=True)
         return
 

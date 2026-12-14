@@ -39,7 +39,7 @@ def parse_args(argv: list[str] | None = None):
     ap.add_argument("--mode", default="balanced", choices=["fast", "balanced", "accurate", "sota"],
                     help="Detection/tracking speed-accuracy profile (default: balanced)")
     ap.add_argument("--weights", default=None, help="Optional YOLO26 / traffic_sota.pt weight override")
-    ap.add_argument("--model", default="models/risk/gbm.joblib", help="Path to trained risk model")
+    ap.add_argument("--model", default="active", help="Registered risk model file (default: the active one)")
     ap.add_argument("--conf", type=float, default=None, help="Optional detection confidence threshold override")
     ap.add_argument("--tracker", default=None, help="Optional Ultralytics tracker config override")
     ap.add_argument("--out", default=None, help="Optional output MP4 file to save annotated stream")

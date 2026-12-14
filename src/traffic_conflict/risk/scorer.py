@@ -1,5 +1,6 @@
 """Combines features into a 0-100 risk score (rule-based first, then LightGBM / HistGBM / GBM)."""
 import hashlib
+import io
 import importlib.util
 import json
 from pathlib import Path
@@ -196,9 +197,15 @@ class MLScorer:
         }, path)
 
     @classmethod
-    def load(cls, path):
-        obj = joblib.load(path)
+    def load(cls, path="active", *, expected_sha256: str | None = None):
+        """Load a model file, or the registry's active model, after checking its SHA-256."""
+        from ..models.trust import read_verified
+
+        path, expected_sha256 = resolve_risk_model(path, expected_sha256)
+        data = read_verified(path, expected_sha256)
+        obj = joblib.load(io.BytesIO(data))          # the bytes that were hashed, not a second read
         s = cls.__new__(cls)
+        s.path, s.sha256 = Path(path), hashlib.sha256(data).hexdigest()
         if isinstance(obj, dict):
             s.model = obj["model"]
             s.iso = obj.get("iso")
@@ -218,6 +225,19 @@ class MLScorer:
         except Exception:
             pass
         return s
+
+
+def resolve_risk_model(path="active", expected_sha256: str | None = None,
+                       default: Path | None = None) -> tuple[Path, str | None]:
+    """The file to load and the hash it must have. "active" means the registry's active risk model."""
+    if str(path) != "active":
+        return Path(path), expected_sha256
+    from ..models.registry import ROOT, active_model
+
+    entry = active_model("risk")
+    if entry is None:
+        return default or ROOT / "models" / "risk" / "gbm.joblib", expected_sha256
+    return ROOT / str(entry["path"]).replace("\\", "/"), str(entry["sha256"])
 
 
 def model_metadata_mismatch(path) -> str | None:

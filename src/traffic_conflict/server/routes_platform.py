@@ -319,10 +319,14 @@ def handle_v1_post(path: str, payload: dict[str, Any]) -> tuple[dict[str, Any], 
     if path == "/api/v1/models/register":
         mpath = str(payload.get("path") or "")
         mtype = str(payload.get("model_type") or "risk")
+        sha = str(payload.get("sha256") or "").strip().lower()
+        if not sha:
+            return {"error": "sha256 of the model file is required: it is checked before the file is loaded"}, 400
         try:
             validated_p = validate_model_artifact_path(mpath, model_type=mtype)
             reg = register_model(
                 validated_p,
+                expected_sha256=sha,
                 model_type=mtype,
                 version=payload.get("version"),
                 provenance=str(payload.get("provenance") or "imported"),

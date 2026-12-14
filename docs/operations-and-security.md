@@ -33,3 +33,13 @@
 - Outputs are probabilistic traffic safety and operational analytics, not certified enforcement or traffic-signal control signals.
 - Signal-head ROI monitoring flags *potential* red/yellow crossings only when configured geometry and contrast confidence meet strict thresholds, and estimated cycles are visual observations rather than authoritative controller data.
 - Monocular homography metrics carry explicit localization uncertainty bounds (`pos_sigma_m`, `ttc_sigma_s`); `geometrically_inconsistent` target detections are suppressed from triggering false `HIGH RISK` alerts.
+
+## Model files
+
+Model files (`.joblib`, `.pt`) run code when they are loaded. Each one is loaded only if its SHA-256 matches the model registry in the application database.
+
+- The first time the application runs, the files already in `models/` are recorded as trusted. A new database does this again.
+- After that, a new or changed file is refused until you register it: `python scripts/register_model.py models/risk/<file> [--activate]`. `train_risk.py`, `train_detector.py` and `download_weights.py` register what they create.
+- The active risk model is used by uploads, live cameras, the sandbox and the scripts. A detector replaces the speed profiles' own choice only when you activate it.
+- `POST /api/v1/models/register` requires the file's `sha256`.
+- Limits: `joblib` and Ultralytics checkpoints are pickle-based (Ultralytics loads with `weights_only=False`), so the hash check establishes that a file is the one you trusted, not that it is safe. The download and detector-training scripts load official checkpoints for which no published hash is checked. Anyone who can write to the database or the code can get around the check.
