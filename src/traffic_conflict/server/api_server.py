@@ -416,14 +416,14 @@ def run_pipeline_worker(
                 warnings.append("No camera calibration supplied: a generic road perspective was assumed, so "
                                 "distances and speeds are approximate.")
 
-        motion_info: dict[str, Any] = {}
+        calibration_mode = ("manual_4pt_homography" if has_calib
+                            else "auto_vp_pinhole" if auto_calibrated else "default_perspective")
+        motion_info: dict[str, Any] = {"calibration_mode": calibration_mode}
         traj = tracks_to_trajectories(
             tracks, H, fps, video_path=video_path, frame_dims=(w, h), info=motion_info,
             active_area=active_area, auto_scale=(not has_calib and not auto_calibrated),
         )
         motion_info["auto_calibrated"] = auto_calibrated
-        if has_calib:
-            motion_info["calibration_status"] = "manual_4pt_homography"   # report label only
         warnings.extend(motion_info.get("warnings", []))
         if traj.empty:
             traj = pd.DataFrame(columns=TRAJ_COLUMNS)
@@ -1170,10 +1170,12 @@ def _build_report_dict(
         "ego_motion_confidence": motion_info.get("ego_motion_confidence", traj_attrs.get("ego_motion_confidence")),
         "depth_confidence": motion_info.get("depth_confidence", traj_attrs.get("depth_confidence")),
         "camera_stability": motion_info.get("camera_stability", traj_attrs.get("camera_stability")),
-        "calibration_status": motion_info.get("calibration_status", traj_attrs.get("calibration_status")),
+        # the report keeps its previous label for manual runs; the per-row status is in the trajectory
+        "calibration_status": "manual_4pt_homography" if motion_info.get("calibration_mode") == "manual_4pt_homography" else None,
         "ground_plane_validity": motion_info.get("ground_plane_validity", traj_attrs.get("ground_plane_validity")),
         "parked_vehicles": len(motion_info.get("parked_tracks", [])),
         "auto_calibrated": bool(motion_info.get("auto_calibrated", False)),
+        "calibration_mode": motion_info.get("calibration_mode"),
         "vfr": bool(motion_info.get("vfr", False)),
         "device": device_name,
         "detector": detector,

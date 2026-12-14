@@ -173,6 +173,9 @@ def compute_calibration_diagnostics(report: dict[str, Any]) -> dict[str, Any]:
     elif auto_calib:
         calib_status = status_raw or "Automatic Calibration (quality unverified)"
         calib_mode = "auto_vp_pinhole"
+    elif mode_raw == "default_perspective":
+        calib_status = "Assumed road perspective (not calibrated)"
+        calib_mode = mode_raw
     else:
         calib_status = status_raw or "Calibration not reported"
         calib_mode = mode_raw or "unknown"

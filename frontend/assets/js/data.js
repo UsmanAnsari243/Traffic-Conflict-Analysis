@@ -222,6 +222,9 @@ export function computeCalibrationDiagnostics(report) {
   } else if (autoCalib) {
     calibStatus = statusRaw || "Automatic Calibration (quality unverified)";
     calibMode = "auto_vp_pinhole";
+  } else if (modeRaw === "default_perspective") {
+    calibStatus = "Assumed road perspective (not calibrated)";
+    calibMode = modeRaw;
   } else {
     calibStatus = statusRaw || "Calibration not reported";
     calibMode = modeRaw || "unknown";

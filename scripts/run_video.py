@@ -179,14 +179,13 @@ def main(argv: list[str] | None = None) -> int:
         H_def = default_homography(aw, ah)
         auto_cal = bool(H is not None and H_def is not None and not np.allclose(H, H_def, atol=1e-4))
 
-    motion_info: dict = {}
+    motion_info: dict = {"calibration_mode": "manual_4pt_homography" if has_calib and calib is not None
+                         else "auto_vp_pinhole" if auto_cal else "default_perspective"}
     traj = tracks_to_trajectories(
         tracks, H, fps, video_path=video_str, frame_dims=(w, h), info=motion_info,
         active_area=active_area, auto_scale=(not has_calib and not auto_cal),
     )
     motion_info["auto_calibrated"] = auto_cal
-    if has_calib:
-        motion_info["calibration_status"] = "manual_4pt_homography"
     traj["scene_id"] = scene
     traj_dir = Path("data/processed/trajectories")
     traj_dir.mkdir(parents=True, exist_ok=True)

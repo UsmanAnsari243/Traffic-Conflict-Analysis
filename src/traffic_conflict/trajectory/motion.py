@@ -1702,11 +1702,15 @@ def tracks_to_trajectories(tracks: pd.DataFrame, H: np.ndarray, fps: float,
         info["ego_motion_confidence"] = scan.get("ego_motion_confidence", 0.85)
         info["camera_stability"] = scan.get("camera_stability", 0.88)
 
-    calib_status = (
-        "metric_scaled"
-        if info.get("metric_scale") is not None
-        else ("auto_calibrated" if info.get("auto_calibrated", True) else "calibrated")
-    )
+    # the caller states which homography it passed; nothing is assumed to be a calibration
+    calib_status = {
+        "manual_4pt_homography": "calibrated",
+        "auto_vp_pinhole": "auto_calibrated",
+        "default_perspective": "default_uncalibrated",
+    }.get(info.get("calibration_mode"), "not_stated")
+    if info.get("metric_scale") is not None:
+        calib_status = "metric_scaled"
+    info["calibration_status"] = calib_status
     est_method = (
         f"kalman_rts_vo_fused"
         if info["ego_motion"] == "visual_odometry"
