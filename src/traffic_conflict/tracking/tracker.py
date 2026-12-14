@@ -14,6 +14,7 @@ import torch
 from ultralytics import YOLO
 
 from ..detection.preprocess import is_ego_mount_box
+from ..trajectory.calibration import detect_camera_motion
 from ..utils.config import ROOT, get
 
 # COCO class IDs covering motor vehicles and Vulnerable Road Users (VRUs)
@@ -576,6 +577,7 @@ def fuse_multiscale_detections(
     all_confs: list[float] = []
     all_names: list[str] = []
     all_from_crop: list[bool] = []
+    all_cut: list[bool] = []          # cut off by an edge of the crop that is not an edge of the frame
 
     if len(full_boxes):
         for b, cf, cn in zip(full_boxes, full_confs, full_cls_names):
@@ -583,6 +585,7 @@ def fuse_multiscale_detections(
             all_confs.append(float(cf))
             all_names.append(str(cn))
             all_from_crop.append(False)
+            all_cut.append(False)
 
     if len(crop_boxes):
         for b, cf, cn in zip(crop_boxes, crop_confs, crop_cls_names):
@@ -597,6 +600,8 @@ def fuse_multiscale_detections(
             all_confs.append(float(cf))
             all_names.append(str(cn))
             all_from_crop.append(True)
+            all_cut.append((x0 > 0 and bx1 <= 3.0) or (y0 > 0 and by1 <= 3.0) or by2 >= crop_h - 3.0
+                           or (x1 < frame_w and bx2 >= x1 - x0 - 3.0))
 
     if not all_boxes:
         return np.empty((0, 4), dtype=np.float32), np.empty(0, dtype=np.float32), []
@@ -631,6 +636,8 @@ def fuse_multiscale_detections(
                     used[int(r_idx)] = True
 
         w = confs_arr[cluster]
+        if any(not all_from_crop[c] for c in cluster):
+            w = np.where([all_cut[c] for c in cluster], 0.0, w)      # a cut box says nothing about where it ends
         w_sum = float(w.sum())
         avg_box = (boxes_arr[cluster] * w[:, None]).sum(axis=0) / max(w_sum, 1e-6)
         sources = {all_from_crop[c] for c in cluster}
@@ -1068,6 +1075,12 @@ def stitch_fragmented_tracks(
     return work.sort_values(["frame", "track_id"], ignore_index=True)
 
 
+def _camera_stands_still(video_path, fps: float, frame_w: int, frame_h: int) -> bool:
+    """True only when the background was actually measured and did not move."""
+    motion = detect_camera_motion(str(video_path), fps=fps, img_w=frame_w or 1280, img_h=frame_h or 720)
+    return motion["camera"] == "static" and motion["ego_motion_confidence"] >= 0.25
+
+
 def track_video(
     video_path: str,
     scene_id: str,
@@ -1132,7 +1145,9 @@ def track_video(
             imgsz=int(imgsz),
             multiscale=bool(multiscale),
             device_spec=dev_spec,
-            filter_ego_mount=bool(filter_ego_mount),
+            # one frame cannot tell a car crossing the foreground from a hood, so for a camera that stands
+            # still the mount is judged per track below; a moving camera carries its mount with it
+            filter_ego_mount=bool(filter_ego_mount) and not _camera_stands_still(video_path, vid_fps, frame_w, frame_h),
         )
         frame_idx = 0
         yield_idx = 0
@@ -1338,12 +1353,33 @@ def deduplicate_overlapping_tracks(
 
     candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
     dropped: set = set()
+    renamed: dict = {}
+    frames = {tid: set(int(f) for f in grp) for tid, grp in df.groupby("track_id")["frame"]}
     for _, _, keep, drop in candidates:
         if keep not in dropped and drop not in dropped:
             dropped.add(drop)
+            if len(frames[drop] & frames[keep]) < 0.60 * len(frames[drop]):
+                # the same object for a moment only: the rest of the track is its own history, so keep it
+                renamed[drop] = keep
     if not dropped:
         return df
-    return df[~df["track_id"].isin(dropped)].reset_index(drop=True)
+    out = df[~df["track_id"].isin(dropped - set(renamed))].copy()
+    if renamed:
+        kept_frames = {keep: set(frames[keep]) for keep in renamed.values()}
+        take = []
+        for i, frame, tid in zip(out.index, out["frame"], out["track_id"]):
+            if tid in renamed:
+                if int(frame) in kept_frames[renamed[tid]]:
+                    continue                                   # the kept track already has this frame
+                kept_frames[renamed[tid]].add(int(frame))
+            take.append(i)
+        out = out.loc[take]
+        out["track_id"] = out["track_id"].map(lambda t: renamed.get(t, t)).astype(df["track_id"].dtype)
+        out = out.sort_values(["frame", "track_id"], kind="mergesort")
+    return out.reset_index(drop=True)
+
+
+MIN_RIDING_FRAMES = 15
 
 
 def fuse_rider_tracks(
@@ -1438,6 +1474,9 @@ def fuse_rider_tracks(
                 if cos_sim < 0.45:
                     continue
 
+            # a few matching frames out of a long walk are a pedestrian going past, not a rider
+            if matched < min(MIN_RIDING_FRAMES, 0.60 * len(p_map)):
+                continue
             candidates.append((matched, med_hr, sc, p_tid, b_tid, y1_updates))
 
     if not candidates:
