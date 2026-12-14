@@ -22,6 +22,12 @@ def _scene_grid(t_min: float, t_max: float, scene_t0: float, step_s: float) -> t
     return scene_t0 + frames * step_s, frames
 
 
+def _free_reserved_id(df: pd.DataFrame) -> pd.DataFrame:
+    """Track id 0 means the host vehicle here; datasets that number from 0 are shifted up by one."""
+    ids = df["track_id"].astype(int)
+    return df.assign(track_id=ids + 1) if (ids == 0).any() else df
+
+
 def adapt_ind_highd(
     df: pd.DataFrame,
     scene_id: str = "ind_benchmark",
@@ -48,6 +54,7 @@ def adapt_ind_highd(
     has_vel = {"vx", "vy"} <= set(renamed.columns)
 
     scene_t0 = float(renamed["t_raw"].min()) if len(renamed) else 0.0
+    renamed = _free_reserved_id(renamed)
     for tid, group in renamed.groupby("track_id"):
         group = group.sort_values("t_raw").drop_duplicates("t_raw")
         if len(group) < 5:
@@ -186,6 +193,7 @@ def adapt_roco(
     records = []
     scene_t0 = float(renamed["t_raw"].min())
 
+    renamed = _free_reserved_id(renamed)
     for tid, group in renamed.groupby("track_id"):
         group = group.sort_values("t_raw").drop_duplicates("t_raw")
         if len(group) < 5:
