@@ -1,0 +1,184 @@
+"""TEST-3: the Studio driven in a real browser against a real server.
+
+The server runs from a throwaway copy of the application, so nothing is written into the checkout.
+Skipped unless Playwright and its headless Chromium are installed.
+"""
+
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+playwright = pytest.importorskip("playwright.sync_api")
+
+ROOT = Path(__file__).resolve().parents[1]
+VIEWS = ["overview", "live", "intersection", "operations", "events", "hotspots", "compare", "whatif",
+         "playground", "evidence", "upload"]
+JOB, VIDEO = "video_1790000000_abcdef", "video_1790000000_abcdef_crossing.mp4"
+
+
+class _RuleScorer:
+    feature_cols, model = None, None
+
+    def score(self, feats):
+        from traffic_conflict.risk.scorer import rule_score
+
+        return np.asarray(rule_score(feats))
+
+
+class _NoExplainer:
+    def explain(self, events):
+        return pd.DataFrame({"event_id": events.event_id, "summary": "closing on a crossing path"})
+
+
+def _crossing():
+    rows = []
+    for i in range(60):
+        t = round(i * 0.1, 1)
+        for track, x, y, vx, vy, heading in ((1, -36 + 12 * t, 0.0, 12.0, 0.0, 0.0),
+                                             (2, 0.0, -36 + 12 * t, 0.0, 12.0, 1.5708)):
+            rows.append({"scene_id": JOB, "source": "test", "frame": i, "t": t, "track_id": track, "cls": "car",
+                         "x": x, "y": y, "vx": vx, "vy": vy, "speed": 12.0, "accel": 0.0, "heading": heading,
+                         "u": 0.0, "v": 0.0})
+    return pd.DataFrame(rows)
+
+
+def _seed_analysis(app):
+    """One finished analysis made by the real pipeline from a scripted crossing."""
+    import json
+
+    from traffic_conflict.pipeline.run_pipeline import analyse
+    from traffic_conflict.server.api_server import _build_report_dict
+    from traffic_conflict.storage import db
+
+    out = app / "outputs" / JOB
+    traj = _crossing()
+    pairs, events = analyse(traj, "unused", str(out), scorer=_RuleScorer(), explainer=_NoExplainer(),
+                            n_counterfactuals=0)
+    assert len(events), "the scripted crossing must produce a conflict"
+    video = app / "data" / "raw" / "videos" / VIDEO
+    video.parent.mkdir(parents=True, exist_ok=True)
+    video.write_bytes(b"\0" * 64)
+    report = _build_report_dict(JOB, str(video), events, pairs, traj, 10.0, record_history=False)
+    (out / "report.json").write_text(json.dumps(report), encoding="utf-8")
+    dbp = app / "state.sqlite"
+    db.upsert_job(JOB, {"status": "completed", "progress": 100, "video_filename": VIDEO}, db_path=dbp)
+    db.save_report(report, db_path=dbp)
+
+
+@pytest.fixture(scope="module")
+def server(tmp_path_factory):
+    app = tmp_path_factory.mktemp("app")
+    for name in ("src", "frontend", "configs"):
+        shutil.copytree(ROOT / name, app / name, ignore=shutil.ignore_patterns("__pycache__"))
+    _seed_analysis(app)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    env = dict(os.environ, PYTHONPATH=str(app / "src"), TCA_DB_PATH=str(app / "state.sqlite"),
+               PYTHONDONTWRITEBYTECODE="1", YOLO_OFFLINE="true")
+    env.pop("TCA_API_TOKEN", None)
+    with open(app / "server.log", "w", encoding="utf-8") as log:
+        proc = subprocess.Popen([sys.executable, str(app / "src/traffic_conflict/server/api_server.py"), str(port)],
+                                cwd=app, env=env, stdout=log, stderr=log)
+        base = f"http://127.0.0.1:{port}"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            for _ in range(120):
+                try:
+                    opener.open(f"{base}/health", timeout=2)
+                    break
+                except OSError:
+                    time.sleep(0.5)
+            else:
+                pytest.fail("server did not start:\n" + (app / "server.log").read_text(encoding="utf-8")[-2000:])
+            yield base, app
+        finally:
+            proc.terminate()
+            proc.wait(timeout=30)
+
+
+@pytest.fixture(scope="module")
+def browser():
+    with playwright.sync_playwright() as p:
+        try:
+            chromium = p.chromium.launch()
+        except playwright.Error as exc:
+            pytest.skip(f"no headless Chromium: {str(exc).splitlines()[0]}")
+        yield chromium
+        chromium.close()
+
+
+@pytest.fixture
+def page(browser):
+    context = browser.new_context()
+    tab = context.new_page()
+    tab.set_default_timeout(30_000)
+    errors, outside = [], []
+    tab.on("pageerror", lambda e: errors.append(str(e)))
+    tab.on("console", lambda m: m.type == "error" and errors.append(m.text))
+    tab.on("request", lambda r: r.url.startswith("http") and "127.0.0.1" not in r.url and outside.append(r.url))
+    tab.script_errors, tab.outside = errors, outside
+    yield tab
+    context.close()
+
+
+def _open(page, base, view):
+    page.goto(f"{base}/#/{view}")
+    page.wait_for_selector("#view h1")
+    page.wait_for_timeout(1500)      # the Studio polls, so the network never goes idle; give the view its requests
+
+
+@pytest.mark.parametrize("view", VIEWS)
+def test_every_view_renders_with_a_loaded_analysis(server, page, view):
+    base, _ = server
+    _open(page, base, view)
+    assert page.inner_text("#view h1").strip()
+    assert page.script_errors == [] and page.outside == []
+
+
+def test_the_loaded_analysis_is_the_one_on_screen(server, page):
+    base, _ = server
+    _open(page, base, "overview")
+    text = page.inner_text("body")
+    assert "closing on a crossing path" in text and "NOT EVALUATED" not in text     # the seeded conflict
+
+
+def test_a_camera_can_be_added_and_deleted(server, page):
+    base, app = server
+    (app / "data/raw/videos/cam_source.mp4").write_bytes(b"\0" * 64)
+    _open(page, base, "live")
+    page.fill("#cam-reg-name", "DOM test camera")
+    page.fill("#cam-reg-uri", "data/raw/videos/cam_source.mp4")
+    page.click("#cam-reg-btn")
+    page.wait_for_selector("#cam-registry-list >> text=DOM test camera")
+    page.click("#cam-registry-list .cam-del-btn")
+    page.click("#cam-registry-list >> text=Confirm Delete")
+    page.wait_for_selector("#cam-registry-list >> text=No registered persistent cameras yet")
+
+
+def test_an_unreadable_upload_is_reported_as_failed(server, page):
+    base, _ = server
+    _open(page, base, "upload")
+    page.set_input_files("#video-input", files=[{"name": "broken.mp4", "mimeType": "video/mp4",
+                                                 "buffer": b"this is not a video" * 100}])
+    page.wait_for_selector("[role=alert] >> text=Pipeline Error", timeout=90_000)
+
+
+def test_the_delete_button_removes_an_analysis(server, page):
+    base, app = server
+    _open(page, base, "upload")
+    button = page.locator(f'.job-delete-btn[data-delete-job="{JOB}"]')
+    button.click()
+    assert (app / "outputs" / JOB).is_dir()          # one click only arms it
+    page.click("text=Confirm Delete")
+    button.wait_for(state="detached")
+    assert not (app / "outputs" / JOB).exists() and not (app / "data/raw/videos" / VIDEO).exists()
