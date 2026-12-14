@@ -51,3 +51,25 @@ def test_analysis_list_leaves_missing_report_values_unknown(tmp_path, monkeypatc
     monkeypatch.setattr(api_server, "JOBS", {})
     row = api_server._list_recent_jobs()[0]
     assert row["overall_rating"] is None and row["accident_probability"] is None
+
+
+def test_scene_features_are_labelled_by_the_stated_rules():
+    """One car closing at 5 m/s on a stopped one 28 m ahead, sampled at 10 Hz."""
+    from traffic_conflict.risk import dataset
+
+    rows = []
+    for i in range(45):
+        for track, x, v in ((1, 0.5 * i, 5.0), (2, 28.0, 0.0)):
+            rows.append({"scene_id": "s", "source": "test", "frame": i, "t": round(0.1 * i, 1), "track_id": track,
+                         "cls": "car", "x": x, "y": 0.0, "vx": v, "vy": 0.0, "speed": v, "accel": 0.0,
+                         "heading": 0.0, "u": 0.0, "v": 0.0})
+    gt = pd.DataFrame([{"scene_id": "s", "pair_id": "1_2", "t_crit": 3.0}])
+    f = dataset.build_scene_features(pd.DataFrame(rows), gt=gt).sort_values("frame").reset_index(drop=True)
+
+    assert f.pair_id.unique().tolist() == ["1_2"] and len(f) == 45
+    # SUMO label: 0 < t_crit - t <= 2.0 s, that is t = 1.0 ... 2.9
+    assert f.index[f.label_ssm == 1].tolist() == list(range(10, 30))
+    # TTC label: TTC below 1.5 s within the next 2.0 s (20 samples), looking only forward
+    first_low = int(f.index[f.ttc < 1.5][0])
+    assert int(f.index[f.label == 1][0]) == first_low - 20
+    assert f.ttc_capped.dtype == "float32"
