@@ -43,6 +43,7 @@ IMI_THRESH_PX = 0.8        # px/frame (never lower; scaled up for frames wider t
 PARKED_MAX_MPS = 2.0       # an IMI-static vehicle must also be slow on the ground to be locked to 0 ...
 IMI_STRONG_PX = 0.3        # ... unless it is clearly glued to its background (then ground speed is just odometry noise)
 MIN_PARKED_S = 0.6
+MAX_RANGE_M = 120.0        # beyond this distance from the camera a ground-plane pixel is too coarse to measure
 MOVING_CAMERA_MPS = 1.0    # median host speed above this -> moving camera
 ODOMETRY_HZ = 10.0
 MIN_TRACK_S = 0.5          # shorter tracks are detector flicker
@@ -1712,6 +1713,13 @@ def tracks_to_trajectories(tracks: pd.DataFrame, H: np.ndarray, fps: float,
         else (f"kalman_rts_{info['ego_motion']}" if info["ego_motion"] != "none" else "kalman_rts_homography")
     )
 
+    # Range is measured from the camera (the ground point at the bottom centre of the picture), not from the
+    # world origin: a moving camera leaves the origin behind, and a calibration may place it anywhere.
+    cam_x, cam_y = pixels_to_metres(H, [[0.5 * w, float(h)]])[0]
+    if not (np.isfinite(cam_x) and np.isfinite(cam_y)):
+        cam_x, cam_y = 0.0, 0.0
+    far_tracks = 0
+
     out = []
     for tid, tr in prepared.items():
         tr = tr.copy()
@@ -1744,7 +1752,10 @@ def tracks_to_trajectories(tracks: pd.DataFrame, H: np.ndarray, fps: float,
         )
         derived["parked"] = (locked_mask if tid != EGO_TRACK_ID else np.zeros(len(derived), dtype=bool))
         geom_inc = tr["geom_inconsistent"].to_numpy(dtype=bool) if "geom_inconsistent" in tr.columns else False
-        oor = np.hypot(derived["x"].to_numpy(dtype=float), derived["y"].to_numpy(dtype=float)) > 120.0
+        rng = np.hypot(derived["x_cam"].to_numpy(dtype=float) - cam_x, derived["y_cam"].to_numpy(dtype=float) - cam_y)
+        derived["range_m"] = np.round(rng, 2)
+        oor = rng > MAX_RANGE_M
+        far_tracks += int(tid != EGO_TRACK_ID and bool(oor.any()))
         pos_conf, vel_conf, validity = compute_measurement_validity(
             derived["pos_sigma_m"].to_numpy(dtype=float),
             derived["vel_sigma_mps"].to_numpy(dtype=float),
@@ -1763,6 +1774,10 @@ def tracks_to_trajectories(tracks: pd.DataFrame, H: np.ndarray, fps: float,
     if not out:
         return pd.DataFrame(columns=TRAJ_COLUMNS + ["motion_regime", "parked"] + UNCERTAINTY_COLUMNS)
 
+    if far_tracks:
+        info["warnings"].append(f"{far_tracks} road user(s) were more than {MAX_RANGE_M:.0f} m from the camera for "
+                                "part of the clip; those moments were not evaluated for conflicts.")
+
     traj = pd.concat(out, ignore_index=True)
     rs = max(1, round(eff_fps / out_hz))
     traj = traj[traj.frame % rs == 0].copy()   # resample to ~10 Hz
@@ -1773,7 +1788,7 @@ def tracks_to_trajectories(tracks: pd.DataFrame, H: np.ndarray, fps: float,
     traj["v"] = traj["v"] + off_y
     if EGO_TRACK_ID in prepared and info["ego_speed_known"]:
         info["ego_speed_kmh"] = round(float(traj.loc[traj.track_id == EGO_TRACK_ID, "speed"].median()) * 3.6, 1)
-    extra_cols = [c for c in (["motion_regime", "parked"] + UNCERTAINTY_COLUMNS) if c in traj.columns]
+    extra_cols = [c for c in (["motion_regime", "parked", "range_m"] + UNCERTAINTY_COLUMNS) if c in traj.columns]
     return traj[TRAJ_COLUMNS + extra_cols].reset_index(drop=True)
 
 

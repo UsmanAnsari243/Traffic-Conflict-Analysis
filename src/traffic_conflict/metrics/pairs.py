@@ -18,6 +18,7 @@ from .ttc import (
 
 OPTIONAL_TRAJ_COLS = (
     "display_id",
+    "range_m",
     "pos_sigma_m",
     "x_sigma_m",
     "y_sigma_m",
@@ -225,6 +226,9 @@ def build_pairs(traj: pd.DataFrame, max_dist: float = 30.0, radius: float = 2.5)
     is_ego_pair = (p["track_id_a"].to_numpy() == 0) | (p["track_id_b"].to_numpy() == 0)
     dist_from_ego = np.hypot(0.5 * (p["x_a"].to_numpy() + p["x_b"].to_numpy()),
                              0.5 * (p["y_a"].to_numpy() + p["y_b"].to_numpy()))
+    if "range_m_a" in p.columns and "range_m_b" in p.columns:    # video: distance from the camera in that frame
+        rng = 0.5 * (p["range_m_a"].to_numpy(dtype=float) + p["range_m_b"].to_numpy(dtype=float))
+        dist_from_ego = np.where(np.isfinite(rng), rng, dist_from_ego)
     box_iou = _bbox_iou_2d(p)
     has_boxes = {"x1_a", "y1_a", "x2_a", "y2_a", "x1_b", "y1_b", "x2_b", "y2_b"} <= set(p.columns)
 
