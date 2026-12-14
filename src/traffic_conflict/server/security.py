@@ -120,6 +120,46 @@ def private_cameras_enabled() -> bool:
     return os.environ.get("TCA_ALLOW_PRIVATE_CAMERAS", "").strip().lower() in ("1", "true", "yes")
 
 
+def vetted_stream_addresses(
+    url_str: str,
+    *,
+    registered_sources: set[str] | None = None,
+    allow_registered_private: bool = False,
+    allow_private: bool = False,
+) -> tuple[list[str], str | None, int]:
+    """(addresses that may be connected to, None, 200), or ([], why not, HTTP status). See validate_stream_url."""
+    url = (url_str or "").strip()
+    try:
+        parsed = urllib.parse.urlparse(url)
+        scheme, host = parsed.scheme.lower(), parsed.hostname
+        parsed.port                                     # raises on a port out of range
+    except ValueError:
+        return [], "Malformed stream URL", 400
+    if scheme not in ALLOWED_STREAM_SCHEMES:
+        return [], f"Unsupported stream URL scheme {scheme!r}", 400
+    if not host:
+        return [], "Stream URL must specify a host", 400
+    if host.lower().rstrip(".") in _METADATA_NAMES:
+        return [], "Blocked metadata host", 403
+    try:
+        addresses = resolve_stream_host(host)
+        kinds = {classify_address(a) for a in addresses}
+    except (OSError, UnicodeError, ValueError):
+        return [], "Could not resolve the stream host, so it was refused", 400
+    if not kinds or "blocked" in kinds:
+        return [], "Blocked metadata, link-local or reserved address", 403
+
+    marked = bool(allow_private) or (
+        allow_registered_private and registered_sources is not None and url in registered_sources)
+    owner = private_cameras_enabled()
+    if "loopback" in kinds and not (owner and marked):
+        return [], ("Blocked loopback address. It needs TCA_ALLOW_PRIVATE_CAMERAS=1 on the server and "
+                       "allow_private_network on the camera."), 403
+    if "private" in kinds and not owner:
+        return [], "Blocked private-network address. Set TCA_ALLOW_PRIVATE_CAMERAS=1 on the server to use LAN cameras.", 403
+    return addresses, None, 200
+
+
 def validate_stream_url(
     url_str: str,
     *,
@@ -133,35 +173,10 @@ def validate_stream_url(
     need TCA_ALLOW_PRIVATE_CAMERAS=1; loopback needs that and the camera marked allow_private_network. A name
     that does not resolve is refused, and every address it resolves to must pass.
     """
-    url = (url_str or "").strip()
-    try:
-        parsed = urllib.parse.urlparse(url)
-        scheme, host = parsed.scheme.lower(), parsed.hostname
-        parsed.port                                     # raises on a port out of range
-    except ValueError:
-        return False, "Malformed stream URL", 400
-    if scheme not in ALLOWED_STREAM_SCHEMES:
-        return False, f"Unsupported stream URL scheme {scheme!r}", 400
-    if not host:
-        return False, "Stream URL must specify a host", 400
-    if host.lower().rstrip(".") in _METADATA_NAMES:
-        return False, "Blocked metadata host", 403
-    try:
-        kinds = {classify_address(a) for a in resolve_stream_host(host)}
-    except (OSError, UnicodeError, ValueError):
-        return False, "Could not resolve the stream host, so it was refused", 400
-    if not kinds or "blocked" in kinds:
-        return False, "Blocked metadata, link-local or reserved address", 403
-
-    marked = bool(allow_private) or (
-        allow_registered_private and registered_sources is not None and url in registered_sources)
-    owner = private_cameras_enabled()
-    if "loopback" in kinds and not (owner and marked):
-        return False, ("Blocked loopback address. It needs TCA_ALLOW_PRIVATE_CAMERAS=1 on the server and "
-                       "allow_private_network on the camera."), 403
-    if "private" in kinds and not owner:
-        return False, "Blocked private-network address. Set TCA_ALLOW_PRIVATE_CAMERAS=1 on the server to use LAN cameras.", 403
-    return True, None, 200
+    addresses, message, status = vetted_stream_addresses(
+        url_str, registered_sources=registered_sources,
+        allow_registered_private=allow_registered_private, allow_private=allow_private)
+    return bool(addresses), message, status
 
 
 class SlidingWindowRateLimiter:

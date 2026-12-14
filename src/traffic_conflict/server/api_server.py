@@ -64,6 +64,7 @@ from traffic_conflict.storage.db import fail_interrupted_jobs
 from traffic_conflict.storage.db import get_job as db_get_job
 from traffic_conflict.storage.db import get_report as db_get_report
 from traffic_conflict.storage.retention import StillRunning, apply_policy, delete_analysis
+from traffic_conflict.server.stream_relay import open_capture
 from traffic_conflict.storage.db import save_report as db_save_report
 from traffic_conflict.storage.db import upsert_job as db_upsert_job
 from traffic_conflict.tracking.tracker import get_device_spec, require_local_weights, resolve_profile_spec, resolve_weights, track_video
@@ -2162,7 +2163,9 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         if err_msg is not None or cap_src is None:
             return self._send_json({"error": err_msg or "Invalid stream source"}, status=err_status)
 
-        cap = cv2.VideoCapture(cap_src)
+        from traffic_conflict.storage.db import list_cameras
+        cap = open_capture(cap_src, marked=cap_src in {str(c.get("source_uri") or "") for c in list_cameras()
+                                                       if c.get("allow_private_network")})
         if not cap.isOpened():
             cap.release()
             with _LIVE_LOCK:
@@ -2172,7 +2175,8 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
                     "mode": mode,
                     "error": f"Unable to open source: {source_raw}",
                 })
-            return self._send_json({"error": f"Unable to open live source: {source_raw}"}, status=503)
+            why = getattr(cap, "refused", "")
+            return self._send_json({"error": why or f"Unable to open live source: {source_raw}"}, status=503)
 
         fps_val = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
         frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)

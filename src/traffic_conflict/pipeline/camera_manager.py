@@ -13,6 +13,7 @@ import numpy as np
 
 from ..compute.hardware import resolve_compute_profile
 from ..server.security import validate_stream_url
+from ..server.stream_relay import open_capture
 from ..storage.db import (
     delete_camera,
     get_camera,
@@ -267,13 +268,14 @@ class CameraSession:
                     self._set_state("failed", f"Blocked stream URL on connect/reconnect: {url_err}")
                     break
 
-            cap = cv2.VideoCapture(self.source)
+            cap = open_capture(self.source, marked=self.allow_private_network)
             if not cap.isOpened():
                 cap.release()
                 if is_file:
                     self._set_state("failed", f"Unable to open video source: {_shown_source(self.source)}")
                     break
-                self._set_state("reconnecting", f"Connection failed; retrying in {backoff_s:.1f}s")
+                why = getattr(cap, "refused", "") or "Connection failed"
+                self._set_state("reconnecting", f"{why}; retrying in {backoff_s:.1f}s")
                 self._stop_event.wait(backoff_s)
                 backoff_s = min(15.0, backoff_s * 2.0)
                 continue
