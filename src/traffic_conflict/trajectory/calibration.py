@@ -390,6 +390,7 @@ def _sample_video_frames_gray(
 
     frames_gray: list[np.ndarray] = []
     pairs_gray: list[tuple[np.ndarray, np.ndarray]] = []
+    pair_starts: list[int] = []
 
     def _to_gray(frm: np.ndarray) -> np.ndarray | None:
         if active_area is not None:
@@ -422,11 +423,12 @@ def _sample_video_frames_gray(
                 g1 = _to_gray(f1)
                 if g1 is not None:
                     pairs_gray.append((g0, g1))
+                    pair_starts.append(int(idx))
 
     cap.release()
     return {
         "frames_gray": frames_gray,
-        "pairs_gray": pairs_gray,
+        "pairs_gray": pairs_gray, "pair_starts": pair_starts,
         "sw": sw,
         "sh": sh,
         "scale": scale,
@@ -641,10 +643,11 @@ def calibrate_camera_from_tracks(
     default_focal_ratio: float = 0.78,
     default_h_cam: float = 1.45,
 ) -> tuple[float, float, float]:
-    """Infer ``(focal_px, cam_height_m, vp_y)`` from perspective vehicle heights in tracks.
+    """Infer ``(cam_height_m, vp_y)`` from vehicle heights in the tracks; the focal length is assumed.
 
-    Exploits the pinhole identity ``h_px / (v2 - v_h) = H_cls / h_cam``, which estimates
-    camera mounting height ``h_cam`` independently of focal length and vehicle yaw angle.
+    Returns ``(focal_px, cam_height_m, vp_y)`` where ``focal_px`` is always ``default_focal_ratio * img_w``: it
+    cannot be estimated from these tracks, so distances scale with how far the real lens is from that. The
+    identity ``h_px / (v2 - v_h) = H_cls / h_cam`` gives the mounting height independently of it.
     """
     focal_px = default_focal_ratio * max(float(img_w), 1.0)
     h_cam = float(default_h_cam)
@@ -767,8 +770,12 @@ def _vp_from_foe(
     n_samples: int = 8,
     active_area: tuple[int, int, int, int] | None = None,
     sampled: dict[str, Any] | None = None,
+    tracks: Any = None,
 ) -> tuple[float, float, int] | None:
-    """Estimate road vanishing point (Focus of Expansion) from moving background optical flow rays."""
+    """Estimate road vanishing point (Focus of Expansion) from moving background optical flow rays.
+
+    ``tracks`` boxes are masked out: a road user's own motion says nothing about the camera's.
+    """
     if sampled is None:
         sampled = _sample_video_frames_gray(video_path, img_w, img_h, n_samples=n_samples, active_area=active_area)
     if not sampled or not sampled.get("pairs_gray"):
@@ -778,12 +785,23 @@ def _vp_from_foe(
     sx, sy = img_w / float(sw), img_h / float(sh)
 
     lines: list[tuple[np.ndarray, np.ndarray, float]] = []
-    for g0, g1 in sampled["pairs_gray"]:
-        p0 = cv2.goodFeaturesToTrack(g0, maxCorners=180, qualityLevel=0.006, minDistance=max(5, int(6 * scale)))
+    starts = sampled.get("pair_starts") or []
+    boxed = tracks is not None and len(tracks) and {"frame", "x1", "y1", "x2", "y2"}.issubset(tracks.columns)
+    for k, (g0, g1) in enumerate(sampled["pairs_gray"]):
+        mask = None
+        if boxed and k < len(starts):
+            mask = np.full(g0.shape, 255, np.uint8)
+            near = tracks[(tracks["frame"] - starts[k]).abs() <= 2]
+            for x1, y1, x2, y2 in near[["x1", "y1", "x2", "y2"]].to_numpy(dtype=float):
+                cv2.rectangle(mask, (int(x1 / sx), int(y1 / sy)), (int(np.ceil(x2 / sx)), int(np.ceil(y2 / sy))), 0, -1)
+        p0 = cv2.goodFeaturesToTrack(g0, maxCorners=180, qualityLevel=0.006, minDistance=max(5, int(6 * scale)),
+                                     mask=mask)
         if p0 is None or len(p0) < 12:
             continue
-        p1, st, _ = cv2.calcOpticalFlowPyrLK(g0, g1, p0, None, winSize=(19, 19), maxLevel=4)
-        ok = st.ravel() == 1
+        lk = dict(winSize=(19, 19), maxLevel=4)
+        p1, st, _ = cv2.calcOpticalFlowPyrLK(g0, g1, p0, None, **lk)
+        back, st_back, _ = cv2.calcOpticalFlowPyrLK(g1, g0, p1, None, **lk)
+        ok = (st.ravel() == 1) & (st_back.ravel() == 1) & (np.linalg.norm((back - p0).reshape(-1, 2), axis=1) < 1.0)
         if int(ok.sum()) < 10:
             continue
         q0 = p0.reshape(-1, 2)[ok]
@@ -839,7 +857,7 @@ def auto_estimate_homography(
     )
     vp_trk = _vp_from_tracks(tracks, img_w, img_h)
     vp_vid = _vp_from_video(video_path, img_w, img_h, n_samples=n_samples, active_area=active_area, sampled=sampled)
-    vp_foe = _vp_from_foe(video_path, img_w, img_h, n_samples=n_samples, active_area=active_area, sampled=sampled) if video_path else None
+    vp_foe = _vp_from_foe(video_path, img_w, img_h, n_samples=n_samples, active_area=active_area, sampled=sampled, tracks=tracks) if video_path else None
 
     has_strong_foe = vp_foe is not None and int(vp_foe[2]) >= 4
     vps: list[tuple[float, float, float]] = []

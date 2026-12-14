@@ -411,7 +411,8 @@ def run_pipeline_worker(
             auto_calibrated = bool(H is not None and H_def is not None and not np.allclose(H, H_def, atol=1e-4))
             if auto_calibrated:
                 warnings.append("No camera calibration supplied: vanishing-point pinhole perspective auto-calibration "
-                                "applied (distances and speeds are approximate).")
+                                "applied, assuming a lens focal length of 0.78 x image width (distances and "
+                                "speeds are approximate).")
             else:
                 warnings.append("No camera calibration supplied: a generic road perspective was assumed, so "
                                 "distances and speeds are approximate.")
