@@ -63,6 +63,7 @@ from traffic_conflict.server.studio_bridge import (
 from traffic_conflict.storage.db import fail_interrupted_jobs
 from traffic_conflict.storage.db import get_job as db_get_job
 from traffic_conflict.storage.db import get_report as db_get_report
+from traffic_conflict.storage.retention import StillRunning, apply_policy, delete_analysis
 from traffic_conflict.storage.db import save_report as db_save_report
 from traffic_conflict.storage.db import upsert_job as db_upsert_job
 from traffic_conflict.tracking.tracker import get_device_spec, require_local_weights, resolve_profile_spec, resolve_weights, track_video
@@ -223,6 +224,25 @@ def _prune_raw_uploads() -> None:
                 p.unlink(missing_ok=True)
         except OSError:
             pass
+
+
+def _forget(job_id: str) -> None:
+    with _STATE_LOCK:
+        JOBS.pop(job_id, None)
+        REPORTS.pop(job_id, None)
+
+
+def _apply_retention() -> None:
+    """Run the configured retention policy, which is off unless an environment variable switches it on."""
+    try:
+        removed = apply_policy(ROOT)
+        if any(removed.values()):
+            _LOG.info("retention policy removed %s", removed)
+            with _STATE_LOCK:
+                JOBS.clear()
+                REPORTS.clear()
+    except Exception:
+        _LOG.exception("retention sweep failed")
 
 
 def _sha256_file(path: Path, chunk_size: int = 1024 * 1024) -> str:
@@ -492,6 +512,7 @@ def run_pipeline_worker(
         })
     finally:
         _prune_raw_uploads()
+        _apply_retention()
 
 
 def _label(tid: int) -> str:
@@ -1581,9 +1602,25 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
             ok_auth, auth_err = check_bearer_auth(self.headers)
             if not ok_auth:
                 return self._send_json({"error": auth_err or "Unauthorized"}, status=401)
+            if path.startswith("/api/v1/analyses/"):
+                return self._delete_analysis(urllib.parse.unquote(path[len("/api/v1/analyses/"):]))
             body, st = handle_v1_delete(path)
             return self._send_json(body, status=st)
         self.send_error(404, "Unknown endpoint")
+
+    def _delete_analysis(self, job_id: str):
+        with _STATE_LOCK:
+            running = JOBS.get(job_id, {}).get("status") == "processing"
+        try:
+            if running:
+                raise StillRunning(job_id)
+            done = delete_analysis(ROOT, job_id)
+        except StillRunning:
+            return self._send_json({"error": "This analysis is still running; wait for it to finish"}, status=409)
+        if done is None:
+            return self._send_json({"error": "Analysis not found"}, status=404)
+        _forget(job_id)
+        return self._send_json({"deleted": True, **done})
 
     @_guard_route
     def do_POST(self):
@@ -2567,6 +2604,7 @@ def run_server(port: int = 8000, host: str | None = None):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     server = _ApiServer((bind_host, port), TrafficApiHandler)
     fail_interrupted_jobs()          # no worker survives a restart, so nothing can still be processing
+    _apply_retention()
     threading.Thread(target=_prewarm_models, daemon=True).start()
     disp = "localhost" if bind_host in ("127.0.0.1", "0.0.0.0", "") else bind_host
     print(f"Traffic Conflict AI Server listening on http://{disp}:{port} (bind={bind_host})")

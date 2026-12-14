@@ -951,6 +951,7 @@ export function renderUpload(root) {
               ${pill(badgeCls, pctLabel)}
             </button>
             ${isDone ? `<button type="button" class="btn btn-cyan btn-sm job-studio-btn" data-studio-job="${esc(j.job_id)}" title="Load this analyzed video into the main Studio Dashboard (Overview, Events, Hotspots, What-If, Compare, Evidence)">Load into Studio Dashboard</button>` : ""}
+            ${j.status === "processing" ? "" : `<button type="button" class="btn btn-ghost btn-sm job-delete-btn" data-delete-job="${esc(j.job_id)}" title="Delete this analysis, its outputs and its uploaded video">Delete</button>`}
           </div>`;
       }).join("");
 
@@ -962,6 +963,23 @@ export function renderUpload(root) {
           } else {
             fetchReport(jid);
           }
+        });
+      });
+
+      jobsList.querySelectorAll(".job-delete-btn").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          askInlineConfirm(btn, "Confirm Delete", async () => {
+            setButtonBusy(btn, true, "Deleting…");
+            try {
+              const done = await apiRequest(`/api/v1/analyses/${encodeURIComponent(btn.dataset.deleteJob)}`, { method: "DELETE" });
+              showToast(done.video_deleted ? "Analysis and uploaded video deleted" : "Analysis deleted; its video was kept", "good");
+              await loadRecentJobs();
+            } catch (err) {
+              setButtonBusy(btn, false);
+              showToast(err.message, "error");
+            }
+          });
         });
       });
 
