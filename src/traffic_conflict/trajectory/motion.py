@@ -680,6 +680,39 @@ def frame_times(diffs, fps: float, n_frames: int, pos_msec=None) -> np.ndarray |
     return _detect_frame_times(diffs, fps, n_frames, pos_msec=pos_msec)[0]
 
 
+def _resample_rows(traj: pd.DataFrame, fps: float, out_hz: float) -> pd.DataFrame:
+    """Rows at ``out_hz``. Every n-th frame where that gives the rate, else interpolation onto a common time grid."""
+    step = max(1, round(fps / out_hz))
+    if fps < out_hz or abs(fps / step - out_hz) <= 0.1:
+        out = traj[traj.frame % step == 0].copy()
+        out["t"] = out["frame"] / fps
+        return out
+
+    dt = 1.0 / out_hz
+    pieces = []
+    for _, track in traj.groupby("track_id", sort=False):
+        track = track.sort_values("frame")
+        for _, run in track.groupby((track.frame.diff() > 1).cumsum()):     # never across a gap
+            frames = run.frame.to_numpy(dtype=float)
+            k = np.arange(np.ceil(frames[0] / fps / dt - 1e-6), np.floor(frames[-1] / fps / dt + 1e-6) + 1)
+            if not len(k):
+                continue
+            at = k * dt * fps                                               # grid times, in source frames
+            nearest = np.clip(np.searchsorted(frames, at - 0.5), 0, len(frames) - 1)
+            rows = run.iloc[nearest].copy()                                 # labels and flags: the nearest frame
+            for col in run.columns:
+                if col in ("frame", "track_id") or run[col].dtype.kind != "f":
+                    continue
+                values = run[col].to_numpy(dtype=float)
+                if col == "heading":
+                    rows[col] = np.angle(np.exp(1j * np.interp(at, frames, np.unwrap(values))))
+                else:
+                    rows[col] = np.interp(at, frames, values)
+            rows["t"] = k * dt
+            pieces.append(rows)
+    return pd.concat(pieces, ignore_index=True) if pieces else traj.iloc[:0].assign(t=[])
+
+
 def _retime(frames: np.ndarray, values: np.ndarray, t_eff: np.ndarray | None, fps: float) -> np.ndarray:
     """Values measured at true capture times -> values at the nominal (evenly spaced) frame times."""
     if t_eff is None or len(frames) < 3:
@@ -1778,9 +1811,7 @@ def tracks_to_trajectories(tracks: pd.DataFrame, H: np.ndarray, fps: float,
                                 "part of the clip; those moments were not evaluated for conflicts.")
 
     traj = pd.concat(out, ignore_index=True)
-    rs = max(1, round(eff_fps / out_hz))
-    traj = traj[traj.frame % rs == 0].copy()   # resample to ~10 Hz
-    traj["t"] = traj["frame"] / eff_fps
+    traj = _resample_rows(traj, eff_fps, out_hz)
     traj["source"] = "video"
     traj["track_id"] = traj["track_id"].astype(int)
     traj["u"] = traj["u"] + off_x
