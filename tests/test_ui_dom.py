@@ -4,6 +4,7 @@ The server runs from a throwaway copy of the application, so nothing is written 
 Skipped unless Playwright and its headless Chromium are installed.
 """
 
+import contextlib
 import os
 import shutil
 import socket
@@ -13,6 +14,7 @@ import time
 import urllib.request
 from pathlib import Path
 
+import cv2
 import numpy as np
 import pandas as pd
 import pytest
@@ -74,9 +76,8 @@ def _seed_analysis(app):
     db.save_report(report, db_path=dbp)
 
 
-@pytest.fixture(scope="module")
-def server(tmp_path_factory):
-    app = tmp_path_factory.mktemp("app")
+@contextlib.contextmanager
+def _running_server(app, token=None):
     for name in ("src", "frontend", "configs"):
         shutil.copytree(ROOT / name, app / name, ignore=shutil.ignore_patterns("__pycache__"))
     _seed_analysis(app)
@@ -86,6 +87,8 @@ def server(tmp_path_factory):
     env = dict(os.environ, PYTHONPATH=str(app / "src"), TCA_DB_PATH=str(app / "state.sqlite"),
                PYTHONDONTWRITEBYTECODE="1", YOLO_OFFLINE="true")
     env.pop("TCA_API_TOKEN", None)
+    if token:
+        env["TCA_API_TOKEN"] = token
     with open(app / "server.log", "w", encoding="utf-8") as log:
         proc = subprocess.Popen([sys.executable, str(app / "src/traffic_conflict/server/api_server.py"), str(port)],
                                 cwd=app, env=env, stdout=log, stderr=log)
@@ -104,6 +107,21 @@ def server(tmp_path_factory):
         finally:
             proc.terminate()
             proc.wait(timeout=30)
+
+
+@pytest.fixture(scope="module")
+def server(tmp_path_factory):
+    with _running_server(tmp_path_factory.mktemp("app")) as running:
+        yield running
+
+
+TOKEN = "dom-test-token-0123456789abcdefghijklmnop"
+
+
+@pytest.fixture(scope="module")
+def locked_server(tmp_path_factory):
+    with _running_server(tmp_path_factory.mktemp("locked"), TOKEN) as running:
+        yield running
 
 
 @pytest.fixture(scope="module")
@@ -182,3 +200,65 @@ def test_the_delete_button_removes_an_analysis(server, page):
     page.click("text=Confirm Delete")
     button.wait_for(state="detached")
     assert not (app / "outputs" / JOB).exists() and not (app / "data/raw/videos" / VIDEO).exists()
+
+
+def _sign_in(page, base, view):
+    page.goto(f"{base}/#/{view}")
+    page.fill("#token-input", TOKEN)
+    page.click("#token-form button")
+    page.wait_for_selector("#token-dialog", state="detached")
+    page.wait_for_selector("#view h1")
+    page.wait_for_timeout(1500)
+
+
+def test_with_a_token_the_studio_asks_for_it_and_rejects_a_wrong_one(locked_server, page):
+    base, app = locked_server
+    urls = []
+    page.on("request", lambda r: urls.append(r.url))
+    page.goto(f"{base}/#/overview")
+    page.wait_for_selector("#token-dialog")
+    page.fill("#token-input", "not-the-token")
+    page.click("#token-form button")
+    page.wait_for_selector("#token-error >> text=was not accepted")
+    page.fill("#token-input", TOKEN)
+    page.click("#token-form button")
+    page.wait_for_selector("#token-dialog", state="detached")
+    page.wait_for_selector("text=closing on a crossing path")
+    assert page.evaluate("sessionStorage.getItem('tca_token')") == TOKEN
+    assert page.evaluate("localStorage.length === 0 || !JSON.stringify(localStorage).includes(sessionStorage.tca_token)")
+    assert not any(TOKEN in u for u in urls)
+    assert TOKEN not in (app / "server.log").read_text(encoding="utf-8")
+
+
+def test_video_and_export_work_with_a_token(locked_server, page):
+    base, app = locked_server
+    (app / "outputs" / JOB / "annotated.mp4").write_bytes(b"\0" * 256)
+    _sign_in(page, base, "upload")
+    page.click(f'.job-item[data-job="{JOB}"]')
+    page.wait_for_selector('#annotated-player[src^="blob:"]', state="attached")
+    page.wait_for_selector('#annotated-download[href^="blob:"]', state="attached")
+    with page.expect_download() as download:
+        page.click("#export-json-btn")
+    assert JOB in Path(download.value.path()).read_text(encoding="utf-8")
+
+
+def test_an_mjpeg_stream_is_read_with_the_token(locked_server, page):
+    base, _ = locked_server
+    frame = cv2.imencode(".jpg", np.full((24, 32, 3), 200, np.uint8))[1].tobytes()
+    body = b"".join(b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + frame + b"\r\n" for _ in range(3))
+    sent = []
+
+    def stream(route):
+        sent.append(route.request.headers.get("authorization"))
+        route.fulfill(status=200, content_type="multipart/x-mixed-replace; boundary=frame", body=body)
+
+    page.route("**/api/test-stream", stream)
+    _sign_in(page, base, "overview")
+    width = page.evaluate("""async () => {
+        const { showStream } = await import("/assets/js/auth.js");
+        const img = document.body.appendChild(document.createElement("img"));
+        const loaded = new Promise((resolve) => { img.onload = () => resolve(img.naturalWidth); });
+        showStream(img, "/api/test-stream");
+        return loaded;
+    }""")
+    assert width == 32 and sent == [f"Bearer {TOKEN}"]

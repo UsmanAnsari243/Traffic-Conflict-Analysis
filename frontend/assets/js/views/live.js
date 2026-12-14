@@ -1,4 +1,5 @@
 // Live Camera / RTSP / Uploaded Clip Monitor — in-browser MJPEG HUD & 700ms telemetry polling.
+import { showStream } from "../auth.js";
 import { pageHead, sectionHead, pill, esc, cleanDisplayName, apiRequest, setButtonBusy, showToast, askInlineConfirm, upgradeAllControls } from "./ui.js";
 
 let _pollTimer = null;
@@ -30,7 +31,10 @@ function setIdleUi(root, statusText = "Idle", statusCls = "info", noteText = "")
   }
 }
 
+let _stopStream = () => {};
+
 export async function stopLiveStream({ silent = false } = {}) {
+  _stopStream();
   const wasStreaming = _isStreaming;
   _isStreaming = false;
   if (_pollTimer) {
@@ -243,6 +247,7 @@ export function renderLive(root) {
   let viewTimer = null;
 
   function closeCameraView(message = "") {
+    _stopStream();
     viewedCamera = null;
     clearInterval(viewTimer);
     if (root.isConnected) setIdleUi(root, "Idle", "info", message);
@@ -256,7 +261,7 @@ export function renderLive(root) {
     streamImg.onerror = () => closeCameraView(`Could not show camera ${cameraId}. Its state is listed below.`);
     if (placeholder) placeholder.style.display = "none";
     streamImg.style.display = "block";
-    streamImg.src = `/api/v1/cameras/${encodeURIComponent(cameraId)}/stream?loop=1&t=${Date.now()}`;
+    _stopStream = showStream(streamImg, `/api/v1/cameras/${encodeURIComponent(cameraId)}/stream?loop=1&t=${Date.now()}`);
     if (metaLine) metaLine.textContent = `Camera ${cameraId}`;
     clearInterval(viewTimer);
     viewTimer = setInterval(() => {
@@ -672,7 +677,7 @@ export function renderLive(root) {
         setIdleUi(root, "Offline", "high", errDetail);
       };
       streamImg.style.display = "block";
-      streamImg.src = url;
+      _stopStream = showStream(streamImg, url);
     }
 
     if (metaLine) metaLine.textContent = `Source: ${src} | Profile: ${trackerProfile}`;

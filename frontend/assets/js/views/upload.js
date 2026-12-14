@@ -1,5 +1,6 @@
 // Video Analysis Studio — SOTA Detection, True Perspective Visual Calibration + Virtual Tripwires,
 // Traffic Engineering Telemetry, BEV Spatial Map, Synchronized Risk Timeline, EVT Crash Tail & Audit Comparator
+import { mediaUrl, openExport, token } from "../auth.js";
 import { render, disposeAll, speedDistribution, flowTimeline, chartColors as C, chartFont } from "../charts.js";
 import { loadVideoIntoStudio, computeCalibrationDiagnostics } from "../data.js";
 import { pageHead, callout, kpis, sectionHead, pill, esc, meter, searchInput, enhanceTable, cleanDisplayName, upgradeAllControls, showToast, apiRequest, setButtonBusy, askInlineConfirm, keyboardPointer } from "./ui.js";
@@ -467,7 +468,8 @@ export function renderUpload(root) {
     tmpVid.muted = true;
     tmpVid.playsInline = true;
     tmpVid.preload = "auto";
-    tmpVid.src = srcUrl;
+    mediaUrl(srcUrl).then((url) => { tmpVid.src = url; })
+      .catch(() => showToast("Could not load the video frame.", "error"));
     tmpVid.onloadeddata = () => {
       tmpVid.currentTime = Math.min(seekTime, Math.max((tmpVid.duration || 2) * 0.25, 0));
     };
@@ -800,6 +802,7 @@ export function renderUpload(root) {
       };
       xhr.onerror = () => reject(new Error("Network error while streaming video"));
       xhr.open("POST", "/api/upload");
+      if (token()) xhr.setRequestHeader("Authorization", `Bearer ${token()}`);
       xhr.send(formData);
     });
   }
@@ -1410,13 +1413,13 @@ export function renderUpload(root) {
           <div>
             ${sectionHead("AI Annotated HD Video", "Click any event row, violation row, or timeline spike below to jump directly to the incident")}
             <div class="video-frame-wrap">
-              <video id="annotated-player" src="${esc(rep.annotated_video_url)}?t=${Date.now()}" controls autoplay loop muted playsinline preload="auto" style="width:100%;max-height:440px;display:block">
-                <source src="${esc(rep.annotated_video_url)}?t=${Date.now()}" type="video/mp4">
+              <video id="annotated-player" ${token() ? "" : `src="${esc(rep.annotated_video_url)}?t=${Date.now()}"`} controls autoplay loop muted playsinline preload="auto" style="width:100%;max-height:440px;display:block">
+                ${token() ? "" : `<source src="${esc(rep.annotated_video_url)}?t=${Date.now()}" type="video/mp4">`}
               </video>
             </div>
             <div style="margin-top:10px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
               <div style="display:flex;gap:8px;flex-wrap:wrap">
-                <a href="${esc(rep.annotated_video_url)}" download="annotated_${esc(rep.job_id)}.mp4" class="btn btn-secondary btn-sm">
+                <a id="annotated-download" ${token() ? "" : `href="${esc(rep.annotated_video_url)}"`} download="annotated_${esc(rep.job_id)}.mp4" class="btn btn-secondary btn-sm">
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                   Download Annotated MP4
                 </a>
@@ -1759,12 +1762,20 @@ export function renderUpload(root) {
         showError("Could not load report into Studio Dashboard: " + err.message);
       }
     });
+    if (token()) {
+      mediaUrl(rep.annotated_video_url).then((url) => {
+        const player = reportContainer.querySelector("#annotated-player");
+        const link = reportContainer.querySelector("#annotated-download");
+        if (player) player.src = url;
+        if (link) link.href = url;
+      }).catch(() => showToast("Could not load the annotated video.", "error"));
+    }
     reportContainer.querySelector("#print-report-btn")?.addEventListener("click", () => window.print());
     reportContainer.querySelector("#export-md-btn")?.addEventListener("click", () => {
-      window.open(`/api/export-report?job_id=${encodeURIComponent(rep.job_id)}&format=markdown`, "_blank");
+      openExport(`/api/export-report?job_id=${encodeURIComponent(rep.job_id)}&format=markdown`, `report_${rep.job_id}.md`);
     });
     reportContainer.querySelector("#export-json-btn")?.addEventListener("click", () => {
-      window.open(`/api/export-report?job_id=${encodeURIComponent(rep.job_id)}&format=json`, "_blank");
+      openExport(`/api/export-report?job_id=${encodeURIComponent(rep.job_id)}&format=json`, `report_${rep.job_id}.json`);
     });
   }
 

@@ -1,4 +1,5 @@
 // App shell: clean sidebar navigation, topbar context, provenance banner, mobile drawer, and hash routing.
+import "./auth.js";          // first: adds the access token to requests
 import {
   loadData,
   scenes,
