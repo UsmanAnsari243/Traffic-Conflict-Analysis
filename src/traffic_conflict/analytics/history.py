@@ -10,6 +10,9 @@ import numpy as np
 
 from ..storage.db import list_warnings, query_historical_metrics, record_historical_metric
 
+TREND_LIMIT = 500          # newest sessions listed one by one; totals always cover all of them
+TIME_BASIS = "UTC time of analysis, not the time of day in the footage"
+
 
 def record_audit_history(
     report: dict[str, Any],
@@ -95,13 +98,14 @@ def build_historical_summary(
         source_kind=source_kind,
         start_ts=start_ts,
         end_ts=end_ts,
+        limit=-1,              # SQLite: no limit
         db_path=db_path,
     )
     warnings = list_warnings(
         camera_id=camera_id,
         intersection_id=intersection_id,
         severity=severity,
-        limit=300,
+        limit=-1,
         db_path=db_path,
     )
     if event_type:
@@ -115,7 +119,7 @@ def build_historical_summary(
     total_high = sum(int(r.get("conflicts_high", 0)) for r in records)
     total_vru_conf = sum(int(r.get("vru_conflicts", 0)) for r in records)
 
-    # Buckets use recorded_at, the UTC time of analysis, not the time of day in the footage
+    # Buckets use recorded_at: see TIME_BASIS
     by_hour: dict[str, dict[str, Any]] = defaultdict(lambda: {"records": 0, "users": 0, "conflicts": 0, "high_risk": 0, "duration_s": 0.0})
     type_totals: dict[str, int] = defaultdict(int)
     trend_series: list[dict[str, Any]] = []
@@ -172,7 +176,9 @@ def build_historical_summary(
             key=lambda x: -x["count"],
         ),
         "by_hour": [{"hour": k, **v} for k, v in sorted(by_hour.items())],
-        "trend": trend_series,
+        "trend": trend_series[-TREND_LIMIT:],
+        "trend_truncated": len(trend_series) > TREND_LIMIT,
+        "time_basis": TIME_BASIS,
         "recent_warnings": warnings[:50],
         "statistical_caution": stat_note,
     }
