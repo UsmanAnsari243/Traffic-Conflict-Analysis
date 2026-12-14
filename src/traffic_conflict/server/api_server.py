@@ -1027,6 +1027,7 @@ def _build_report_dict(
     zone: Any = None,
     tripwires: list[dict] | None = None,
     speed_limit_kmh: float = 50.0,
+    record_history: bool = True,
     camera_id: str = "",
     intersection_id: str = "",
 ) -> dict[str, Any]:
@@ -1188,7 +1189,7 @@ def _build_report_dict(
     base_report["calibration_diagnostics"] = compute_calibration_diagnostics(base_report)
     try:
         # an unassessed clip must not enter the trends as time observed with no conflicts
-        if assessment["status"] != "not_evaluated":
+        if record_history and assessment["status"] != "not_evaluated":
             record_audit_history(base_report, camera_id=cam_id_str, intersection_id=int_id_str)
     except Exception:
         pass

@@ -10,9 +10,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 import cv2
 import numpy as np
+import pandas as pd
 
 from traffic_conflict.analytics.traffic_stats import compute_traffic_analytics
 from traffic_conflict.pipeline.run_pipeline import analyse
+from traffic_conflict.server.api_server import _build_report_dict
 from traffic_conflict.tracking.tracker import resolve_profile_spec, track_video
 from traffic_conflict.trajectory.calibration import auto_estimate_homography, default_homography, fit_homography, load_homography
 from traffic_conflict.trajectory.motion import detect_active_area, filter_ego_tracks, tracks_to_trajectories
@@ -177,10 +179,14 @@ def main(argv: list[str] | None = None) -> int:
         H_def = default_homography(aw, ah)
         auto_cal = bool(H is not None and H_def is not None and not np.allclose(H, H_def, atol=1e-4))
 
+    motion_info: dict = {}
     traj = tracks_to_trajectories(
-        tracks, H, fps, video_path=video_str, frame_dims=(w, h),
+        tracks, H, fps, video_path=video_str, frame_dims=(w, h), info=motion_info,
         active_area=active_area, auto_scale=(not has_calib and not auto_cal),
     )
+    motion_info["auto_calibrated"] = auto_cal
+    if has_calib:
+        motion_info["calibration_status"] = "manual_4pt_homography"
     traj["scene_id"] = scene
     traj_dir = Path("data/processed/trajectories")
     traj_dir.mkdir(parents=True, exist_ok=True)
@@ -211,6 +217,17 @@ def main(argv: list[str] | None = None) -> int:
         "pairs_scored": int(len(pairs)),
     }
     (out_dir / f"video_stats_{scene}.json").write_text(json.dumps(stats, indent=2), encoding="utf-8")
+    # the same report.json the server writes; a command-line run is not added to the trend history
+    cf_path = out_dir / "counterfactuals.csv"
+    weights = Path(args.weights or spec["weights"]).stem
+    report = _build_report_dict(
+        scene, video_str, events, pairs, traj, fps,
+        counterfactuals=pd.read_csv(cf_path) if cf_path.exists() else pd.DataFrame(),
+        warnings=list(motion_info.get("warnings", [])), motion_info=motion_info,
+        detector=f"{weights}+{Path(args.tracker or spec['tracker']).stem} ({args.mode})",
+        zone=zone, tripwires=tripwires, speed_limit_kmh=args.speed_limit, record_history=False,
+    )
+    (out_dir / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     if len(events) or len(tracks):
         render_video(video_str, tracks, events, str(out_dir / "annotated.mp4"), traj=traj, pairs=pairs, H=H)
     return 0
