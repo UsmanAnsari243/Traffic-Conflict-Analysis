@@ -1,6 +1,7 @@
 """Persistent SQLite storage and schema migrations for Traffic Conflict AI."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -14,7 +15,12 @@ from typing import Any, Iterator
 
 ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_DB_PATH = ROOT / "data" / "app_state.sqlite"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+# statements that take a database from the previous version to this one; SCHEMA_SQL stays at version 1
+MIGRATIONS = {
+    2: ("CREATE INDEX IF NOT EXISTS idx_hist_source ON historical_metrics(source_id)",
+        "CREATE INDEX IF NOT EXISTS idx_reports_video ON reports(video_filename)"),
+}
 
 _INIT_LOCK = threading.Lock()
 _INITIALIZED_PATHS: set[str] = set()
@@ -230,6 +236,13 @@ def _connect(db_path: Path | None = None) -> sqlite3.Connection:
     return conn
 
 
+def _schema_version(conn: sqlite3.Connection) -> int:
+    """0 for a new database."""
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'schema_migrations'").fetchone() is None:
+        return 0
+    return int(conn.execute("SELECT COALESCE(MAX(version), 0) FROM schema_migrations").fetchone()[0])
+
+
 def ensure_initialized(db_path: Path | None = None) -> Path:
     """Create database schema once per database path."""
     path = (db_path or get_db_path()).resolve()
@@ -240,11 +253,20 @@ def ensure_initialized(db_path: Path | None = None) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(path), timeout=30.0)
         try:
+            version = _schema_version(conn)
+            if version > SCHEMA_VERSION:
+                raise RuntimeError(f"{path.name} was written by a newer version of this application "
+                                   f"(schema {version}, this one reads {SCHEMA_VERSION}); it was not changed")
             conn.execute("PRAGMA journal_mode = WAL")
             conn.execute("PRAGMA synchronous = NORMAL")
+            if 0 < version < SCHEMA_VERSION:       # keep a consistent copy before changing an existing database
+                with contextlib.closing(sqlite3.connect(str(path.with_name(f"{path.name}.v{version}.bak")))) as copy:
+                    conn.backup(copy)
             conn.executescript(SCHEMA_SQL)
-            cur = conn.execute("SELECT version FROM schema_migrations WHERE version = ?", (SCHEMA_VERSION,))
-            if cur.fetchone() is None:
+            for target in range(max(version, 1) + 1, SCHEMA_VERSION + 1):
+                for statement in MIGRATIONS[target]:
+                    conn.execute(statement)
+            if version < SCHEMA_VERSION:
                 conn.execute(
                     "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
                     (SCHEMA_VERSION, _utc_now()),
