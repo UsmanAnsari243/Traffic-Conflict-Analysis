@@ -524,12 +524,16 @@ class CameraSession:
                     "recent_conflicts": (recent_new + prev_recent)[:15] if recent_new else prev_recent,
                 })
 
-        if self.status["state"] not in ("failed", "stopped"):
+        # reported here, after the queued frames, so their status updates cannot hide the failure
+        if self._lost:
+            self._set_state("failed", self._lost)
+        elif self.status["state"] not in ("failed", "stopped"):
             self._set_state("stopped")
 
     def wait_next_jpeg(self, last_seq: int, timeout_s: float = 2.0) -> tuple[int, bytes | None]:
         with self._frame_cond:
-            if self._frame_seq == last_seq and not self._stop_event.is_set():
+            # also wait while there is no frame yet: returning at once makes the viewer spin and starves processing
+            if (self._frame_seq == last_seq or self._latest_jpeg is None) and not self._stop_event.is_set():
                 self._frame_cond.wait(timeout=timeout_s)
             return self._frame_seq, self._latest_jpeg
 
