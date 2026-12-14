@@ -935,9 +935,7 @@ def _smooth_derive_segment(track: pd.DataFrame, fps: float, fill_unresolved: boo
         tr["vy"] = vy
         tr["speed"] = np.hypot(vx, vy)
         jac_sx = track["x_sigma_m"].to_numpy(dtype=float) if "x_sigma_m" in track.columns else post_sx
-        jac_sy = track["y_fused_sigma_m"].to_numpy(dtype=float) if "y_fused_sigma_m" in track.columns else (
-            track["y_sigma_m"].to_numpy(dtype=float) if "y_sigma_m" in track.columns else post_sy
-        )
+        jac_sy = track["y_sigma_m"].to_numpy(dtype=float) if "y_sigma_m" in track.columns else post_sy
         tr["x_sigma_m"] = np.round(0.5 * (post_sx + jac_sx), 4)
         tr["y_sigma_m"] = np.round(0.5 * (post_sy + jac_sy), 4)
         tr["pos_sigma_m"] = np.round(np.hypot(tr["x_sigma_m"], tr["y_sigma_m"]), 4)
@@ -1047,6 +1045,7 @@ def _prepare_track(
     t_eff: np.ndarray | None = None,
     rolls: dict[int, float] | None = None,
     frame_center: tuple[float, float] | None = None,
+    pinhole: bool = False,
 ) -> pd.DataFrame:
     """Fill short detector dropouts (<= 1.5 s), suppress box jitter in pixel space, then project to metres.
 
@@ -1121,20 +1120,13 @@ def _prepare_track(
         y_sz, sig_y_sz = apparent_size_depth_and_sigma(
             bw_sm, focal_px=focal_est, cls_name=cls_s, box_h_px=bh_sm, sigma_du_px=2.0, clipped=clip_arr,
         )
-        # Estimate camera origin ground distance so y_gp is relative to camera
-        if frame_center is not None:
-            cam_orig = pixels_to_metres(H, [[frame_center[0], frame_center[1] * 1.95]])[0]
-            y_orig = float(cam_orig[1]) if np.isfinite(cam_orig[1]) else 0.0
-        else:
-            y_orig = 0.0
-        y_gp_rel = np.hypot(xy[:, 0] - float(cam_orig[0]), xy[:, 1] - y_orig) if (frame_center is not None and np.isfinite(cam_orig[0])) else np.abs(xy[:, 1] - y_orig)
-        fused = fuse_ground_and_size_depth(y_gp_rel, sig_y_jac, y_sz, sig_y_sz)
-        tr["y_size_m"] = y_sz
-        tr["y_fused_m"] = fused["y_fused"]
-        # Preserve original homography observation noise for Kalman RTS smoothing parity,
-        # while storing precision-fused posterior depth sigma in y_fused_sigma_m.
-        tr["y_fused_sigma_m"] = fused["sigma_y_fused"]
-        tr["geom_inconsistent"] = fused["geometrically_inconsistent"] & (fused["z_disagreement"] > 4.2)
+        # The size cue assumes the focal length that only the automatic pinhole homography is built with,
+        # and that homography has the camera at the world origin, so both depths are measured from it.
+        if pinhole:
+            fused = fuse_ground_and_size_depth(tr["y_cam"].to_numpy(dtype=float), sig_y_jac, y_sz, sig_y_sz)
+            tr["y_size_m"] = y_sz
+            tr["y_fused_m"] = fused["y_fused"]
+            tr["geom_inconsistent"] = fused["geometrically_inconsistent"] & (fused["z_disagreement"] > 4.2)
         # Scale-rate expansion cue: (dw / dt) / w
         if len(tr) >= 3:
             t_s = tr["frame"].to_numpy(dtype=float) / max(float(fps), 1.0)
@@ -1562,6 +1554,7 @@ def tracks_to_trajectories(tracks: pd.DataFrame, H: np.ndarray, fps: float,
         track_box_stats[int(tid)] = (med_bw, med_y2, med_u, u_spread, v_spread, float(np.hypot(u_net, v_net)))
         prepared[int(tid)] = _prepare_track(
             tr, H, eff_fps, t_eff, rolls=rolls, frame_center=(0.5 * w, 0.5 * h),
+            pinhole=info.get("calibration_mode") == "auto_vp_pinhole",
         )
 
     step = scan["step"] if scan else 1
