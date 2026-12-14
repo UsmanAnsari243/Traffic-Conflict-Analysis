@@ -430,6 +430,10 @@ def run_pipeline_worker(
             traj = pd.DataFrame(columns=TRAJ_COLUMNS)
             warnings.append("No vehicle was tracked long enough (>= 0.5 s) inside the analysable road area.")
         traj["scene_id"] = job_id
+        if not zone and not traj.empty:
+            warnings.append("No conflict zone was drawn, so it is inferred from crossing paths. The risk model was "
+                            "trained on simulated junctions, where the zone was the junction outline and traffic "
+                            "density was usually far higher than in a video, so read its scores with care.")
 
         # 3. Risk Scoring, TreeSHAP & Counterfactuals (cached scorer & explainer)
         _update_job(

@@ -651,7 +651,7 @@ class LiveConflictDetector:
                 "near_horizon": False, "parked": False,
             })
 
-        pairs = add_features(build_pairs(pd.DataFrame(rows), max_dist=35.0)) if len(rows) >= 2 else pd.DataFrame()
+        pairs = add_features(build_pairs(pd.DataFrame(rows))) if len(rows) >= 2 else pd.DataFrame()
         if len(pairs):
             pairs = enrich_safety_indicators(pairs)
             risk = rule_score(pairs).to_numpy()
