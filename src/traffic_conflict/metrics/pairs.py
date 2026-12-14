@@ -192,14 +192,21 @@ def build_pairs(traj: pd.DataFrame, max_dist: float = 30.0, radius: float = 2.5)
         pair_radius = np.full(len(p), float(radius), dtype=float)
     p["collision_radius"] = pair_radius
 
-    # Relative geometry in vehicle A's frame (lon = ahead of A, lat = to A's left)
+    # Relative geometry, seen from each road user in turn so that the track ids do not matter:
+    # lon/lat are taken from whichever sees the smaller sideways offset, sideways closing speed is the larger.
     p["heading_diff"] = np.degrees(np.abs(wrap_angle(p.heading_b - p.heading_a)))
-    ca, sa = np.cos(p.heading_a), np.sin(p.heading_a)
-    p["lon"] = p.dx * ca + p.dy * sa
-    p["lat"] = -p.dx * sa + p.dy * ca
-    lat_v = -dvx * sa + dvy * ca
-    # sideways closing speed; 0 when the sideways gap is growing (a diverging pair is not cutting in)
-    p["lateral_closing"] = (-np.sign(p["lat"]) * lat_v).clip(lower=0)
+    views = []
+    for heading, sign in ((p.heading_a, 1.0), (p.heading_b, -1.0)):
+        ca, sa = np.cos(heading), np.sin(heading)
+        lon = sign * (p.dx * ca + p.dy * sa)
+        lat = sign * (-p.dx * sa + p.dy * ca)
+        lat_v = sign * (-dvx * sa + dvy * ca)
+        # 0 when the sideways gap is growing (a diverging pair is not cutting in)
+        views.append((lon, lat, (-np.sign(lat) * lat_v).clip(lower=0)))
+    from_a = views[0][1].abs() <= views[1][1].abs()
+    p["lon"] = np.where(from_a, views[0][0], views[1][0])
+    p["lat"] = np.where(from_a, views[0][1], views[1][1])
+    p["lateral_closing"] = np.maximum(views[0][2], views[1][2])
 
     # Pairwise uncertainty propagation from perspective homography or synthetic exact baseline
     if "pos_sigma_m_a" in p.columns and "pos_sigma_m_b" in p.columns:

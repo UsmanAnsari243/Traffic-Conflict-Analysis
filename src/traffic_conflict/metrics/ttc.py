@@ -102,7 +102,22 @@ def ttc_2d(dx, dy, dvx, dvy, radius=2.5):
     return np.where(deep_or_closing, 0.0, ttc)
 
 
-def ttc_obb_2d(
+def ttc_obb_2d(dx, dy, dvx, dvy, heading_a, heading_b, len_a=4.5, wid_a=1.8, len_b=4.5, wid_b=1.8,
+               dist_sigma_m=None, carriageway_separated=None):
+    """Oriented 2D time-to-collision, the same whichever road user is called A.
+
+    The ellipse in ``_ttc_obb_in_frame`` is aligned with one of the two, so it is evaluated in both frames and
+    the earlier time is taken.
+    """
+    one = _ttc_obb_in_frame(dx, dy, dvx, dvy, heading_a, heading_b, len_a, wid_a, len_b, wid_b,
+                            dist_sigma_m, carriageway_separated)
+    other = _ttc_obb_in_frame(-np.asarray(dx), -np.asarray(dy), -np.asarray(dvx), -np.asarray(dvy),
+                              heading_b, heading_a, len_b, wid_b, len_a, wid_a,
+                              dist_sigma_m, carriageway_separated)
+    return np.minimum(one, other)
+
+
+def _ttc_obb_in_frame(
     dx,
     dy,
     dvx,
