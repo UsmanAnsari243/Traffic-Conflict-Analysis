@@ -185,7 +185,7 @@ export function renderLive(root) {
       <div class="live-controls" style="margin-bottom:12px">
         <div class="live-field"><label for="cam-reg-name">Camera Name</label><input id="cam-reg-name" class="live-input" placeholder="e.g. North Junction Cam 1" /></div>
         <div class="live-field live-field-wide"><label for="cam-reg-uri">Stream URI / File Path</label><input id="cam-reg-uri" class="live-input" placeholder="data/raw/videos/traffic_corridor_clip.mp4 or rtsp://192.168.1.50/stream" /></div>
-        <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);padding-bottom:7px"><input type="checkbox" id="cam-reg-priv" /> Allow Private LAN IP</label>
+        <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);padding-bottom:7px"><input type="checkbox" id="cam-reg-priv" /> Private network camera (server setting also needed)</label>
         <button type="button" class="btn btn-secondary" id="cam-reg-btn">Register Camera</button>
       </div>
       <div id="cam-registry-list"><p class="caption">Loading registered cameras…</p></div>

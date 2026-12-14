@@ -65,7 +65,8 @@ def test_ssrf_and_security_controls(monkeypatch):
     ok_priv, _, code_priv = validate_stream_url("rtsp://192.168.1.50/live")
     assert not ok_priv and code_priv == 403
 
-    # Explicitly registered private camera works
+    # A registered private camera works only once the owner has enabled private cameras on the server
+    monkeypatch.setenv("TCA_ALLOW_PRIVATE_CAMERAS", "1")
     ok_reg, _, code_reg = validate_stream_url(
         "rtsp://192.168.1.50/live",
         registered_sources={"rtsp://192.168.1.50/live"},

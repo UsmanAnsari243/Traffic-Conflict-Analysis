@@ -83,30 +83,41 @@ def check_bearer_auth(headers: Any) -> tuple[bool, str | None]:
     return True, None
 
 
-def _is_private_or_reserved_ip(host: str) -> tuple[bool, str | None]:
-    """Resolve host/IP and report whether any address is loopback, private, link-local, or reserved."""
-    try:
-        ip = ipaddress.ip_address(host.strip("[]"))
-        ips = [ip]
-    except ValueError:
-        if host.lower() in ("localhost", "localhost.localdomain"):
-            return True, "loopback/localhost"
-        if host.lower() in ("metadata.google.internal", "metadata"):
-            return True, "link-local / metadata IP (169.254.169.254)"
-        try:
-            infos = socket.getaddrinfo(host, None)
-            ips = [ipaddress.ip_address(info[4][0].split("%")[0]) for info in infos]
-        except OSError:
-            return False, None
+# Cloud instance metadata and platform services; refused whatever is allowed otherwise
+_METADATA_IPS = {ipaddress.ip_address(a) for a in
+                 ("169.254.169.254", "100.100.100.200", "168.63.129.16", "fd00:ec2::254")}
+_METADATA_NAMES = ("metadata", "metadata.google.internal")
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
-    for ip in ips:
-        if ip.is_link_local or str(ip) == "169.254.169.254":
-            return True, f"link-local / metadata IP ({ip})"
-        if ip.is_loopback or ip.is_multicast or ip.is_unspecified or ip.is_reserved:
-            return True, f"restricted IP ({ip})"
-        if ip.is_private:
-            return True, f"private IP ({ip})"
-    return False, None
+
+def classify_address(address: str) -> str:
+    """'blocked', 'loopback', 'private' or 'public'. An IPv4 address carried inside IPv6 is judged as IPv4."""
+    ip = ipaddress.ip_address(address.split("%")[0])
+    if ip.version == 6:
+        inner = ip.ipv4_mapped or ip.sixtofour
+        if inner is None and ip in _NAT64:
+            inner = ipaddress.ip_address(int(ip) & 0xFFFFFFFF)
+        ip = inner or ip
+    if ip in _METADATA_IPS or ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+        return "blocked"
+    if ip.is_loopback:          # before is_reserved: ::1 is both
+        return "loopback"
+    if ip.is_reserved:
+        return "blocked"
+    return "public" if ip.is_global else "private"      # not global includes carrier-grade NAT, 100.64.0.0/10
+
+
+def resolve_stream_host(host: str) -> list[str]:
+    """Every address the host stands for. Raises OSError or UnicodeError when it cannot be resolved."""
+    try:
+        return [str(ipaddress.ip_address(host))]
+    except ValueError:
+        return list(dict.fromkeys(info[4][0] for info in socket.getaddrinfo(host, None)))
+
+
+def private_cameras_enabled() -> bool:
+    """The owner's setting on the server; nothing sent in a request can replace it."""
+    return os.environ.get("TCA_ALLOW_PRIVATE_CAMERAS", "").strip().lower() in ("1", "true", "yes")
 
 
 def validate_stream_url(
@@ -116,47 +127,40 @@ def validate_stream_url(
     allow_registered_private: bool = False,
     allow_private: bool = False,
 ) -> tuple[bool, str | None, int]:
-    """Validate RTSP/HTTP camera stream URLs against SSRF and internal metadata abuse.
+    """Validate an RTSP/HTTP camera URL: (ok, message, HTTP status).
 
-    Private LAN IPs (e.g. 192.168.x.x RTSP IP cameras) are blocked by default for arbitrary
-    unconfigured URLs, but permitted when explicitly registered via camera management
-    (with allow_private_network=True / allow_private=True) or listed in TCA_ALLOW_PRIVATE_CAMERAS=1.
-    Cloud metadata (169.254.0.0/16, 169.254.169.254) is ALWAYS blocked even when allow_private=True.
+    Metadata, link-local, unspecified, multicast and reserved addresses are never allowed. Private LAN addresses
+    need TCA_ALLOW_PRIVATE_CAMERAS=1; loopback needs that and the camera marked allow_private_network. A name
+    that does not resolve is refused, and every address it resolves to must pass.
     """
-    parsed = urllib.parse.urlparse((url_str or "").strip())
-    scheme = parsed.scheme.lower()
+    url = (url_str or "").strip()
+    try:
+        parsed = urllib.parse.urlparse(url)
+        scheme, host = parsed.scheme.lower(), parsed.hostname
+        parsed.port                                     # raises on a port out of range
+    except ValueError:
+        return False, "Malformed stream URL", 400
     if scheme not in ALLOWED_STREAM_SCHEMES:
         return False, f"Unsupported stream URL scheme {scheme!r}", 400
-    host = parsed.hostname
     if not host:
         return False, "Stream URL must specify a host", 400
-
-    # Cloud metadata endpoint is never allowed (direct IP or DNS resolution)
+    if host.lower().rstrip(".") in _METADATA_NAMES:
+        return False, "Blocked metadata host", 403
     try:
-        ip_direct = ipaddress.ip_address(host.strip("[]"))
-        if ip_direct.is_link_local or str(ip_direct) == "169.254.169.254":
-            return False, "Blocked link-local / metadata IP address", 403
-    except ValueError:
-        pass
+        kinds = {classify_address(a) for a in resolve_stream_host(host)}
+    except (OSError, UnicodeError, ValueError):
+        return False, "Could not resolve the stream host, so it was refused", 400
+    if not kinds or "blocked" in kinds:
+        return False, "Blocked metadata, link-local or reserved address", 403
 
-    env_allow_priv = os.environ.get("TCA_ALLOW_PRIVATE_CAMERAS", "").strip().lower() in ("1", "true", "yes")
-    is_registered = (registered_sources is not None and url_str.strip() in registered_sources) or bool(allow_private)
-    permit_private = bool(allow_private) or (allow_registered_private and is_registered)
-
-    is_priv, reason = _is_private_or_reserved_ip(host)
-    if is_priv:
-        if reason and ("link-local" in reason or "metadata" in reason or "169.254." in reason):
-            return False, f"Blocked link-local / metadata IP address ({reason})", 403
-        # Loopback/unspecified still blocked unless explicitly registered with private flag
-        if reason and ("loopback" in reason or "127." in reason or "::1" in reason):
-            if not permit_private:
-                return False, f"Blocked stream host ({reason}) to prevent SSRF", 403
-        elif not (env_allow_priv or permit_private):
-            return False, (
-                f"Blocked unregistered private-network host ({reason}). "
-                "Register this camera explicitly or set TCA_ALLOW_PRIVATE_CAMERAS=1 for LAN IP cameras."
-            ), 403
-
+    marked = bool(allow_private) or (
+        allow_registered_private and registered_sources is not None and url in registered_sources)
+    owner = private_cameras_enabled()
+    if "loopback" in kinds and not (owner and marked):
+        return False, ("Blocked loopback address. It needs TCA_ALLOW_PRIVATE_CAMERAS=1 on the server and "
+                       "allow_private_network on the camera."), 403
+    if "private" in kinds and not owner:
+        return False, "Blocked private-network address. Set TCA_ALLOW_PRIVATE_CAMERAS=1 on the server to use LAN cameras.", 403
     return True, None, 200
 
 
