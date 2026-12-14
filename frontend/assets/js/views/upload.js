@@ -936,16 +936,17 @@ export function renderUpload(root) {
       jobsList.innerHTML = jobs.map((j) => {
         const rating = String(j.overall_rating || j.status || "").toLowerCase();
         const failed = j.status === "failed";
-        const badgeCls = failed ? "high" : rating.includes("high") ? "high" : rating.includes("med") ? "medium" : j.status === "processing" ? "info" : "good";
+        const unassessed = j.assessment?.status === "not_evaluated";
+        const badgeCls = failed ? "high" : unassessed ? "info" : rating.includes("high") ? "high" : rating.includes("med") ? "medium" : j.status === "processing" ? "info" : "good";
         const jScore = j.surrogate_conflict_score ?? j.accident_probability;
-        const pctLabel = failed ? "failed" : jScore != null ? `${jScore}%` : (j.progress != null ? `${j.progress}%` : "—");
+        const pctLabel = failed ? "failed" : unassessed ? "not evaluated" : jScore != null ? `${jScore}%` : (j.progress != null ? `${j.progress}%` : "—");
         const isDone = !j.status || j.status === "completed";
         return `
           <div class="job-card-row">
             <button type="button" class="job-item" data-job="${esc(j.job_id)}" data-status="${esc(j.status)}">
               <div style="min-width:0">
                 <div class="job-item-title">${esc(cleanDisplayName(j.video_filename || j.job_id))}</div>
-                <div class="job-item-meta">${failed ? "Analysis failed" : `${j.total_conflicts ?? 0} conflicts | ${j.analysis_seconds ? `${j.analysis_seconds}s` : (j.status || "ready")}`}</div>
+                <div class="job-item-meta">${failed ? "Analysis failed" : `${unassessed ? "not assessed" : j.total_conflicts == null ? "analysing" : `${j.total_conflicts} conflicts`} | ${j.analysis_seconds ? `${j.analysis_seconds}s` : (j.status || "ready")}`}</div>
               </div>
               ${pill(badgeCls, pctLabel)}
             </button>
@@ -1171,11 +1172,12 @@ export function renderUpload(root) {
   function renderReportHtml(rep) {
     disposeAll(reportContainer);
 
-    const peakConflictScore = rep.surrogate_conflict_score ?? rep.accident_probability ?? 0;
+    const unassessed = rep.assessment?.status === "not_evaluated" ? rep.assessment.reason : null;
+    const peakConflictScore = rep.surrogate_conflict_score ?? rep.accident_probability ?? null;
     const isHigh = peakConflictScore >= 60;
     const isMed = peakConflictScore >= 30;
     const isLow = peakConflictScore >= 10;
-    const levelCls = isHigh ? "high" : isMed ? "medium" : isLow ? "low" : "good";
+    const levelCls = isHigh ? "high" : isMed ? "medium" : isLow ? "low" : peakConflictScore == null ? "info" : "good";
 
     const ttcs = (rep.events || []).map((e) => e.min_ttc).filter((v) => v !== null && v !== undefined);
     const minTtc = ttcs.length ? Math.min(...ttcs) : null;
@@ -1207,8 +1209,8 @@ export function renderUpload(root) {
     }).join("");
 
     const kpiItems = [
-      { label: "Peak Conflict Risk", value: `<span class="num">${peakConflictScore}%</span>`, note: "surrogate conflict score; not a crash probability", tone: isHigh ? "danger" : "" },
-      { label: "Critical Events", value: `<span class="num">${rep.total_conflicts}</span>`, note: "Near-miss incidents flagged" },
+      { label: "Peak Conflict Risk", value: `<span class="num">${peakConflictScore == null ? "—" : `${peakConflictScore}%`}</span>`, note: unassessed || (rep.assessment?.status === "partial" ? `partial: ${rep.assessment.reason}` : "surrogate conflict score; not a crash probability"), tone: isHigh ? "danger" : "" },
+      { label: "Critical Events", value: `<span class="num">${unassessed ? "—" : rep.total_conflicts}</span>`, note: unassessed ? "not evaluated" : "Near-miss incidents flagged" },
       { label: "Closest TTC", value: `<span class="num">${minTtc !== null ? minTtc + " s" : "—"}</span>`, note: "Danger below 1.5 s", tone: minTtc !== null && minTtc < 1.5 ? "danger" : "" },
       { label: "Peak Closing Speed", value: `<span class="num">${maxClosing !== null ? maxClosing + " km/h" : "—"}</span>`, note: rep.analysis_seconds ? `Analyzed in ${rep.analysis_seconds} s` : `${rep.vehicles_analyzed} road users` },
     ];
@@ -1410,7 +1412,7 @@ export function renderUpload(root) {
             <div>
               ${sectionHead("Primary Risk Drivers (TreeSHAP)", "Features pushing surrogate conflict score upward")}
               <div class="shap-bar-list">
-                ${factorBars || `<div class="shap-item" style="color:var(--muted);font-size:13px">No conflict exceeded the alert threshold — nominal driving behavior.</div>`}
+                ${factorBars || `<div class="shap-item" style="color:var(--muted);font-size:13px">${esc(unassessed || "No assessed moment exceeded the alert threshold.")}</div>`}
               </div>
             </div>
 
@@ -1680,12 +1682,14 @@ export function renderUpload(root) {
       }
       try {
         const b = await apiRequest(`/api/report?job_id=${encodeURIComponent(baseId)}`);
-        const bScore = b.surrogate_conflict_score ?? b.accident_probability ?? 0;
-        const dRisk = +(peakConflictScore - bScore).toFixed(1);
-        const dConf = (rep.total_conflicts ?? 0) - (b.total_conflicts ?? 0);
+        const bScore = b.surrogate_conflict_score ?? b.accident_probability ?? null;
+        const comparable = peakConflictScore != null && bScore != null;
+        const dRisk = comparable ? +(peakConflictScore - bScore).toFixed(1) : null;
+        const dConf = comparable ? (rep.total_conflicts ?? 0) - (b.total_conflicts ?? 0) : null;
         const dDrac = +((evt.max_drac_ms2 ?? 0) - (b.evt_metrics?.max_drac_ms2 ?? 0)).toFixed(2);
         const dEvt = +((evt.severe_tail_rate_per_hr ?? 0) - (b.evt_metrics?.severe_tail_rate_per_hr ?? 0)).toFixed(1);
         const fmtDelta = (val, unit = "") => {
+          if (val == null || !comparable) return "not evaluated";
           const sign = val > 0 ? "+" : "";
           const cls = val < 0 ? "var(--good-ink)" : val > 0 ? "var(--high)" : "var(--muted)";
           return `<span style="color:${cls}">${sign}${val}${unit}</span>`;

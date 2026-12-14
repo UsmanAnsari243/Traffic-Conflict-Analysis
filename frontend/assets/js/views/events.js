@@ -1,6 +1,6 @@
 // Event explorer view — trajectory paths, velocity braking traces, TreeSHAP factor breakdown,
 // and explicit distinction between Event Window Min TTC vs Instantaneous Frame TTC + Measurement Confidence / Uncertainty (±m).
-import { scene, config, fmtTtc, capitalize, eventsOf, isRealVideoMode, calibrationDiagnostics } from "../data.js";
+import { scene, config, fmtTtc, capitalize, eventsOf, isRealVideoMode, calibrationDiagnostics, notEvaluatedReason } from "../data.js";
 import { render, chartColors as C, chartFont } from "../charts.js";
 import { pageHead, kpis, chartPanel, sectionHead, pill, esc, upgradeAllControls } from "./ui.js";
 
@@ -58,8 +58,8 @@ export function renderEvents(root) {
   if (!events.length) {
       root.innerHTML =
       pageHead("Event Explorer", `${esc(label)}`) +
-      `<div class="empty" role="status"><p style="font-weight:600;color:var(--ink)">No conflict events were flagged by this analysis.</p>
-       <p style="margin:6px 0 14px;color:var(--muted)">This means no event met the configured alert criteria; it does not establish that the footage is conflict-free.</p>
+      `<div class="empty" role="status"><p style="font-weight:600;color:var(--ink)">${notEvaluatedReason() ? "This clip was not evaluated." : "No conflict events were flagged by this analysis."}</p>
+       <p style="margin:6px 0 14px;color:var(--muted)">${esc(notEvaluatedReason() || "This means no event met the configured alert criteria; it does not establish that the footage is conflict-free.")}</p>
        <a class="btn btn-secondary btn-sm" href="#/overview">Return to Overview</a></div>`;
     return;
   }

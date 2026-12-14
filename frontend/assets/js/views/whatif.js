@@ -1,5 +1,5 @@
 // What-if analysis view — would a small change have defused the conflict?
-import { whatifOf, scene, config, isRealVideoMode, overviewOf } from "../data.js";
+import { whatifOf, scene, config, isRealVideoMode, overviewOf, notEvaluatedReason } from "../data.js";
 import { render, dumbbell, barList } from "../charts.js";
 import { pageHead, kpis, chartPanel, sectionHead, callout, esc, pill, meter, searchInput, enhanceTable } from "./ui.js";
 
@@ -26,7 +26,9 @@ export function renderWhatif(root) {
     if (isRealVideoMode() && (!ov || !ov.n)) {
       root.innerHTML =
         pageHead("What-If Mitigations", sub) +
-        callout("<b>No Counterfactual Interventions Required (0 Conflicts Flagged):</b> Every road user in this real video audit remained below the conflict risk alert threshold.");
+        callout(notEvaluatedReason()
+          ? `<b>This clip was not evaluated.</b> ${esc(notEvaluatedReason())}`
+          : "<b>No counterfactuals (0 conflicts flagged):</b> no assessed moment reached the conflict risk alert threshold.");
       return;
     }
     root.innerHTML = pageHead("What-If Mitigations", sub) +

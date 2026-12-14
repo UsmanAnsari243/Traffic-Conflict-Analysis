@@ -1,5 +1,5 @@
 // Hotspots view — where on the road conflicts (or corridor track exposure for 0-conflict SAFE videos) pile up.
-import { hotspotsOf, scene, fmtInt, isRealVideoMode, calibrationDiagnostics } from "../data.js";
+import { hotspotsOf, scene, fmtInt, isRealVideoMode, calibrationDiagnostics, notEvaluatedReason } from "../data.js";
 import { render, barList, hotspotMap } from "../charts.js";
 import { pageHead, kpis, chartPanel, callout, esc } from "./ui.js";
 
@@ -11,7 +11,7 @@ export function renderHotspots(root) {
   const label = sc ? sc.label : "";
   const isTrackExposure = h?.mode === "corridor_track_exposure";
   const sub = isTrackExposure
-    ? `${esc(label)} — spatial vehicle corridor density (0 conflicts detected)`
+    ? `${esc(label)} — spatial vehicle corridor density (${notEvaluatedReason() ? "clip not evaluated" : "0 conflicts detected"})`
     : `${esc(label)} — where on the road conflicts pile up`;
 
   if (!sc) {
@@ -41,7 +41,7 @@ export function renderHotspots(root) {
     {
       label: isTrackExposure ? "Track samples mapped" : "Conflicts mapped",
       value: `<span class="num">${fmtInt(h.total)}</span>`,
-      note: isTrackExposure ? "0 conflicts (safe corridor flow)" : "placed on the road",
+      note: isTrackExposure ? (notEvaluatedReason() ? "not evaluated" : "0 conflicts flagged") : "placed on the road",
     },
     {
       label: isTrackExposure ? "Busiest corridor cell" : "Busiest spot",
@@ -61,7 +61,9 @@ export function renderHotspots(root) {
   ];
 
   const safeBanner = isTrackExposure
-    ? callout("<b>0 Near-Miss Conflicts Flagged (SAFE):</b> Because no conflict events occurred in this video, the map truthfully displays actual tracked road-user spatial presence and corridor occupancy rather than synthetic conflicts.")
+    ? callout(notEvaluatedReason()
+        ? `<b>Not evaluated:</b> ${esc(notEvaluatedReason())} The map shows only where road users were tracked.`
+        : "<b>0 near-miss conflicts flagged:</b> the map shows where road users were tracked, not conflicts.")
     : "";
 
   const mapPanel = chartPanel({

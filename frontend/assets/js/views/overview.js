@@ -1,6 +1,6 @@
 // Overview view — high-level risk posture, calibration & uncertainty diagnostics,
 // temporal/typology breakdown, and top conflicts.
-import { overviewOf, scene, config, fmtInt, fmtTtc, capitalize, isRealVideoMode, dataSource, calibrationDiagnostics } from "../data.js";
+import { overviewOf, scene, config, fmtInt, fmtTtc, capitalize, isRealVideoMode, dataSource, calibrationDiagnostics, notEvaluatedReason } from "../data.js";
 import { render, stackedRisk, barList, histogram, chartColors as C } from "../charts.js";
 import { pageHead, callout, kpis, chartPanel, sectionHead, pill, meter, esc, searchInput, enhanceTable, cleanDisplayName } from "./ui.js";
 
@@ -84,17 +84,21 @@ export function renderOverview(root) {
   if (!ov.n) {
     const durNote = ov.duration_s ? `${ov.duration_s} s clip` : `${fmtInt(ov.minutes)} min`;
     const safePeakScore = ov.surrogate_conflict_score ?? ov.peak_risk;
+    const unassessed = notEvaluatedReason();
+    const partialNote = ds.assessment?.status === "partial" ? ` ${ds.assessment.reason}` : "";
     const safeKpis = [
-      { label: "Overall Safety Rating", value: `<span class="num">${esc(ov.overall_rating || "NOT RATED")}</span>`, note: "0 near-miss conflicts flagged" },
+      { label: "Overall Safety Rating", value: `<span class="num">${esc(ov.overall_rating || "NOT RATED")}</span>`, note: unassessed || "0 near-miss conflicts flagged" },
       { label: "Road Users Tracked", value: `<span class="num">${fmtInt(ov.vehicles)}</span>`, note: `Analyzed across ${durNote}` },
       { label: "Peak Conflict Risk", value: `<span class="num">${safePeakScore == null ? "—" : `${safePeakScore}%`}</span>`, note: "surrogate conflict score; not a crash probability" },
       { label: "Baseline Uncertainty", value: `<span class="num">${diag?.baseline_uncertainty_m != null ? `±${diag.baseline_uncertainty_m} m` : "Not measured"}</span>`, note: diag?.calibration_status || "Calibration not reported" },
     ];
     root.innerHTML =
-      pageHead("Overview", `${esc(label)} — 0 conflicts detected (${fmtInt(ov.vehicles)} vehicles tracked)`) +
+      pageHead("Overview", unassessed ? `${esc(label)} — not evaluated` : `${esc(label)} — 0 conflicts detected (${fmtInt(ov.vehicles)} vehicles tracked)`) +
       kpis(safeKpis, 0) +
       diagHtml +
-      callout(`Every tracked vehicle maintained safe separation in this footage — 0 near-miss conflicts exceeded the surrogate safety threshold. Inspect Spatial Hotspots to view the tracked vehicle corridor exposure. <a href="#/hotspots" class="btn btn-secondary btn-sm" style="margin-left:8px;vertical-align:middle">Inspect Spatial Hotspots</a>`);
+      callout(unassessed
+        ? `<b>This clip was not evaluated.</b> ${esc(unassessed)} No safety rating or risk score is given.`
+        : `No conflict was flagged: no assessed moment reached the surrogate alert threshold. This does not establish that the footage is conflict-free.${esc(partialNote)} <a href="#/hotspots" class="btn btn-secondary btn-sm" style="margin-left:8px;vertical-align:middle">Inspect Spatial Hotspots</a>`);
     return;
   }
 
@@ -102,7 +106,8 @@ export function renderOverview(root) {
   const timeDesc = realVideo && ov.duration_s
     ? `${ov.duration_s} s footage (${fmtInt(ov.vehicles)} road users)`
     : `${fmtInt(ov.minutes)} min (${fmtInt(ov.vehicles)} vehicles)`;
-  const sub = `${esc(label)} — <span class="num">${fmtInt(n)}</span> conflict event${n === 1 ? "" : "s"} in ${timeDesc}`;
+  const partial = ds.assessment?.status === "partial" ? `. Partial assessment: ${esc(ds.assessment.reason)}` : "";
+  const sub = `${esc(label)} — <span class="num">${fmtInt(n)}</span> conflict event${n === 1 ? "" : "s"} in ${timeDesc}${partial}`;
 
   const per1k = ((n * 1000) / Math.max(ov.vehicles || 0, 1)).toFixed(1);
   const kpiItems = [

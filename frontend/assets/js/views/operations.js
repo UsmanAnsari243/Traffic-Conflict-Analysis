@@ -16,7 +16,9 @@ export function renderOperations(root) {
 
   const queues = inter.queues_and_congestion || {};
   // a missing source object means "not measured", not zero
-  const known = (value, format = (v) => `${v}`) => (value == null ? "—" : format(value));
+  // with no road user at all, zero flow or congestion is not a measurement
+  const nobody = dataSource().vehicles_analyzed === 0;
+  const known = (value, format = (v) => `${v}`) => (value == null || nobody ? "—" : format(value));
   const curKpis = [
     { label: "Analyzed Users", value: known(vol.total_road_users ?? vol.total_users ?? curRep.vehicles_analyzed), note: `${known(vol.vru_count)} VRUs | Flow ${known(vol.hourly_flow_rate)} veh/h` },
     { label: "V85 Speed", value: `${spd.p85_v85 ?? "—"} km/h`, note: `Median V50: ${spd.median_v50 ?? "—"} km/h` },

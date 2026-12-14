@@ -78,12 +78,12 @@ export async function renderCompare(root) {
 
   const kpiItems = per.slice(0, 4).map((p) => ({
     label: p.name,
-    value: `<span class="num">${fmtInt(p.events)}</span>`,
+    value: `<span class="num">${p.rating === "NOT EVALUATED" ? "—" : fmtInt(p.events)}</span>`,
     note: `${p.high == null ? "" : `${fmtInt(p.high)} high-risk | `}Peak ${p.peak_risk == null ? "—" : `${p.peak_risk}%`} (${p.rating || "AUDIT"})`,
   }));
 
   const activeBanner = realVideo
-    ? callout(`<b>Comparing Analyzed Real Footage:</b> Active clip <b>${esc(cleanDisplayName(ds.video_filename || ds.job_id))}</b> (${fmtInt(ds.total_conflicts)} conflicts, ${ds.accident_probability == null ? "unreported" : `${ds.accident_probability}%`} peak risk) alongside ${runs.length} real video audit${runs.length === 1 ? "" : "s"}. Click any card or table row to inspect it in Overview.`)
+    ? callout(`<b>Comparing Analyzed Real Footage:</b> Active clip <b>${esc(cleanDisplayName(ds.video_filename || ds.job_id))}</b> (${ds.assessment?.status === "not_evaluated" ? "not evaluated" : `${fmtInt(ds.total_conflicts)} conflicts, ${ds.accident_probability == null ? "unreported" : `${ds.accident_probability}%`} peak risk`}) alongside ${runs.length} real video audit${runs.length === 1 ? "" : "s"}. Click any card or table row to inspect it in Overview.`)
     : "";
 
   const stacked = hasLevels ? chartPanel({
@@ -115,7 +115,7 @@ export async function renderCompare(root) {
         <td>${esc(r.rating || "AUDIT")}</td>
         <td class="num">${r.vehicles == null ? "—" : fmtInt(r.vehicles)}</td>
         <td class="num">${esc(r.duration_s)} s</td>
-        <td class="num">${fmtInt(r.events)}</td>
+        <td class="num">${r.rating === "NOT EVALUATED" ? "not evaluated" : fmtInt(r.events)}</td>
         <td class="num">${r.high == null ? "—" : fmtInt(r.high)}</td>
         <td class="num">${r.medium == null ? "—" : fmtInt(r.medium)}</td>
         <td class="num">${r.peak_risk == null ? "—" : Math.round(r.peak_risk) + "%"}</td>

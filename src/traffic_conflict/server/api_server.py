@@ -43,6 +43,7 @@ from traffic_conflict.pipeline.stream import LiveConflictDetector
 from traffic_conflict.risk.evt import enrich_safety_indicators, evt_safety_summary
 from traffic_conflict.risk.features import FEATURES, add_features, ensure_feature_columns
 from traffic_conflict.risk.scorer import MLScorer, kinematic_adjust, model_metadata_mismatch, risk_tier, rule_components, rule_score, tier_thresholds
+from traffic_conflict.server.assessment import NOT_EVALUATED, assess, assessment_of, without_unassessed_scores
 from traffic_conflict.server.routes_platform import handle_v1_delete, handle_v1_get, handle_v1_post
 from traffic_conflict.server.security import (
     SlidingWindowRateLimiter,
@@ -497,6 +498,11 @@ def _label(tid: int) -> str:
 
 
 def _get_report(job_id: str) -> dict[str, Any] | None:
+    found = _stored_report(job_id)
+    return None if found is None else without_unassessed_scores(found)
+
+
+def _stored_report(job_id: str) -> dict[str, Any] | None:
     safe_id = "".join(c for c in str(job_id) if c.isalnum() or c in "_-")
     with _STATE_LOCK:
         for key in (job_id, safe_id):       # aliases resolve to the sanitised key and add no entry
@@ -589,7 +595,7 @@ def _list_recent_jobs(limit: int = 12) -> list[dict[str, Any]]:
     if out_root.is_dir():
         for rep_file in sorted(out_root.glob("*/report.json"), key=lambda p: p.stat().st_mtime, reverse=True):
             try:
-                rep = json.loads(rep_file.read_text(encoding="utf-8"))
+                rep = without_unassessed_scores(json.loads(rep_file.read_text(encoding="utf-8")))
                 jid = str(rep.get("job_id") or rep_file.parent.name)
                 items[jid] = {
                     "job_id": jid,
@@ -597,6 +603,7 @@ def _list_recent_jobs(limit: int = 12) -> list[dict[str, Any]]:
                     "video_filename": rep.get("video_filename", jid),
                     "accident_probability": rep.get("accident_probability"),
                     "overall_rating": rep.get("overall_rating"),
+                    "assessment": assessment_of(rep),
                     "total_conflicts": rep.get("total_conflicts", 0),
                     "video_duration_s": rep.get("video_duration_s", 0.0),
                     "analysis_seconds": rep.get("analysis_seconds"),
@@ -1026,6 +1033,11 @@ def _build_report_dict(
     elif peak_risk >= th["low"]:
         level = "LOW RISK"
 
+    road_users = traj[traj.track_id != EGO_TRACK_ID].track_id.nunique() if len(traj) else 0
+    assessment = assess(road_users, pairs, n_events)
+    if assessment["status"] == "not_evaluated":
+        level, peak_risk = NOT_EVALUATED, None
+
     event_list = []
     if n_events:
         for r in events.sort_values("risk_peak", ascending=False).itertuples():
@@ -1107,8 +1119,9 @@ def _build_report_dict(
             "is_synthetic": False,
             "job_id": job_id,
         },
-        "accident_probability": round(peak_risk, 1),
-        "surrogate_conflict_score": round(peak_risk, 1),
+        "accident_probability": None if peak_risk is None else round(peak_risk, 1),
+        "surrogate_conflict_score": None if peak_risk is None else round(peak_risk, 1),
+        "assessment": assessment,
         "score_semantics": "calibrated_surrogate_conflict_score",
         "overall_rating": level,
         "total_conflicts": n_events,
@@ -1152,7 +1165,9 @@ def _build_report_dict(
     )
     base_report["calibration_diagnostics"] = compute_calibration_diagnostics(base_report)
     try:
-        record_audit_history(base_report, camera_id=cam_id_str, intersection_id=int_id_str)
+        # an unassessed clip must not enter the trends as time observed with no conflicts
+        if assessment["status"] != "not_evaluated":
+            record_audit_history(base_report, camera_id=cam_id_str, intersection_id=int_id_str)
     except Exception:
         pass
     return base_report
@@ -1171,13 +1186,16 @@ def _md_value(value: Any) -> Any:
 
 def generate_markdown_report(report: dict[str, Any]) -> str:
     """Format safety analysis results into an official engineering audit report."""
+    report = without_unassessed_scores(report)
+    assessment = assessment_of(report)
+    assessed = assessment["status"] != "not_evaluated"
     job_id = report.get("job_id", "N/A")
     filename = report.get("video_filename", "N/A")
-    risk = report.get("surrogate_conflict_score", report.get("accident_probability", 0.0))
-    rating = report.get("overall_rating", "SAFE")
-    total_conflicts = report.get("total_conflicts", 0)
-    vehicles = report.get("vehicles_analyzed", 0)
-    duration = report.get("video_duration_s", 0.0)
+    risk = report.get("surrogate_conflict_score", report.get("accident_probability"))
+    rating = report.get("overall_rating") or "NOT RATED"
+    total_conflicts = report.get("total_conflicts", "—")
+    vehicles = report.get("vehicles_analyzed", "—")
+    duration = report.get("video_duration_s", "—")
     events = report.get("events", [])
     factors = report.get("primary_factors", [])
     interventions = report.get("interventions", [])
@@ -1195,29 +1213,34 @@ def generate_markdown_report(report: dict[str, Any]) -> str:
     cls_summary = ", ".join(f"{v} {k}" for k, v in cls_mix.items()) if cls_mix else "N/A"
     med_hw = hw.get("median_headway_s")
     med_hw_str = f"{med_hw} s" if med_hw is not None else "—"
+    score_text = f"{risk}%" if risk is not None else "not evaluated" if not assessed else "not reported"
+
+    def measured(value):
+        return value if assessed and value is not None else "—"
 
     lines = [
         "# 🚦 Traffic Conflict Analysis — Executive Safety Audit Report",
         "",
         f"**Report ID:** `{job_id}`  ",
         f"**Source Footage / Scenario:** `{filename}`  ",
-        f"**Overall Assessment:** **{rating}** ({risk}% Peak Surrogate Conflict Score)  ",
+        f"**Overall Assessment:** **{rating}**" + (f" ({score_text} Peak Surrogate Conflict Score)" if assessed else "") + "  ",
+        *([f"**Assessment note:** {assessment['reason']}  "] if assessment["reason"] else []),
         f"**Audit Status:** Completed — Automated AI Safety Inspection  ",
         "",
         "---",
         "",
         "## 1. Executive Summary",
         "",
-        f"- **Peak Surrogate Conflict Score:** {risk}%",
+        f"- **Peak Surrogate Conflict Score:** {score_text}",
         f"- **Safety Classification Level:** {rating}",
-        f"- **Total Near-Miss Conflicts Flagged:** {total_conflicts}",
+        f"- **Total Near-Miss Conflicts Flagged:** {total_conflicts if assessed else 'not evaluated'}",
         f"- **Total Interacting Vehicles Analyzed:** {vehicles} ({cls_summary})",
         f"- **Footage Duration Evaluated:** {duration} s",
-        f"- **Peak DRAC:** {evt.get('max_drac_ms2', 0.0)} m/s² | **Min MTTC:** {evt.get('min_mttc_s') if evt.get('min_mttc_s') is not None else '—'} s | **Min PSD:** {evt.get('min_psd') if evt.get('min_psd') is not None else '—'}",
-        f"- **Peak Collision Impulse (Delta-V):** {evt.get('peak_delta_v_kmh', 0.0)} km/h | **VRU Incidents:** {evt.get('vru_events', 0)} | **EVT Severe Tail Rate:** {evt.get('severe_tail_rate_per_hr', 0.0)} / hr",
-        f"- **Traffic Flow & Speeds:** {vol.get('hourly_flow_rate', 0.0)} veh/hr (`hourly_flow_rate`) | **V85 Speed (`p85_v85`):** {_md_value(spd.get('p85_v85'))} km/h | **V50:** {_md_value(spd.get('median_v50'))} km/h | **Speeding:** {spd.get('speeding_count', 0)} (limit {spd.get('speed_limit_kmh', 50.0)} km/h)",
-        f"- **Headway & Exposure:** **Tailgating (`tailgating_events`):** {hw.get('tailgating_events', 0)} (median headway {med_hw_str}) | **Conflicts per 1k Vehicles (`conflicts_per_1k_vehicles`):** {exp.get('conflicts_per_1k_vehicles', 0.0)}",
-        f"- **Compliance Violations:** Total {comp.get('total_violations', 0)} — wrong-way: {comp_counts.get('wrong_way', 0)}, hard braking: {comp_counts.get('hard_braking', 0)}, crosswalk non-yield: {comp_counts.get('crosswalk_non_yield', 0)}, rolling stops: {comp_counts.get('rolling_stops', 0)}",
+        f"- **Peak DRAC:** {measured(evt.get('max_drac_ms2'))} m/s² | **Min MTTC:** {evt.get('min_mttc_s') if evt.get('min_mttc_s') is not None else '—'} s | **Min PSD:** {evt.get('min_psd') if evt.get('min_psd') is not None else '—'}",
+        f"- **Peak Collision Impulse (Delta-V):** {measured(evt.get('peak_delta_v_kmh'))} km/h | **VRU Incidents:** {measured(evt.get('vru_events'))} | **EVT Severe Tail Rate:** {measured(evt.get('severe_tail_rate_per_hr'))} / hr",
+        f"- **Traffic Flow & Speeds:** {measured(vol.get('hourly_flow_rate'))} veh/hr (`hourly_flow_rate`) | **V85 Speed (`p85_v85`):** {_md_value(spd.get('p85_v85'))} km/h | **V50:** {_md_value(spd.get('median_v50'))} km/h | **Speeding:** {measured(spd.get('speeding_count'))} (limit {spd.get('speed_limit_kmh', 50.0)} km/h)",
+        f"- **Headway & Exposure:** **Tailgating (`tailgating_events`):** {measured(hw.get('tailgating_events'))} (median headway {med_hw_str}) | **Conflicts per 1k Vehicles (`conflicts_per_1k_vehicles`):** {measured(exp.get('conflicts_per_1k_vehicles'))}",
+        f"- **Compliance Violations:** Total {measured(comp.get('total_violations'))} — wrong-way: {measured(comp_counts.get('wrong_way'))}, hard braking: {measured(comp_counts.get('hard_braking'))}, crosswalk non-yield: {measured(comp_counts.get('crosswalk_non_yield'))}, rolling stops: {measured(comp_counts.get('rolling_stops'))}",
         "",
         "---",
         "",

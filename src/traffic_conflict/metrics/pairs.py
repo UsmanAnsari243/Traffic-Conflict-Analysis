@@ -16,6 +16,10 @@ from .ttc import (
     ttc_uncertainty_2d,
 )
 
+# Pair states whose distance or motion could not be measured. Parked and opposing-carriageway pairs were
+# measured and found not to be conflicts, so they are not listed.
+UNMEASURABLE_PAIR_STATES = ("out_of_range", "geometrically_inconsistent", "horizon_compressed")
+
 OPTIONAL_TRAJ_COLS = (
     "display_id",
     "range_m",

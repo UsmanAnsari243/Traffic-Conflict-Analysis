@@ -79,7 +79,7 @@ const PILL_ICONS = {
 
 export function pill(level, text) {
   const l = String(level || "").toLowerCase();
-  const cls = l.includes("high") || l.includes("crit") ? "high" : l.includes("medium") || l.includes("warn") ? "medium" : l.includes("info") ? "info" : "good";
+  const cls = l.includes("high") || l.includes("crit") ? "high" : l.includes("medium") || l.includes("warn") ? "medium" : l.includes("info") || l.startsWith("not") ? "info" : "good";
   return `<span class="pill ${cls}">${PILL_ICONS[cls] || ""}${esc(text)}</span>`;
 }
 

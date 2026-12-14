@@ -24,6 +24,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from traffic_conflict.server.assessment import assessment_of, without_unassessed_scores
+
 ROOT = Path(__file__).resolve().parents[3]
 OUT_ROOT = ROOT / "outputs"
 DEFAULT_DASHBOARD_PATH = ROOT / "frontend" / "data" / "dashboard.json"
@@ -354,6 +356,8 @@ def convert_video_report_to_studio_dashboard(
         except Exception:
             baseline_dashboard = None
 
+    report = without_unassessed_scores(report)
+    assessment = assessment_of(report)
     job_id = str(report.get("job_id") or "real_video_audit")
     scene_id = job_id
     video_filename = str(report.get("video_filename") or job_id)
@@ -602,7 +606,7 @@ def convert_video_report_to_studio_dashboard(
     n_danger = sum(1 for v in ttc_vals if v < TTC_DANGER)
     closest_ttc = round(min(ttc_vals), 2) if ttc_vals else None
     risk_vals = [e["peak_risk"] for e in studio_events]
-    median_risk = round(float(np.median(risk_vals)), 0) if risk_vals else 0.0
+    median_risk = round(float(np.median(risk_vals)), 0) if risk_vals else None
 
     type_counts: dict[str, int] = {}
     for e in studio_events:
@@ -662,6 +666,7 @@ def convert_video_report_to_studio_dashboard(
         "conflicts_per_min": round(n_events / max(duration_s / 60.0, 0.1), 1),
         "closest_ttc": closest_ttc,
         "median_risk": median_risk,
+        "assessment": assessment,
         "peak_risk": _rnd(report.get("surrogate_conflict_score", report.get("accident_probability")), 1),
         "surrogate_conflict_score": _rnd(report.get("surrogate_conflict_score", report.get("accident_probability")), 1),
         "accident_probability": _rnd(report.get("accident_probability", report.get("surrogate_conflict_score")), 1),
@@ -849,6 +854,7 @@ def convert_video_report_to_studio_dashboard(
 
     for rep_item, is_lead in [(report, True)] + [(o, False) for o in other_reports]:
         oid = str(rep_item.get("job_id") or "video")
+        rep_item = without_unassessed_scores(rep_item)
         oname = _clean_display_name(str(rep_item.get("video_filename") or oid))
         oevs = rep_item.get("events") or []
         on_ev = int(n_events if is_lead else (rep_item.get("total_conflicts") if rep_item.get("total_conflicts") is not None else len(oevs)))
@@ -863,7 +869,7 @@ def convert_video_report_to_studio_dashboard(
                 if str(x.get("risk_level") or "").lower().startswith("high")
                 or float(x.get("risk_score") or x.get("risk_peak") or 0.0) >= LEVEL_CUTS["high"]
             )
-            omed = round(float(np.median(orisks)), 0) if orisks else round(float(rep_item.get("accident_probability") or 0.0), 0)
+            omed = round(float(np.median(orisks)), 0) if orisks else _rnd(rep_item.get("accident_probability"), 0)
 
         per_scenario.append({
             "scenario": oid,
@@ -872,7 +878,7 @@ def convert_video_report_to_studio_dashboard(
             "events": float(on_ev),
             "high": float(on_hi),
             "medium": float(max(0, on_ev - on_hi)),
-            "median_risk": float(omed),
+            "median_risk": None if omed is None else float(omed),
             "runs": 1,
             "peak_risk": _rnd(rep_item.get("accident_probability"), 1),
             "rating": str(rep_item.get("overall_rating") or "NOT RATED"),
@@ -960,6 +966,7 @@ def convert_video_report_to_studio_dashboard(
         "vehicles_analyzed": vehicles_analyzed,
         "annotated_video_url": report.get("annotated_video_url") or f"/outputs/{job_id}/annotated.mp4",
         "calibration_diagnostics": calib_diag,
+        "assessment": assessment,
     }
 
     kpis_block = {

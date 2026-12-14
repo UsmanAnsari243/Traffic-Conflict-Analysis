@@ -272,7 +272,8 @@ export async function refreshStudioVideoList() {
       const jid = j.job_id || "";
       const name = cleanDisplayName(j.video_filename || jid);
       const nConf = j.total_conflicts ?? 0;
-      return `<option value="${esc(jid)}">${esc(name)} (${nConf} conflict${nConf === 1 ? "" : "s"})</option>`;
+      const found = j.assessment?.status === "not_evaluated" ? "not evaluated" : `${nConf} conflict${nConf === 1 ? "" : "s"}`;
+      return `<option value="${esc(jid)}">${esc(name)} (${found})</option>`;
     }),
   ].join("");
 

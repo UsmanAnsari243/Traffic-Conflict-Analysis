@@ -529,7 +529,7 @@ export function renderLive(root) {
             </thead>
             <tbody>
               ${tracksList.slice(0, 10).map((t) => {
-                const lvl = String(t.level || "safe").toLowerCase();
+                const lvl = String(t.level || "not_evaluated").toLowerCase();
                 const spd = Number(t.speed_kmh || 0) < 2.0 ? "0 km/h" : `${Math.round(Number(t.speed_kmh))} km/h`;
                 const dist = Number(t.distance_m || 0) > 0 ? `${Number(t.distance_m).toFixed(1)} m` : "—";
                 const clsLabel = String(t.cls || "car").replace(/\b\w/g, (ch) => ch.toUpperCase());
@@ -538,7 +538,7 @@ export function renderLive(root) {
                   <td>${esc(clsLabel)}</td>
                   <td class="num">${esc(spd)}</td>
                   <td class="num">${esc(dist)}</td>
-                  <td>${pill(lvl, `${lvl.toUpperCase()} · ${Math.round(Number(t.risk || 0))}%`)}</td>
+                  <td>${t.risk == null ? pill("info", "not evaluated") : pill(lvl, `${lvl.toUpperCase()} · ${Math.round(Number(t.risk))}%`)}</td>
                 </tr>`;
               }).join("")}
             </tbody>

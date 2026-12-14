@@ -452,7 +452,7 @@ export function convertVideoReportToStudioDashboard(report, baselineDashboard = 
   const nDanger = ttcVals.filter((v) => v < TTC_DANGER).length;
   const closestTtc = ttcVals.length ? _rnd(Math.min(...ttcVals), 2) : null;
   const riskVals = studioEvents.map((e) => e.peak_risk).sort((a, b) => a - b);
-  const medianRisk = riskVals.length ? Math.round(riskVals[Math.floor(riskVals.length / 2)]) : 0;
+  const medianRisk = riskVals.length ? Math.round(riskVals[Math.floor(riskVals.length / 2)]) : null;
 
   const typeCounts = {};
   studioEvents.forEach((e) => {
@@ -734,6 +734,7 @@ export function convertVideoReportToStudioDashboard(report, baselineDashboard = 
     vehicles_analyzed: vehiclesAnalyzed,
     annotated_video_url: report.annotated_video_url || `/outputs/${jobId}/annotated.mp4`,
     calibration_diagnostics: calibDiag,
+    assessment: report.assessment || null,
   };
 
   return {
@@ -770,6 +771,11 @@ export function convertVideoReportToStudioDashboard(report, baselineDashboard = 
 export const data = () => state.data;
 export const dataSource = () => state.data?.data_source || { source_type: "real_video_workspace" };
 export const isRealVideoMode = () => dataSource().source_type === "real_video";
+// why the loaded clip has no result at all, or null when it was assessed
+export const notEvaluatedReason = () => {
+  const found = dataSource().assessment;
+  return found?.status === "not_evaluated" ? found.reason : null;
+};
 export const calibrationDiagnostics = () => state.data?.calibration_diagnostics || dataSource()?.calibration_diagnostics || null;
 export const scenes = () => (state.data ? state.data.scenes : []);
 export const sceneId = () => state.sceneId;

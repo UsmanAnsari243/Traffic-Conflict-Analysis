@@ -57,8 +57,8 @@ def record_audit_history(
         "exposure_rate_per_1k": rate_1k,
         "metrics": {
             "video_filename": report.get("video_filename", ""),
-            "accident_probability": report.get("accident_probability", 0.0),
-            "surrogate_conflict_score": report.get("surrogate_conflict_score", report.get("accident_probability", 0.0)),
+            "accident_probability": report.get("accident_probability"),
+            "surrogate_conflict_score": report.get("surrogate_conflict_score", report.get("accident_probability")),
             "score_semantics": report.get("score_semantics", "calibrated_surrogate_conflict_score"),
             "overall_rating": report.get("overall_rating", "NOT RATED"),
             "data_provenance": report.get("data_provenance", "not reported"),

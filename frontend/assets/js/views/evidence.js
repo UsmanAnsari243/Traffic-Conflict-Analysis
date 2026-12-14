@@ -1,6 +1,6 @@
 // Model evidence view — how well the risk score works on held-out simulations,
 // plus active Real Video Audit calibration, uncertainty, and SHAP driver evidence when loaded into Studio.
-import { evidence, isRealVideoMode, dataSource, calibrationDiagnostics } from "../data.js";
+import { evidence, isRealVideoMode, dataSource, calibrationDiagnostics, notEvaluatedReason } from "../data.js";
 import { render, barList } from "../charts.js";
 import { pageHead, callout, kpis, chartPanel, sectionHead, pill, esc, enhanceTable, cleanDisplayName, apiRequest, setButtonBusy, showToast } from "./ui.js";
 
@@ -34,7 +34,7 @@ function renderRealVideoEvidenceSection(realEv, diag, ds) {
             </div>`;
         }).join("")}
       </div>`
-    : `<p class="caption" style="margin-top:8px">No conflict events exceeded the alert threshold in this footage.</p>`;
+    : `<p class="caption" style="margin-top:8px">${esc(notEvaluatedReason() || "No conflict events exceeded the alert threshold in this footage.")}</p>`;
 
   return `
     <section class="panel pad-lg" style="margin-bottom:20px">
@@ -67,7 +67,7 @@ function renderRealVideoEvidenceSection(realEv, diag, ds) {
         <div class="diag-card">
           <div class="diag-lbl">Audit Verdict (Surrogate Conflict Score)</div>
           <div class="diag-val num">${esc(rating)} (${score != null ? `${score}%` : "score not reported"})</div>
-          <div class="diag-sub">${realEv?.total_conflicts ?? ds?.total_conflicts ?? 0} conflict events flagged — surrogate score calibrated against synthetic conflict labels, not crashes</div>
+          <div class="diag-sub">${notEvaluatedReason() ? esc(notEvaluatedReason()) : `${realEv?.total_conflicts ?? ds?.total_conflicts ?? 0} conflict events flagged — surrogate score calibrated against synthetic conflict labels, not crashes`}</div>
         </div>
       </div>
       ${facHtml}

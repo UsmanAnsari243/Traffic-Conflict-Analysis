@@ -21,7 +21,7 @@ try:
 except ImportError:
     YOLO = None
 
-from ..metrics.pairs import build_pairs
+from ..metrics.pairs import UNMEASURABLE_PAIR_STATES, build_pairs
 from ..risk.evt import enrich_safety_indicators
 from ..risk.features import add_features
 from ..risk.scorer import MLScorer, kinematic_adjust, risk_tier, rule_score
@@ -59,6 +59,7 @@ _LOG = logging.getLogger(__name__)
 
 # BGR color palette
 COLORS = {
+    "not_evaluated": (170, 170, 170),  # Grey: nothing to compare against
     "safe": (80, 200, 100),       # Green
     "low": (0, 220, 255),         # Yellow/Amber
     "medium": (0, 150, 255),      # Orange
@@ -602,6 +603,7 @@ class LiveConflictDetector:
                 "parked": bool(speed < 0.35),
                 "risk_level": "safe",
                 "max_risk": 0.0,
+                "assessed": False,
             }
 
         # Clean stale tracks
@@ -684,9 +686,15 @@ class LiveConflictDetector:
                         "validity": p_val,
                     })
                 for tid in (id_a, id_b):
+                    if tid in active_vehicles and p_val not in UNMEASURABLE_PAIR_STATES:
+                        active_vehicles[tid]["assessed"] = True
                     if tid in active_vehicles and r > active_vehicles[tid]["max_risk"]:
                         active_vehicles[tid]["max_risk"] = r
                         active_vehicles[tid]["risk_level"] = level
+
+        for v in active_vehicles.values():
+            if not v["assessed"]:
+                v["risk_level"] = "not_evaluated"
 
         self.latest_tracks = sorted(
             [
@@ -702,12 +710,12 @@ class LiveConflictDetector:
                     "vy": round(float(v["vy"]), 2),
                     "heading": round(float(v["heading"]), 3),
                     "accel": round(float(v["accel"]), 2),
-                    "risk": round(float(v["max_risk"]), 1),
+                    "risk": round(float(v["max_risk"]), 1) if v["assessed"] else None,
                     "level": str(v["risk_level"]),
                 }
                 for tid, v in active_vehicles.items()
             ],
-            key=lambda x: (-x["risk"], x["distance_m"]),
+            key=lambda x: (-(x["risk"] or 0.0), x["distance_m"]),
         )
 
         # 3. Render HUD and Overlays on frame

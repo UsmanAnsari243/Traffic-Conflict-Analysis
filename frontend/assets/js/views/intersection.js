@@ -318,11 +318,12 @@ export function renderIntersection(root) {
     const exp = diag.exposure_rates || {};
     const matrix = diag.conflict_matrix || {};
 
+    const unassessed = (diag.volume_and_mix?.total_road_users ?? diag.volume_and_mix?.total_users) === 0;
     const kpiData = [
-      { label: "Safety Index (Non-Official)", value: `${saf.score ?? "—"}`, note: `${exp.high_risk_conflicts ?? 0} high-risk / ${exp.total_conflicts ?? 0} total conflicts` },
-      { label: "Operations Flow Index", value: `${opsI.score ?? "—"}`, note: `Congestion ${(q.congestion_index ?? 0).toFixed(2)} | Max queue ${q.max_queue_vehicles ?? 0}` },
+      { label: "Safety Index (Non-Official)", value: `${unassessed ? "—" : saf.score ?? "—"}`, note: unassessed ? "not evaluated: no road users detected" : `${exp.high_risk_conflicts ?? 0} high-risk / ${exp.total_conflicts ?? 0} total conflicts` },
+      { label: "Operations Flow Index", value: `${unassessed ? "—" : opsI.score ?? "—"}`, note: `Congestion ${(q.congestion_index ?? 0).toFixed(2)} | Max queue ${q.max_queue_vehicles ?? 0}` },
       { label: "Observed Road Users", value: `${vol.total_road_users ?? vol.total_users ?? 0}`, note: `VRUs: ${vol.vru_count ?? 0} | Duration ${diag.duration_s ?? 0}s` },
-      { label: "Conflict Exposure Rate", value: `${exp.conflicts_per_1k_vehicles ?? 0}`, note: "per 1,000 road users" },
+      { label: "Conflict Exposure Rate", value: `${unassessed ? "—" : exp.conflicts_per_1k_vehicles ?? 0}`, note: "per 1,000 road users" },
     ];
 
     const mvRows = (diag.movements || []).map((m) => `
