@@ -1816,10 +1816,13 @@ def tracks_to_trajectories(tracks: pd.DataFrame, H: np.ndarray, fps: float,
     traj["track_id"] = traj["track_id"].astype(int)
     traj["u"] = traj["u"] + off_x
     traj["v"] = traj["v"] + off_y
+    box_cols = [c for c in ("x1", "y1", "x2", "y2") if c in traj.columns]
+    for c in box_cols:
+        traj[c] = traj[c] + (off_x if c.startswith("x") else off_y)
     if EGO_TRACK_ID in prepared and info["ego_speed_known"]:
         info["ego_speed_kmh"] = round(float(traj.loc[traj.track_id == EGO_TRACK_ID, "speed"].median()) * 3.6, 1)
     extra_cols = [c for c in (["motion_regime", "parked", "range_m"] + UNCERTAINTY_COLUMNS) if c in traj.columns]
-    return traj[TRAJ_COLUMNS + extra_cols].reset_index(drop=True)
+    return traj[TRAJ_COLUMNS + box_cols + extra_cols].reset_index(drop=True)
 
 
 build_trajectories = tracks_to_trajectories

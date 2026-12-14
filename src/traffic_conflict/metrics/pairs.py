@@ -241,7 +241,10 @@ def build_pairs(traj: pd.DataFrame, max_dist: float = 30.0, radius: float = 2.5)
         rng = 0.5 * (p["range_m_a"].to_numpy(dtype=float) + p["range_m_b"].to_numpy(dtype=float))
         dist_from_ego = np.where(np.isfinite(rng), rng, dist_from_ego)
     box_iou = _bbox_iou_2d(p)
-    has_boxes = {"x1_a", "y1_a", "x2_a", "y2_a", "x1_b", "y1_b", "x2_b", "y2_b"} <= set(p.columns)
+    box_cols = [f"{c}_{side}" for c in ("x1", "y1", "x2", "y2") for side in ("a", "b")]
+    # per row: the synthetic host vehicle has no box, which is not the same as two boxes apart
+    has_boxes = (np.isfinite(p[box_cols].to_numpy(dtype=float)).all(axis=1)
+                 if set(box_cols) <= set(p.columns) else np.zeros(len(p), dtype=bool))
 
     hd_arr = p["heading_diff"].to_numpy(dtype=float)
     abs_lat_arr = np.abs(p["lat"].to_numpy(dtype=float))
@@ -359,7 +362,7 @@ def build_pairs(traj: pd.DataFrame, max_dist: float = 30.0, radius: float = 2.5)
         (p["measurement_validity_a"].astype(str).to_numpy() == "out_of_range")
         | (p["measurement_validity_b"].astype(str).to_numpy() == "out_of_range")
     ) if has_mv else np.zeros(len(p), dtype=bool)
-    non_touching = (box_iou < 0.02) if has_boxes else np.ones(len(p), dtype=bool)
+    non_touching = ~has_boxes | (box_iou < 0.02)
     unreliable_ego_target = (
         is_ego_pair
         & track_geom_inc
@@ -367,7 +370,7 @@ def build_pairs(traj: pd.DataFrame, max_dist: float = 30.0, radius: float = 2.5)
         & ((pair_conf < 0.58) | (dist_sigma >= 1.5))
     )
     geom_inconsistent = (
-        ((box_iou == 0.0) & (dist_arr < pair_radius * 0.9) & (dist_sigma > 1.5) if has_boxes else np.zeros(len(p), dtype=bool))
+        (has_boxes & (box_iou == 0.0) & (dist_arr < pair_radius * 0.9) & (dist_sigma > 1.5))
         | (track_geom_inc & (~is_ego_pair) & non_touching)
         | unreliable_ego_target
     )
