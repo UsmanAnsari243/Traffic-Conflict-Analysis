@@ -1467,6 +1467,8 @@ def tracks_to_trajectories(tracks: pd.DataFrame, H: np.ndarray, fps: float,
     if tracks.empty:
         return pd.DataFrame(columns=TRAJ_COLUMNS)
 
+    if "scene_id" in tracks.columns and tracks["scene_id"].nunique() > 1:
+        raise ValueError("tracks_to_trajectories takes one scene at a time: ids and camera motion are per scene")
     tracks = tracks.sort_values(["track_id", "frame"]).copy()
     w, h = frame_dims if frame_dims else (1280, 720)
     off_x = off_y = 0
