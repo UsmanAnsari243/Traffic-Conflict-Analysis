@@ -51,6 +51,21 @@ def _shown_source(source: str | int) -> str:
         return p.name
 
 
+def live_source_lost(cap_src: str | int, frames_read: int, frame_count: int) -> str | None:
+    """Why a failed read means the source is gone, or None for a video file that reached its end.
+
+    frames_read counts the current pass, so a looping file is checked on every pass: a decoder can keep
+    replaying what it had buffered from a file that has since been cut.
+    """
+    if not isinstance(cap_src, str) or cap_src.lower().startswith(("rtsp://", "rtsps://", "http://", "https://")):
+        return "The live source stopped delivering frames."
+    if not frames_read:
+        return "The video file can no longer be read."
+    if frames_read < 0.95 * frame_count:      # container frame counts are approximate
+        return "The video stopped before its end; the file may have been changed or removed."
+    return None
+
+
 class CameraSession:
     """Isolated processing worker for a single camera/stream with bounded stale-frame dropping."""
 
@@ -93,6 +108,7 @@ class CameraSession:
         self._source_fps: float = 0.0
 
         self._stop_event = threading.Event()
+        self._lost: str | None = None     # why the source stopped, if it did not simply end
         self._pause_event = threading.Event()
         self._frame_q: queue.Queue[tuple[int, float, np.ndarray] | tuple[int, float, float, np.ndarray]] = queue.Queue(maxsize=2)
         self._lock = threading.Lock()
@@ -266,6 +282,7 @@ class CameraSession:
             if np.isfinite(raw_fps) and 1.0 < raw_fps <= 240.0:
                 self._source_fps = raw_fps
             self._set_state("connected")
+            frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
             try:
                 while not self._stop_event.is_set() and under_cap():
                     if self._pause_event.is_set():
@@ -275,15 +292,16 @@ class CameraSession:
                     ok, frame = cap.read()
                     dec_ms = (time.perf_counter() - t_dec0) * 1000.0
                     if (not ok or frame is None or frame.size == 0):
-                        if is_file and self.loop_file and frame_idx > pass_start:
-                            step_dt = 1.0 / (self._source_fps if self._source_fps > 1.0 else 25.0)
-                            loop_time_offset = last_media_ts + step_dt
-                            last_raw_pos_s = -1.0
-                            pass_start = frame_idx
-                            if cap.set(cv2.CAP_PROP_POS_FRAMES, 0):
-                                continue
-                            self._set_state("failed", "This video cannot be rewound, so it cannot loop.")
                         if is_file:
+                            self._lost = live_source_lost(self.source, frame_idx - pass_start, frame_count)
+                            if self._lost is None and self.loop_file:
+                                step_dt = 1.0 / (self._source_fps if self._source_fps > 1.0 else 25.0)
+                                loop_time_offset = last_media_ts + step_dt
+                                last_raw_pos_s = -1.0
+                                pass_start = frame_idx
+                                if cap.set(cv2.CAP_PROP_POS_FRAMES, 0):
+                                    continue
+                                self._lost = "This video cannot be rewound, so it cannot loop."
                             break
                         self._set_state("reconnecting", "Stream frame read failed; reconnecting")
                         break

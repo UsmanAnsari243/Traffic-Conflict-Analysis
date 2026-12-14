@@ -38,6 +38,7 @@ from traffic_conflict.analytics.traffic_stats import compute_traffic_analytics
 from traffic_conflict.classification.conflict_types import classify, classify_subtype
 from traffic_conflict.explainability.explainer import RiskExplainer, _kinematic_override_reason, full_contributions
 from traffic_conflict.metrics.pairs import build_pairs
+from traffic_conflict.pipeline.camera_manager import live_source_lost as _live_source_lost
 from traffic_conflict.pipeline.run_pipeline import analyse
 from traffic_conflict.pipeline.stream import LiveConflictDetector
 from traffic_conflict.risk.evt import enrich_safety_indicators, evt_safety_summary
@@ -2136,6 +2137,7 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
             return self._send_json({"error": f"Unable to open live source: {source_raw}"}, status=503)
 
         fps_val = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
+        frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
         spec = resolve_profile_spec(mode)
         tracker_q = (query.get("tracker", [""])[0] or "").strip().lower()
         if tracker_q in ("bytetrack", "bytetrack.yaml"):
@@ -2194,6 +2196,8 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
 
         is_file_src = isinstance(cap_src, str) and not cap_src.lower().startswith(("rtsp://", "rtsps://", "http://", "https://"))
+        lost = None
+        frames_read = 0
         try:
             for frame_idx in itertools.count(1):
                 if max_frames is not None and frame_idx > max_frames:
@@ -2204,11 +2208,17 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
                     if my_gen != _LIVE_GEN:
                         break
                 ok, frame = cap.read()
-                if (not ok or frame is None) and loop_video and is_file_src:
-                    cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                    ok, frame = cap.read()
                 if not ok or frame is None:
-                    break
+                    lost = _live_source_lost(cap_src, frames_read, frame_count)
+                    if lost is None and loop_video and is_file_src:
+                        cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                        frames_read = 0
+                        ok, frame = cap.read()
+                        if not ok or frame is None:
+                            lost = _live_source_lost(cap_src, 0, frame_count)
+                    if not ok or frame is None:
+                        break
+                frames_read += 1
                 ts = frame_idx / max(fps_val, 1.0)
                 annotated, conflicts = detector.process_frame(frame, timestamp=ts)
                 ok_enc, jpg = cv2.imencode(".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
@@ -2274,11 +2284,16 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
                 self.wfile.flush()
         except (ConnectionResetError, BrokenPipeError, OSError):
             pass
+        except Exception:
+            _LOG.exception("live stream failed")
+            lost = "Processing the live source failed; see the server log."
         finally:
             cap.release()
             with _LIVE_LOCK:
                 if my_gen == _LIVE_GEN:
                     _LIVE_STATE["running"] = False
+                    if lost:
+                        _LIVE_STATE["error"] = lost
 
 
 def _compute_calibration_preview(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:

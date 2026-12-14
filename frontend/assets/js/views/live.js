@@ -3,6 +3,7 @@ import { pageHead, sectionHead, pill, esc, cleanDisplayName, apiRequest, setButt
 
 let _pollTimer = null;
 let _isStreaming = false;
+let _sawRunning = false;   // this viewer's stream has been reported running at least once
 let _activeRoot = null;
 let _unloadHandler = null;
 
@@ -270,6 +271,11 @@ export function renderLive(root) {
         apiRequest("/api/v1/warnings?limit=15"),
       ]);
       const cams = camR.cameras || [];
+      // the MJPEG <img> keeps its last frame when a camera fails, so say what happened
+      const shown = cams.find((c) => (c.camera_id || c.id) === viewedCamera);
+      if (shown && (shown.state || shown.status) === "failed") {
+        closeCameraView(`Camera ${viewedCamera} failed: ${shown.error || "see the server log"}`);
+      }
       if (camRegList) {
         camRegList.innerHTML = cams.length ? `
           <div class="table-wrap"><table class="data" aria-label="Registered multi-camera sources">
@@ -508,6 +514,14 @@ export function renderLive(root) {
     }
 
     const isRunning = data.running ?? data.active;
+    // an MJPEG <img> gets no event when the server ends the stream, so telemetry has to tell us
+    if (isRunning === true) _sawRunning = true;
+    else if (isRunning === false && _isStreaming && _sawRunning) {
+      const failed = Boolean(data.error);
+      stopLiveStream({ silent: true }).then(() => setIdleUi(root, failed ? "Offline" : "Ended", failed ? "high" : "info",
+        failed ? `Stream error: ${data.error}` : "The stream ended."));
+      return;
+    }
     if (data.error) {
       if (noteEl) {
         noteEl.style.display = "block";
@@ -629,6 +643,7 @@ export function renderLive(root) {
 
     await stopLiveStream({ silent: true });
     _isStreaming = true;
+    _sawRunning = false;
 
     if (startBtn) startBtn.disabled = true;
     if (stopBtn) stopBtn.disabled = false;
