@@ -73,3 +73,17 @@ def test_scene_features_are_labelled_by_the_stated_rules():
     first_low = int(f.index[f.ttc < 1.5][0])
     assert int(f.index[f.label == 1][0]) == first_low - 20
     assert f.ttc_capped.dtype == "float32"
+
+
+def test_loading_old_and_new_scene_files_together_leaves_no_blanks(tmp_path, monkeypatch):
+    """P6-4: one rebuilt scene beside older ones used to leave the older rows' newer features empty."""
+    from traffic_conflict.risk import dataset
+    from traffic_conflict.risk.features import EXTENDED_FEATURES
+
+    monkeypatch.setattr(dataset, "FEATURE_DIR", tmp_path)
+    dataset.save_scene("new", pd.DataFrame({c: [1.0] for c in EXTENDED_FEATURES}))
+    dataset.save_scene("old", pd.DataFrame({"ttc": [3.0], "speed_a": [1.0], "speed_b": [2.0], "lat": [-1.0]}))
+    loaded = dataset.load_features(["new", "old"])
+    assert loaded[EXTENDED_FEATURES].isna().sum().sum() == 0
+    old = loaded.iloc[1]
+    assert (old.ttc_capped, old.abs_lat, old.speed_max) == (3.0, 1.0, 2.0)

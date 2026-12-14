@@ -34,8 +34,9 @@ def save_scene(scene: str, f: pd.DataFrame):
 
 
 def load_features(scenes: list[str]) -> pd.DataFrame:
-    parts = [pd.read_parquet(FEATURE_DIR / f"{s}.parquet") for s in scenes if (FEATURE_DIR / f"{s}.parquet").exists()]
+    # filled file by file: after a concat an old file's missing columns exist but are empty, and would stay so
+    parts = [ensure_feature_columns(pd.read_parquet(FEATURE_DIR / f"{s}.parquet"), EXTENDED_FEATURES, copy=False)
+             for s in scenes if (FEATURE_DIR / f"{s}.parquet").exists()]
     if not parts:
         raise FileNotFoundError(f"no feature files for {scenes[:3]}... in {FEATURE_DIR}; run scripts/build_dataset.py")
-    df = pd.concat(parts, ignore_index=True)
-    return ensure_feature_columns(df, EXTENDED_FEATURES)
+    return pd.concat(parts, ignore_index=True)
