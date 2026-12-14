@@ -23,7 +23,7 @@ from ..storage.db import (
     upsert_camera,
 )
 from ..tracking.tracker import resolve_profile_spec
-from ..trajectory.calibration import detect_calibration_drift
+from ..trajectory.calibration import DriftMonitor
 from ..trajectory.motion import EGO_TRACK_ID
 from ..trajectory.predictor import predict_pair_interaction
 from .stream import LiveConflictDetector
@@ -119,7 +119,7 @@ class CameraSession:
 
         self._cap_thread: threading.Thread | None = None
         self._proc_thread: threading.Thread | None = None
-        self._ref_calib_frame: np.ndarray | None = None
+        self._drift: DriftMonitor | None = None
         self._warning_engine = WarningLifecycleEngine(
             camera_id=self.camera_id,
             intersection_id=self.intersection_id,
@@ -430,13 +430,12 @@ class CameraSession:
 
             if f_idx % stride != 0:
                 continue
-            if self._ref_calib_frame is None:
-                self._ref_calib_frame = frame.copy()
+            if self._drift is None:
+                self._drift = DriftMonitor(frame)
             elif f_idx % 150 == 0:
-                drift = detect_calibration_drift(self._ref_calib_frame, frame)
-                if drift.get("drift_detected"):
-                    with self._lock:
-                        self.status["calibration_drift"] = True
+                drifted = self._drift.check(frame)
+                with self._lock:
+                    self.status["calibration_drift"] = drifted
 
             t0 = time.perf_counter()
             frame_age_ms = max(0.0, (time.monotonic() - cap_ts) * 1000.0)

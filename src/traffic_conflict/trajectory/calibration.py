@@ -111,12 +111,22 @@ def detect_calibration_drift(
     *,
     shift_px_threshold: float = 12.0,
 ) -> dict[str, Any]:
-    """Detect persistent camera shift/zoom/tilt changes vs a fixed calibration reference frame."""
+    """Compare a frame with the calibration reference and say whether the camera itself moved.
+
+    Features in the upper band are tracked there and back, and one translation/rotation/zoom is fitted to them.
+    ``evaluated`` is False when the frames cannot be compared: blank, featureless, or with agreement only in a
+    small patch (one passing vehicle).
+    """
+    def unknown(reason):
+        return {"drift_detected": False, "evaluated": False, "median_shift_px": None, "confidence": 0.0,
+                "reason": reason}
+
     if ref_frame is None or cur_frame is None or ref_frame.size == 0 or cur_frame.size == 0:
-        return {"drift_detected": False, "median_shift_px": 0.0, "confidence": 0.0, "reason": "empty_frame"}
+        return unknown("empty_frame")
     if ref_frame.shape[:2] != cur_frame.shape[:2]:
         return {
             "drift_detected": True,
+            "evaluated": True,
             "median_shift_px": None,
             "confidence": 1.0,
             "reason": f"resolution_changed:{ref_frame.shape[:2]}->{cur_frame.shape[:2]}",
@@ -131,19 +141,44 @@ def detect_calibration_drift(
     mask[int(0.05 * sh):int(0.55 * sh), int(0.05 * sw):int(0.95 * sw)] = 255
     p0 = cv2.goodFeaturesToTrack(g0, maxCorners=120, qualityLevel=0.01, minDistance=8, mask=mask)
     if p0 is None or len(p0) < 8:
-        return {"drift_detected": False, "median_shift_px": 0.0, "confidence": 0.0, "reason": "insufficient_static_features"}
-    p1, st, _ = cv2.calcOpticalFlowPyrLK(g0, g1, p0, None, winSize=(17, 17), maxLevel=3)
-    ok = st.ravel() == 1
-    if int(ok.sum()) < 6:
-        return {"drift_detected": True, "median_shift_px": None, "confidence": 0.7, "reason": "large_scene_change_flow_lost"}
-    disp_px = np.hypot(*(p1.reshape(-1, 2)[ok] - p0.reshape(-1, 2)[ok]).T) / max(scale, 1e-3)
-    med = float(np.median(disp_px))
+        return unknown("insufficient_static_features")
+    lk = dict(winSize=(17, 17), maxLevel=3)
+    p1, st, _ = cv2.calcOpticalFlowPyrLK(g0, g1, p0, None, **lk)
+    back, st_back, _ = cv2.calcOpticalFlowPyrLK(g1, g0, p1, None, **lk)
+    ok = (st.ravel() == 1) & (st_back.ravel() == 1) & (np.linalg.norm((back - p0).reshape(-1, 2), axis=1) < 1.0)
+    if int(ok.sum()) < 8:
+        return unknown("cannot_match_reference")
+    src, dst = p0.reshape(-1, 2)[ok], p1.reshape(-1, 2)[ok]
+    model, inliers = cv2.estimateAffinePartial2D(src, dst, method=cv2.RANSAC, ransacReprojThreshold=2.0)
+    if model is None:
+        return unknown("no_consistent_motion")
+    inliers = inliers.ravel().astype(bool)
+    if inliers.mean() < 0.5 or np.ptp(src[inliers, 0]) < 0.35 * sw:
+        return unknown("no_consistent_motion")
+    med = float(np.median(np.linalg.norm(dst[inliers] - src[inliers], axis=1))) / max(scale, 1e-3)
     return {
         "drift_detected": med >= float(shift_px_threshold),
+        "evaluated": True,
         "median_shift_px": round(med, 2),
-        "confidence": round(min(1.0, int(ok.sum()) / 30.0), 2),
+        "confidence": round(min(1.0, int(inliers.sum()) / 30.0), 2),
         "reason": "camera_moved_or_panned" if med >= float(shift_px_threshold) else "stable",
     }
+
+
+class DriftMonitor:
+    """The drift flag of one camera: raised after two checks in a row, cleared by a stable one."""
+
+    def __init__(self, ref_frame: np.ndarray):
+        self.ref_frame = ref_frame.copy()
+        self.flag = False
+        self._hits = 0
+
+    def check(self, frame: np.ndarray) -> bool:
+        result = detect_calibration_drift(self.ref_frame, frame)
+        if result["evaluated"]:          # a frame that cannot be judged changes nothing
+            self._hits = self._hits + 1 if result["drift_detected"] else 0
+            self.flag = self._hits >= 2 or (self.flag and self._hits > 0)
+        return self.flag
 
 
 def pixels_to_metres(H: np.ndarray, uv, min_v: float | None = None) -> np.ndarray:
