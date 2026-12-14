@@ -283,7 +283,12 @@ def resolve_weights(
     prefer_exported: bool | None = None,
     prefer_finetuned: bool | None = None,
 ) -> str:
-    """Resolve detector weight path cleanly inside models/detector/ without cluttering CWD."""
+    """Resolve detector weight path cleanly inside models/detector/ without cluttering CWD.
+
+    A ``name`` wins over the fine-tuned checkpoint unless the caller passes ``prefer_finetuned=True``;
+    with no name, ``prefer_finetuned`` (or the configuration) decides.
+    """
+    asked_for_finetuned = prefer_finetuned is True
     if prefer_exported is None:
         prefer_exported = bool(get("detection", "prefer_exported", default=False))
     if prefer_finetuned is None:
@@ -297,7 +302,7 @@ def resolve_weights(
     if not finetuned_path.is_absolute():
         finetuned_path = Path(__file__).resolve().parents[3] / finetuned_path
 
-    if name is None and prefer_finetuned and finetuned_path.is_file():
+    if (asked_for_finetuned or (name is None and prefer_finetuned)) and finetuned_path.is_file():
         resolved = finetuned_path
     else:
         cfg_w = str(name or get("detection", "model", default="yolo26s.pt"))
