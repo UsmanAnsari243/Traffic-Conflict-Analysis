@@ -84,6 +84,7 @@ class CameraSession:
         max_frames: int | None = None,
         allow_private_network: bool | None = None,
         detector_factory: Callable[..., Any] | None = None,
+        persist: bool = True,
     ):
         self.camera_id = str(camera_id)
         self.name = str(name or camera_id)
@@ -104,7 +105,8 @@ class CameraSession:
             self.allow_private_network = bool(allow_private_network)
         self._detector_factory = detector_factory
         self.stopped_by_request = False
-        self._removed = False
+        self.ephemeral = not persist         # an ad-hoc view: never written to or listed in the camera registry
+        self._removed = self.ephemeral
         self._persist_lock = threading.Lock()
         self._source_fps: float = 0.0
 
@@ -477,8 +479,6 @@ class CameraSession:
             try:
                 if hasattr(detector, "fps"):
                     detector.fps = fps_est
-                if hasattr(detector, "current_fps"):
-                    detector.current_fps = fps_est
             except Exception:
                 pass
             try:
@@ -636,6 +636,7 @@ class CameraManager:
         max_frames: int | None = None,
         allow_private_network: bool | None = None,
         detector_factory: Callable[..., Any] | None = None,
+        persist: bool = True,
     ) -> CameraSession:
         with self._start_lock(camera_id), self._admission:
             limit = int(resolve_compute_profile(mode).get("max_workers", 2))
@@ -658,6 +659,7 @@ class CameraManager:
                 max_frames=max_frames,
                 allow_private_network=allow_private_network,
                 detector_factory=detector_factory,
+                persist=persist,
             )
             with self._lock:
                 self._sessions[camera_id] = sess
@@ -697,6 +699,8 @@ class CameraManager:
         db_cams = {c["id"]: as_offline(c) for c in list_cameras()}
         with self._lock:
             for cid, sess in self._sessions.items():
+                if sess.ephemeral:
+                    continue
                 snap = sess.snapshot()
                 if cid in db_cams:
                     db_cams[cid].update(snap)

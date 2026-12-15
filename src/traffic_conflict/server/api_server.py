@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import concurrent.futures
 import functools
-import itertools
 import hashlib
 import http.server
 import json
@@ -38,9 +37,8 @@ from traffic_conflict.analytics.traffic_stats import compute_traffic_analytics
 from traffic_conflict.classification.conflict_types import classify, classify_subtype
 from traffic_conflict.explainability.explainer import RiskExplainer, _kinematic_override_reason, full_contributions
 from traffic_conflict.metrics.pairs import build_pairs
-from traffic_conflict.pipeline.camera_manager import live_source_lost as _live_source_lost
+from traffic_conflict.pipeline.camera_manager import GLOBAL_CAMERA_MANAGER, CameraLimitError
 from traffic_conflict.pipeline.run_pipeline import analyse
-from traffic_conflict.pipeline.stream import LiveConflictDetector
 from traffic_conflict.risk.evt import enrich_safety_indicators, evt_safety_summary
 from traffic_conflict.risk.features import FEATURES, add_features, ensure_feature_columns
 from traffic_conflict.models.trust import UntrustedModel, verify_weights
@@ -66,7 +64,6 @@ from traffic_conflict.storage.db import fail_interrupted_jobs
 from traffic_conflict.storage.db import get_job as db_get_job
 from traffic_conflict.storage.db import get_report as db_get_report
 from traffic_conflict.storage.retention import StillRunning, apply_policy, delete_analysis
-from traffic_conflict.server.stream_relay import open_capture
 from traffic_conflict.storage.db import save_report as db_save_report
 from traffic_conflict.storage.db import upsert_job as db_upsert_job
 from traffic_conflict.tracking.tracker import get_device_spec, require_local_weights, resolve_profile_spec, resolve_weights, track_video
@@ -110,25 +107,22 @@ _COMPUTE_LIMITER = SlidingWindowRateLimiter(max_requests=240, window_s=60.0)   #
 _COMPUTE_POSTS = {"/api/predict", "/api/calibrate-preview", "/api/reanalyze-analytics",
                   "/api/v1/models/register", "/api/v1/compute/colab-bundle"}
 
-_LIVE_LOCK = threading.Lock()
-_LIVE_STOP_EVENT = threading.Event()
-_LIVE_GEN = 0
-_LIVE_STATE: dict[str, Any] = {
-    "running": False,
-    "source": None,
-    "mode": "fast",
-    "tracker": "bytetrack.yaml",
-    "device": "cpu",
-    "fps": 0.0,
-    "frame": 0,
-    "vehicles": 0,
-    "alerts": 0,
-    "ego_speed_kmh": None,
-    "camera_mode": "static",
-    "tracks": [],
-    "recent_conflicts": [],
-    "error": None,
-}
+LIVE_VIEW_ID = "live-view"
+LIVE_START_TIMEOUT_S = 120.0        # loading a model on a slow machine can take this long
+_LIVE_VIEW = {"source": ""}
+
+
+def _live_telemetry() -> dict[str, Any]:
+    """The state of the live view, in the shape the Live page reads."""
+    session = GLOBAL_CAMERA_MANAGER.get_session(LIVE_VIEW_ID)
+    if session is None:
+        return {"running": False, "source": "", "fps": 0.0, "frame": 0, "vehicles": 0, "alerts": 0,
+                "ego_speed_kmh": None, "camera_mode": "static", "tracks": [], "recent_conflicts": [], "error": None}
+    state = session.snapshot()
+    state.pop("error_history", None)
+    failed = state["state"] == "failed"
+    return {**state, "running": session.is_alive() and not failed, "source": _LIVE_VIEW["source"],
+            "fps": state.get("processing_fps", 0.0), "error": state.get("error") if failed else None}
 
 UPLOAD_DIR = "data/raw/videos"
 WEIGHTS = "models/detector/yolo26n.pt"
@@ -1532,11 +1526,7 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
 
         # API: Live Streaming & Telemetry
         if path == "/api/live-telemetry":
-            with _LIVE_LOCK:
-                snap = dict(_LIVE_STATE)
-                snap["recent_conflicts"] = list(_LIVE_STATE.get("recent_conflicts", []))
-                snap["tracks"] = list(_LIVE_STATE.get("tracks", []))
-            return self._send_json(snap)
+            return self._send_json(_live_telemetry())
 
         if path == "/api/live-stream":
             client_ip = str(getattr(self, "client_address", ("local",))[0])
@@ -2185,198 +2175,47 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         return self._send_json(body, status=status)
 
     def _handle_live_stop(self):
-        global _LIVE_GEN
-        _LIVE_STOP_EVENT.set()
-        with _LIVE_LOCK:
-            _LIVE_GEN += 1
-            _LIVE_STATE["running"] = False
+        GLOBAL_CAMERA_MANAGER.stop_camera(LIVE_VIEW_ID)
         return self._send_json({"ok": True, "stopped": True})
 
     def _handle_live_stream(self, query: dict[str, list[str]]):
-        global _LIVE_GEN
+        """The browser's live view: a camera session that exists only while it is watched."""
         source_raw = (query.get("source", ["sample"])[0] or "sample").strip()
         mode_raw = (query.get("mode", ["balanced"])[0] or "balanced").strip().lower()
         mode = mode_raw if mode_raw in ("fast", "balanced", "accurate", "sota") else "fast"
-        loop_video = str(query.get("loop", ["0"])[0]).strip().lower() in ("1", "true", "yes")
-        max_frames = _requested_frame_cap(query)
+        tracker = (query.get("tracker", [""])[0] or "").strip().lower().removesuffix(".yaml")
 
         cap_src, err_msg, err_status = _resolve_live_source(source_raw)
         if err_msg is not None or cap_src is None:
             return self._send_json({"error": err_msg or "Invalid stream source"}, status=err_status)
 
         from traffic_conflict.storage.db import list_cameras
-        cap = open_capture(cap_src, marked=cap_src in {str(c.get("source_uri") or "") for c in list_cameras()
-                                                       if c.get("allow_private_network")})
-        if not cap.isOpened():
-            cap.release()
-            with _LIVE_LOCK:
-                _LIVE_STATE.update({
-                    "running": False,
-                    "source": source_raw,
-                    "mode": mode,
-                    "error": f"Unable to open source: {source_raw}",
-                })
-            why = getattr(cap, "refused", "")
-            return self._send_json({"error": why or f"Unable to open live source: {source_raw}"}, status=503)
-
-        fps_val = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
-        frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-        spec = resolve_profile_spec(mode)
-        tracker_q = (query.get("tracker", [""])[0] or "").strip().lower()
-        if tracker_q in ("bytetrack", "bytetrack.yaml"):
-            tracker_cfg = "configs/traffic_bytetrack.yaml" if (ROOT / "configs/traffic_bytetrack.yaml").is_file() else "bytetrack.yaml"
-        elif tracker_q in ("botsort", "botsort.yaml"):
-            tracker_cfg = "configs/traffic_botsort.yaml" if (ROOT / "configs/traffic_botsort.yaml").is_file() else "botsort.yaml"
-        else:
-            tracker_cfg = spec["tracker"]
-        dev_name = "cuda" if get_device_spec().get("device") != "cpu" else "cpu"
+        private = cap_src in {str(c.get("source_uri") or "") for c in list_cameras() if c.get("allow_private_network")}
         try:
-            require_local_weights(spec["weights"])
-            detector = LiveConflictDetector(
-                weights=spec["weights"],
-                model_path="active",
-                conf=spec["conf"],
-                fps_default=fps_val,
-                tracker=tracker_cfg,
-                imgsz=spec["imgsz"],
-                mode=mode,
-                multiscale=spec["multiscale"],
+            session = GLOBAL_CAMERA_MANAGER.start_camera(
+                LIVE_VIEW_ID, source=cap_src, name="Live view", mode=mode,
+                tracker=tracker if tracker in ("bytetrack", "botsort") else None,
+                loop_file=str(query.get("loop", ["0"])[0]).strip().lower() in ("1", "true", "yes"),
+                max_frames=_requested_frame_cap(query), allow_private_network=private, persist=False,
             )
-        except Exception as exc:
-            cap.release()
-            with _LIVE_LOCK:
-                _LIVE_STATE.update({
-                    "running": False, "source": source_raw, "mode": mode,
-                    "tracker": spec["tracker_label"], "device": dev_name,
-                    "error": safe_error_message(exc, "Detector initialisation failed"),
-                })
-            return self._send_json({"error": f"Failed to initialize detector: {safe_error_message(exc, 'see the server log')}"}, status=500)
+        except CameraLimitError as exc:
+            return self._send_json({"error": str(exc)}, status=429)
+        _LIVE_VIEW["source"] = source_raw
 
-        with _LIVE_LOCK:
-            _LIVE_GEN += 1
-            my_gen = _LIVE_GEN
-            _LIVE_STOP_EVENT.clear()
-            _LIVE_STATE.update({
-                "running": True,
-                "source": source_raw,
-                "mode": mode,
-                "tracker": f"{spec['model_label']}+{spec['tracker_label']}",
-                "device": dev_name,
-                "fps": 0.0,
-                "frame": 0,
-                "vehicles": 0,
-                "alerts": 0,
-                "ego_speed_kmh": None,
-                "camera_mode": "static",
-                "tracks": [],
-                "recent_conflicts": [],
-                "error": None,
-            })
-
-        self.send_response(200)
-        self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
-        self._send_cors_headers()
-        self.end_headers()
-
-        is_file_src = isinstance(cap_src, str) and not cap_src.lower().startswith(("rtsp://", "rtsps://", "http://", "https://"))
-        lost = None
-        frames_read = 0
-        try:
-            for frame_idx in itertools.count(1):
-                if max_frames is not None and frame_idx > max_frames:
-                    break
-                if _LIVE_STOP_EVENT.is_set():
-                    break
-                with _LIVE_LOCK:
-                    if my_gen != _LIVE_GEN:
-                        break
-                ok, frame = cap.read()
-                if not ok or frame is None:
-                    lost = _live_source_lost(cap_src, frames_read, frame_count)
-                    if lost is None and loop_video and is_file_src:
-                        cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                        frames_read = 0
-                        ok, frame = cap.read()
-                        if not ok or frame is None:
-                            lost = _live_source_lost(cap_src, 0, frame_count)
-                    if not ok or frame is None:
-                        break
-                frames_read += 1
-                ts = frame_idx / max(fps_val, 1.0)
-                annotated, conflicts = detector.process_frame(frame, timestamp=ts)
-                ok_enc, jpg = cv2.imencode(".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
-                if not ok_enc:
-                    continue
-                jpg_bytes = jpg.tobytes()
-
-                latest_tracks = getattr(detector, "latest_tracks", None)
-                if isinstance(latest_tracks, list):
-                    n_vehicles = len(latest_tracks)
-                    clean_tracks = latest_tracks[:15]
-                else:
-                    n_vehicles = sum(
-                        1 for hist in detector.tracks_history.values()
-                        if hist and abs(float(hist[-1].get("t", -1.0)) - ts) < 1e-6
-                    )
-                    clean_tracks = []
-                ego_kmh = getattr(detector, "ego_speed_kmh", None)
-                cam_mode = getattr(detector, "camera_mode", "static")
-                clean_conflicts = [
-                    {
-                        "frame": frame_idx,
-                        "id_a": int(c["id_a"]),
-                        "id_b": int(c["id_b"]),
-                        "risk": round(float(c["risk"]), 1),
-                        "level": str(c["level"]),
-                        "ttc": round(float(c["ttc"]), 2) if math.isfinite(float(c.get("ttc", float("inf")))) else None,
-                        "distance": round(float(c.get("distance", 0.0)), 2),
-                        "delta_v_kmh": round(float(c.get("delta_v_kmh", 0.0)), 1),
-                        "vru_involved": bool(c.get("vru_involved", False)),
-                    }
-                    for c in conflicts[:10]
-                ]
-                with _LIVE_LOCK:
-                    if my_gen == _LIVE_GEN:
-                        prev_recent = _LIVE_STATE.get("recent_conflicts", [])
-                        merged_recent = (clean_conflicts + prev_recent)[:15] if clean_conflicts else prev_recent
-                        _LIVE_STATE.update({
-                            "running": True,
-                            "source": source_raw,
-                            "mode": mode,
-                            "tracker": f"{spec['model_label']}+{spec['tracker_label']}",
-                            "device": dev_name,
-                            "fps": round(float(detector.current_fps), 1),
-                            "frame": frame_idx,
-                            "vehicles": int(n_vehicles),
-                            "alerts": int(len(conflicts)),
-                            "ego_speed_kmh": round(float(ego_kmh), 1) if ego_kmh is not None else None,
-                            "camera_mode": str(cam_mode),
-                            "tracks": clean_tracks,
-                            "recent_conflicts": merged_recent,
-                            "error": None,
-                        })
-
-                part = (
-                    b"--frame\r\n"
-                    b"Content-Type: image/jpeg\r\n"
-                    + f"Content-Length: {len(jpg_bytes)}\r\n\r\n".encode("ascii")
-                    + jpg_bytes
-                    + b"\r\n"
-                )
-                self.wfile.write(part)
-                self.wfile.flush()
-        except (ConnectionResetError, BrokenPipeError, OSError):
+        deadline = time.monotonic() + LIVE_START_TIMEOUT_S          # answer with an error, not an empty stream
+        while session.is_alive() and session.wait_next_jpeg(0, timeout_s=0.5)[1] is None and time.monotonic() < deadline:
             pass
-        except Exception:
-            _LOG.exception("live stream failed")
-            lost = "Processing the live source failed; see the server log."
+        state = session.snapshot()
+        if state["state"] == "failed" and not state["frame"]:
+            error = str(state.get("error") or "Unable to open live source")
+            if error.startswith("Detector initialization failed"):
+                return self._send_json({"error": "Failed to initialize detector; see the server log"}, status=500)
+            return self._send_json({"error": error}, status=503)
+        try:
+            self._stream_camera_session(session)
         finally:
-            cap.release()
-            with _LIVE_LOCK:
-                if my_gen == _LIVE_GEN:
-                    _LIVE_STATE["running"] = False
-                    if lost:
-                        _LIVE_STATE["error"] = lost
+            if GLOBAL_CAMERA_MANAGER.get_session(LIVE_VIEW_ID) is session:      # not one a newer viewer started
+                session.stop()
 
 
 def _compute_calibration_preview(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
