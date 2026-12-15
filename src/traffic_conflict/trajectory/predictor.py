@@ -11,6 +11,19 @@ def _wrap_pi(theta: float) -> float:
     return float((theta + math.pi) % (2.0 * math.pi) - math.pi)
 
 
+def _point_ahead(lane: np.ndarray, x: float, y: float, lookahead_m: float) -> np.ndarray:
+    """Point `lookahead_m` further along the lane than (x, y), carried on straight past the lane's last point."""
+    seg = np.diff(lane, axis=0)
+    length = np.maximum(np.hypot(seg[:, 0], seg[:, 1]), 1e-9)
+    frac = np.clip(((np.array([x, y]) - lane[:-1]) * seg).sum(axis=1) / length**2, 0.0, 1.0)
+    near = lane[:-1] + frac[:, None] * seg
+    i = int(np.argmin(np.hypot(near[:, 0] - x, near[:, 1] - y)))
+    start = np.concatenate([[0.0], np.cumsum(length)])
+    s = start[i] + frac[i] * length[i] + lookahead_m
+    j = int(np.clip(np.searchsorted(start, s, side="right") - 1, 0, len(seg) - 1))
+    return lane[j] + seg[j] / length[j] * (s - start[j])
+
+
 def predict_single_trajectory(
     state: dict[str, Any],
     *,
@@ -44,25 +57,20 @@ def predict_single_trajectory(
     cx, cy, c_hdg, c_spd = x0, y0, hdg0, max(0.0, spd0)
     used_mode = mode
 
-    # Optional lane centerline attraction target
-    lane_target = None
+    # The lane to follow: the nearest one running the same way
+    lane = None
     if mode == "lane_constrained" and lane_polylines:
         best_d = 4.5
-        best_pt = None
         for poly in lane_polylines:
             if poly is None or len(poly) < 2:
                 continue
             dists = np.hypot(poly[:, 0] - x0, poly[:, 1] - y0)
-            idx = int(np.argmin(dists))
-            if float(dists[idx]) < best_d and idx + 1 < len(poly):
-                tang = poly[min(len(poly) - 1, idx + 1)] - poly[idx]
-                if np.hypot(tang[0], tang[1]) > 0.1:
-                    lane_hdg = math.atan2(float(tang[1]), float(tang[0]))
-                    if abs(_wrap_pi(lane_hdg - hdg0)) < math.radians(50.0):
-                        best_d = float(dists[idx])
-                        best_pt = poly[min(len(poly) - 1, idx + 2)]
-        lane_target = best_pt
-        if lane_target is None:
+            idx = min(int(np.argmin(dists)), len(poly) - 2)
+            tang = poly[idx + 1] - poly[idx]
+            if dists[idx] < best_d and np.hypot(*tang) > 0.1:
+                if abs(_wrap_pi(math.atan2(float(tang[1]), float(tang[0])) - hdg0)) < math.radians(50.0):
+                    best_d, lane = float(dists[idx]), np.asarray(poly, dtype=float)
+        if lane is None:
             used_mode = "kinematic_damped"
 
     for k in range(1, n_steps + 1):
@@ -77,8 +85,9 @@ def predict_single_trajectory(
             c_spd = max(0.0, c_spd + a_eff * dt_s)
             if used_mode in ("ctrv", "lane_constrained") and abs(yaw_rate) > 0.06 and c_spd > 0.8:
                 c_hdg = _wrap_pi(c_hdg + yaw_rate * dt_s * math.exp(-tk / 2.0))
-            elif lane_target is not None and c_spd > 0.8:
-                to_lane = math.atan2(float(lane_target[1]) - cy, float(lane_target[0]) - cx)
+            elif lane is not None and c_spd > 0.8:
+                aim = _point_ahead(lane, cx, cy, max(5.0, c_spd))
+                to_lane = math.atan2(float(aim[1]) - cy, float(aim[0]) - cx)
                 c_hdg = _wrap_pi(c_hdg + 0.25 * _wrap_pi(to_lane - c_hdg))
             vx_k = c_spd * math.cos(c_hdg)
             vy_k = c_spd * math.sin(c_hdg)
@@ -126,7 +135,11 @@ def predict_pair_interaction(
     best_prob = 0.0
     best_sigma = 0.5
 
-    for pa, pb in zip(pred_a["points"], pred_b["points"]):
+    def now(state: dict[str, Any]) -> dict[str, float]:
+        return {"t_offset": 0.0, "x": float(state.get("x", 0.0)), "y": float(state.get("y", 0.0)),
+                "sigma_m": max(0.15, float(state.get("pos_sigma_m", 0.45)))}
+
+    for pa, pb in zip([now(state_a), *pred_a["points"]], [now(state_b), *pred_b["points"]]):
         d = math.hypot(pb["x"] - pa["x"], pb["y"] - pa["y"])
         sig = max(0.35, math.hypot(pa["sigma_m"], pb["sigma_m"]))
         clearance = max(0.0, d - collision_radius_m)
