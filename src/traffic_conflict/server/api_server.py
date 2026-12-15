@@ -1337,9 +1337,12 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
 
         # Health check probes (Docker, orchestrators, load balancers)
         if path in ("/health", "/api/health", "/api/v1/health"):
+            missing = _missing_for_analysis()
             return self._send_json({
                 "status": "ok",
                 "service": "traffic_conflict_ai",
+                "ready": not missing,          # "ok" only says the server answers; analysis needs these files
+                "missing": missing,
             })
 
         # Enforce consistent Bearer auth across all sensitive/data GET routes (/api/* and /outputs/*)
@@ -2192,6 +2195,24 @@ def _resolve_live_source(source_raw: str) -> tuple[str | int | None, str | None,
     if not cand.is_file():
         return None, "Live stream source file not found", 404
     return str(cand), None, 200
+
+
+def _detector_weights_present() -> bool:
+    try:
+        weights = resolve_profile_spec("balanced")["weights"]
+        return Path(weights).exists() or (ROOT / "models/detector" / Path(weights).name).exists()
+    except Exception:
+        return False
+
+
+def _missing_for_analysis() -> list[str]:
+    """What analysis needs and this installation does not have."""
+    missing = []
+    if not (ROOT / "models/risk/gbm.joblib").is_file():
+        missing.append("risk_model")
+    if not _detector_weights_present():
+        missing.append("detector_weights")
+    return missing
 
 
 def _prewarm_models():

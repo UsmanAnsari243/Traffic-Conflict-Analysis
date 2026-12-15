@@ -1,0 +1,2 @@
+# SUMO: installs the binaries, traci and sumolib through pip. Needed only to regenerate simulations.
+eclipse-sumo>=1.20

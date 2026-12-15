@@ -3,7 +3,7 @@
 Works from a fresh clone. CPython 3.11 is the supported version; 3.10 or newer is allowed to run but not release-verified. By default it rebuilds the WHOLE project, then serves it:
 
   setup     1. creates .venv (if missing) and re-launches itself inside it
-            2. installs requirements.txt (first run, and again whenever requirements.txt changes)
+            2. installs requirements-dev.txt (first run, and again whenever it changes)
             3. downloads the YOLO26 detector weights       -> models/detector/yolo26{n,s}.pt
   pipeline  4. SUMO scenarios (urban grid + multi-topology highway/rural/arterial with VRUs)
                -> data/processed/{trajectories,ground_truth}
@@ -41,7 +41,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 VENV = ROOT / ".venv"
 VENV_PY = VENV / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
-REQS = ROOT / "requirements.txt"
+REQS = ROOT / "requirements-dev.txt"
 STAMP = VENV / ".requirements.sha256"
 WEIGHTS = ROOT / "models/detector/yolo26s.pt"
 MODEL = ROOT / "models/risk/gbm.joblib"

@@ -26,7 +26,7 @@ jobs:
       - name: Install CPU-only PyTorch
         run: pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
       - name: Install project dependencies
-        run: pip install --upgrade pip && pip install -r requirements.txt
+        run: pip install --upgrade pip && pip install -r requirements-dev.txt && python scripts/use_headless_opencv.py
       - name: Install the headless browser for the UI tests
         run: pip install playwright==1.66.0 && python -m playwright install --with-deps chromium-headless-shell
       - run: pytest -q -rs -p no:cacheprovider

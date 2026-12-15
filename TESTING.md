@@ -23,10 +23,10 @@ Activate the environment in **every new terminal**:
 | macOS / Linux | `source .venv/bin/activate` |
 
 ```bash
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 ```
 
-The install includes PyTorch, Eclipse SUMO, Ultralytics YOLO26, scikit-learn, SHAP, and PyAV, so it can take a few minutes. Note on Windows PowerShell: if launching scripts directly without activating the environment, ensure `.venv\Scripts` is on `PATH` so `sumo` / `netgenerate` binaries resolve cleanly.
+The install includes Eclipse SUMO, Ultralytics YOLO26 (which brings PyTorch), scikit-learn, SHAP, and PyAV, so it can take a few minutes. Note on Windows PowerShell: if launching scripts directly without activating the environment, ensure `.venv\Scripts` is on `PATH` so `sumo` / `netgenerate` binaries resolve cleanly.
 
 **VS Code users:** press `Ctrl+Shift+P`, choose **Python: Select Interpreter**, then pick the `.venv` interpreter.
 

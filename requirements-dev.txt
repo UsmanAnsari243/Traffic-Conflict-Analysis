@@ -1,0 +1,6 @@
+# Everything needed to run the tests and the notebooks.
+-r requirements.txt
+-r requirements-sim.txt
+pytest>=8.0
+playwright==1.66.0     # then: python -m playwright install chromium-headless-shell
+jupyter>=1.0

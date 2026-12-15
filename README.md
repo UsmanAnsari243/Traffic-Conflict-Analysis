@@ -57,11 +57,11 @@ Traffic-Conflict-Analysis/
 python -m venv .venv
 # Windows PowerShell: .venv\Scripts\Activate.ps1
 # Linux/macOS:        source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 pytest -q -p no:cacheprovider
 ```
 
-Eclipse SUMO installs directly via `eclipse-sumo` in `requirements.txt` (no separate `SUMO_HOME` installer needed).
+Requirements are split: `requirements.txt` is the runtime (server and pipeline, headless OpenCV), `requirements-dev.txt` adds the tests, notebooks and SUMO (`requirements-sim.txt`, installed through pip, no separate `SUMO_HOME` needed), and `requirements-gui.txt` is for `scripts/calibrate.py` and `scripts/stream_conflict.py`, which open windows and need the non-headless OpenCV. PyTorch is chosen by you: install the CPU or CUDA build first (commands are at the top of `requirements.txt`). Because `ultralytics` also installs `opencv-python`, run `python scripts/use_headless_opencv.py` after installing `requirements.txt`.
 
 The supported runtime is **CPython 3.11** (the version used by CI and Docker). `requirements.txt` declares minimum versions. [`requirements-lock-win-py311.txt`](requirements-lock-win-py311.txt) pins and hashes the resolved Windows x86_64 CPython 3.11 dependency set. On 2026-12-15 it was installed with `--require-hashes` into a fresh Python 3.11.9 environment, `pip check` reported no broken requirements, the full test suite passed there (552 passed, 2 skipped), and `pip-audit` found no known vulnerabilities. A Linux lock has not been generated. On Windows with `uv`, use `uv python install 3.11`, `uv venv .venv-py311 --python 3.11`, then `uv pip sync --python .venv-py311\Scripts\python.exe requirements-lock-win-py311.txt`.
 
