@@ -4,6 +4,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from ..trajectory.motion import EGO_TRACK_ID
+
 CONFLICT_TYPES = [
     "safe",
     "rear_end",
@@ -21,40 +23,34 @@ VRU_CONFLICT_SUBTYPES = [
     "vru_head_on",
 ]
 
-_LEAD_OR_STATIONARY_REGIMES = frozenset({
-    "same_speed_lead",
-    "slower_lead",
-    "faster_lead",
-    "stationary_world",
-    "parked",
-})
+# A regime describes a track against the camera, not against the other participant of the pair.
+_LEAD_REGIMES = frozenset({"same_speed_lead", "slower_lead", "faster_lead"})
+_STATIONARY_REGIMES = frozenset({"stationary_world", "parked"})
+IN_LANE_M = 2.2
 
 
-def _is_stationary_or_lead_ahead(f: pd.DataFrame) -> np.ndarray:
-    """Detect when one participant is stationary/parked or a same-lane lead object ahead (rear_end, NOT head_on)."""
-    n = len(f)
-    lead_mask = np.zeros(n, dtype=bool)
-
+def _stationary(f: pd.DataFrame) -> np.ndarray:
+    """Some participant is standing still, so its heading is a held or noisy value, not a direction of approach."""
+    still = np.zeros(len(f), dtype=bool)
     for col in ("motion_regime", "motion_regime_a", "motion_regime_b"):
         if col in f.columns:
-            lead_mask |= f[col].astype(str).str.lower().isin(_LEAD_OR_STATIONARY_REGIMES).to_numpy()
-
+            still |= f[col].astype(str).str.lower().isin(_STATIONARY_REGIMES).to_numpy()
     for col in ("parked", "parked_a", "parked_b"):
         if col in f.columns:
-            lead_mask |= f[col].astype(bool).to_numpy()
+            still |= f[col].astype(bool).to_numpy()
+    for col in ("speed_a", "speed_b"):
+        if col in f.columns:
+            still |= f[col].to_numpy(dtype=float) < 0.45
+    return still
 
-    if {"speed_a", "speed_b"} <= set(f.columns):
-        sa = f["speed_a"].to_numpy(dtype=float)
-        sb = f["speed_b"].to_numpy(dtype=float)
-        # If one vehicle is stationary (< 0.45 m/s), its atan2 heading is noisy and cannot be a head-on oncoming driver
-        one_stationary = (sa < 0.45) | (sb < 0.45)
-        abs_lat = f["abs_lat"].to_numpy(dtype=float) if "abs_lat" in f.columns else (
-            np.abs(f["lat"].to_numpy(dtype=float)) if "lat" in f.columns else np.zeros(n)
-        )
-        in_lane_stationary = one_stationary & (abs_lat < 2.2)
-        lead_mask |= in_lane_stationary
 
-    return lead_mask
+def _lead_of_the_host(f: pd.DataFrame) -> np.ndarray:
+    """One participant is the camera vehicle and the other is travelling ahead of it."""
+    lead = np.zeros(len(f), dtype=bool)
+    for host, other in (("a", "motion_regime_b"), ("b", "motion_regime_a")):
+        if host in f.columns and other in f.columns:
+            lead |= (f[host].to_numpy() == EGO_TRACK_ID) & f[other].astype(str).str.lower().isin(_LEAD_REGIMES).to_numpy()
+    return lead
 
 
 def _is_invalid_or_diverging(f: pd.DataFrame, *, strict_event: bool = False) -> np.ndarray:
@@ -94,11 +90,13 @@ def _base_kind(f: pd.DataFrame, risk_col: str, risk_threshold: float) -> np.ndar
     lat_c = f["lateral_closing"].to_numpy(dtype=float) if "lateral_closing" in f.columns else np.zeros(len(f))
     risk_vals = f[risk_col].to_numpy(dtype=float) if risk_col in f.columns else np.zeros(len(f))
 
-    lead_or_stat = _is_stationary_or_lead_ahead(f)
+    still = _stationary(f)
+    # in the lane ahead: a stopped road user, or the vehicle the camera vehicle is following
+    in_lane_ahead = (abs_lat < IN_LANE_M) & (still | _lead_of_the_host(f))
     is_event_context = risk_vals >= risk_threshold
     invalid_or_div = _is_invalid_or_diverging(f, strict_event=bool(len(f) and is_event_context.all()))
 
-    same_dir = (hd < 45) | lead_or_stat
+    same_dir = (hd < 45) | in_lane_ahead
     has_lc = (f["lane_change"].to_numpy(dtype=float) > 0) if "lane_change" in f.columns else False
     merge = (
         (same_dir & (((abs_lat > 1.2) & (lat_c > 0.25))
@@ -106,8 +104,8 @@ def _base_kind(f: pd.DataFrame, risk_col: str, risk_threshold: float) -> np.ndar
         | (has_lc & (hd < 60) & (lat_c > 0.25))
     )
 
-    head_on_cond = (hd >= 135) & (~lead_or_stat) & (~invalid_or_div)
-    crossing_cond = (hd >= 45) & (~lead_or_stat) & (~invalid_or_div)
+    head_on_cond = (hd >= 135) & (~still) & (~in_lane_ahead) & (~invalid_or_div)
+    crossing_cond = (hd >= 45) & (~in_lane_ahead) & (~invalid_or_div)
 
     return np.select(
         [
