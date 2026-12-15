@@ -351,10 +351,11 @@ def build_dataset_manifest(
             rec["duplicate_rows"] = 0
         scene_records.append(rec)
 
-    # Discover real-world video clips in data/raw/videos
+    # Local clips are listed only in an in-memory report. A saved manifest is tracked and hashed, and
+    # must not change with whatever (possibly private) files are in data/raw/videos on this machine.
     video_dir = ROOT / "data" / "raw" / "videos"
     real_videos: list[str] = []
-    if video_dir.exists():
+    if not persist and video_dir.exists():
         for vp in sorted(video_dir.glob("*.mp4")):
             real_videos.append(vp.name)
             provenance_counts["real_world_video_eval"] += 1
