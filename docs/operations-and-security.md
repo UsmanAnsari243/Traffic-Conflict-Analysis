@@ -33,7 +33,7 @@
 ## 5. Analytical Scope & Safety Disclaimers
 
 - Outputs are probabilistic traffic safety and operational analytics, not certified enforcement or traffic-signal control signals.
-- Signal-head ROI monitoring flags *potential* red/yellow crossings only when configured geometry and contrast confidence meet strict thresholds, and estimated cycles are visual observations rather than authoritative controller data.
+- Signal analysis uses a manually entered phase timeline. The code also contains a colour-based signal-head reader, but no endpoint or screen supplies it a region, so it is not available. Cycles shown are observations, not authoritative controller data.
 - Monocular homography metrics carry explicit localization uncertainty bounds (`pos_sigma_m`, `ttc_sigma_s`); `geometrically_inconsistent` target detections are suppressed from triggering false `HIGH RISK` alerts.
 
 ## Model files

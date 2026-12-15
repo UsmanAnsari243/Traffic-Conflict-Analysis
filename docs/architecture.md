@@ -12,7 +12,7 @@ video / RTSP / webcam ─► CameraManager (bounded 2-frame queue, stale drop, r
                                     │
                                     ├──► 06 Stateful Warning Engine (developing -> warning -> critical -> resolved)
                                     ├──► 07 Risk Model & EVT (HistGBM/LightGBM + Isotonic + Kinematic Gate + POT GPD)
-                                    ├──► 08 Intersection & Signal Intelligence (Movements, Matrix, Queues, ROI Signals)
+                                    ├──► 08 Intersection & Signal Intelligence (Movements, Matrix, Queues, Manual Signal Timelines)
                                     ├──► 09 Traffic Operations & History (Volumes, V85, Headways, SQLite Trends)
                                     ├──► 10 Counterfactuals (Slow-down, Delay, IDM Follower-Wave, Signal Offsets)
                                     └──► 11 Unified Web Studio & /api/v1/* (Security, Compute Profiles, Registry)
@@ -24,5 +24,5 @@ video / RTSP / webcam ─► CameraManager (bounded 2-frame queue, stale drop, r
 - **Security (`src/traffic_conflict/server/security.py`):** Default `127.0.0.1` loopback bind; a non-loopback server start requires `TCA_API_TOKEN`. CORS, timing-safe bearer auth, sliding-window rate limits, path sanitization, and SSRF validation on registration/reconnect are enforced. Docker Compose requires an operator-supplied token.
 - **Hardware & Compute (`src/traffic_conflict/compute/hardware.py`):** Automatic CPU/RAM/CUDA probing (`lightweight`, `balanced`, `high_performance`, `custom` profiles) with explicit degradation disclosure on resource-constrained hosts.
 - **Multi-Camera Live & Warnings (`src/traffic_conflict/pipeline/`):** Isolated per-camera workers (`CameraManager` / `CameraSession`) with true timestamp cadence paired with stateful `WarningLifecycleEngine` (persistence filtering, deduplication without flooding, immediate severity escalation).
-- **Intersection, Signal & History (`src/traffic_conflict/analytics/`):** Visual world-plane geometry, movement classification, movement conflict matrices, queue/crosswalk blockage detection, HSV ROI signal-head monitoring with cautious screening disclaimers, and historical aggregation.
+- **Intersection, Signal & History (`src/traffic_conflict/analytics/`):** Visual world-plane geometry, movement classification, movement conflict matrices, queue/crosswalk blockage detection, manual signal-phase timelines (the HSV signal-head reader in `signals.py` is not connected to any endpoint), and historical aggregation.
 - **Model Registry (`src/traffic_conflict/models/registry.py`):** Path confinement strictly under `models/`, SHA-256 verification, automated smoke testing, provenance tracking, activation, and rollback persisted in SQLite (`data/app_state.sqlite` table `model_registry`).
