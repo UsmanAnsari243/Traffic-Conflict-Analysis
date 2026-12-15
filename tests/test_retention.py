@@ -100,3 +100,19 @@ def test_an_enabled_policy_deletes_only_what_is_older(site, monkeypatch):
     monkeypatch.delenv("TCA_HISTORY_RETENTION_DAYS", raising=False)
     assert retention.apply_policy(root, db_path=dbp)["analyses"] == 1
     assert _rows(dbp, "job_old")[:2] == [0, 0] and _rows(dbp, "job_new")[:2] == [1, 1]
+
+
+def test_the_id_check_alone_stops_a_path_that_would_otherwise_look_like_an_analysis(site, monkeypatch):
+    """A report.json one level up makes '..' look like a saved analysis; only the id pattern refuses it."""
+    root, dbp = site
+    (root / "outputs").mkdir()
+    (root / "report.json").write_text("{}", encoding="utf-8")
+    assert retention.delete_analysis(root, "..", db_path=dbp) is None
+    assert (root / "report.json").is_file()
+    # with the pattern loosened, the same call would go on to delete: proves the test sees the guard
+    monkeypatch.setattr(retention, "_JOB_ID", __import__("re").compile(".*"))
+    try:
+        retention.delete_analysis(root, "..", db_path=dbp)
+    except Exception:
+        pass
+    assert not (root / "report.json").is_file()
