@@ -45,6 +45,8 @@ from traffic_conflict.models.trust import UntrustedModel, verify_weights
 from traffic_conflict.risk.scorer import resolve_risk_model
 from traffic_conflict.risk.scorer import MLScorer, kinematic_adjust, model_metadata_mismatch, risk_tier, rule_components, rule_score, tier_thresholds
 from traffic_conflict.server.assessment import NOT_EVALUATED, assess, assessment_of, without_unassessed_scores
+from traffic_conflict.server.calibration_preview import _compute_calibration_preview
+from traffic_conflict.server.report_markdown import generate_markdown_report
 from traffic_conflict.server.routes_platform import handle_v1_delete, handle_v1_get, handle_v1_post
 from traffic_conflict.server.security import (
     SlidingWindowRateLimiter,
@@ -70,10 +72,8 @@ from traffic_conflict.tracking.tracker import get_device_spec, require_local_wei
 from traffic_conflict.trajectory.calibration import (
     auto_estimate_homography,
     default_homography,
-    fit_homography,
     load_homography,
     pixels_to_metres,
-    reprojection_error_m,
 )
 from traffic_conflict.trajectory.motion import EGO_TRACK_ID, detect_active_area, filter_ego_tracks, tracks_to_trajectories
 from traffic_conflict.utils.config import get
@@ -1237,127 +1237,6 @@ def _video_duration(video_path: str, fps: float) -> float:
     return float(n) / fps if n and fps else 0.0
 
 
-def _md_value(value: Any) -> Any:
-    return "not measured" if value is None else value
-
-
-def generate_markdown_report(report: dict[str, Any]) -> str:
-    """Format safety analysis results into an official engineering audit report."""
-    report = without_unassessed_scores(report)
-    assessment = assessment_of(report)
-    assessed = assessment["status"] != "not_evaluated"
-    job_id = report.get("job_id", "N/A")
-    filename = report.get("video_filename", "N/A")
-    risk = report.get("surrogate_conflict_score", report.get("accident_probability"))
-    rating = report.get("overall_rating") or "NOT RATED"
-    total_conflicts = report.get("total_conflicts", "—")
-    vehicles = report.get("vehicles_analyzed", "—")
-    duration = report.get("video_duration_s", "—")
-    events = report.get("events", [])
-    factors = report.get("primary_factors", [])
-    interventions = report.get("interventions", [])
-    warnings = report.get("warnings", [])
-
-    evt = report.get("evt_metrics") or {}
-    ta = report.get("traffic_analytics") or {}
-    vol = ta.get("volume_and_mix") or {}
-    spd = ta.get("speeds_kmh") or {}
-    hw = ta.get("headways") or {}
-    exp = ta.get("exposure_rates") or {}
-    comp = ta.get("compliance_violations") or {}
-    comp_counts = comp.get("counts") or {}
-    cls_mix = report.get("class_breakdown") or {}
-    cls_summary = ", ".join(f"{v} {k}" for k, v in cls_mix.items()) if cls_mix else "N/A"
-    med_hw = hw.get("median_headway_s")
-    med_hw_str = f"{med_hw} s" if med_hw is not None else "—"
-    score_text = f"{risk}%" if risk is not None else "not evaluated" if not assessed else "not reported"
-
-    def measured(value):
-        return value if assessed and value is not None else "—"
-
-    lines = [
-        "# 🚦 Traffic Conflict Analysis — Executive Safety Audit Report",
-        "",
-        f"**Report ID:** `{job_id}`  ",
-        f"**Source Footage / Scenario:** `{filename}`  ",
-        f"**Overall Assessment:** **{rating}**" + (f" ({score_text} Peak Surrogate Conflict Score)" if assessed else "") + "  ",
-        *([f"**Assessment note:** {assessment['reason']}  "] if assessment["reason"] else []),
-        f"**Audit Status:** Completed — Automated AI Safety Inspection  ",
-        "",
-        "---",
-        "",
-        "## 1. Executive Summary",
-        "",
-        f"- **Peak Surrogate Conflict Score:** {score_text}",
-        f"- **Safety Classification Level:** {rating}",
-        f"- **Total Near-Miss Conflicts Flagged:** {total_conflicts if assessed else 'not evaluated'}",
-        f"- **Total Interacting Vehicles Analyzed:** {vehicles} ({cls_summary})",
-        f"- **Footage Duration Evaluated:** {duration} s",
-        f"- **Peak DRAC:** {measured(evt.get('max_drac_ms2'))} m/s² | **Min MTTC:** {evt.get('min_mttc_s') if evt.get('min_mttc_s') is not None else '—'} s | **Min PSD:** {evt.get('min_psd') if evt.get('min_psd') is not None else '—'}",
-        f"- **Peak Collision Impulse (Delta-V):** {measured(evt.get('peak_delta_v_kmh'))} km/h | **VRU Incidents:** {measured(evt.get('vru_events'))} | **EVT Severe Tail Rate:** {measured(evt.get('severe_tail_rate_per_hr'))} / hr",
-        f"- **Traffic Flow & Speeds:** {measured(vol.get('hourly_flow_rate'))} veh/hr (`hourly_flow_rate`) | **V85 Speed (`p85_v85`):** {_md_value(spd.get('p85_v85'))} km/h | **V50:** {_md_value(spd.get('median_v50'))} km/h | **Speeding:** {measured(spd.get('speeding_count'))} (limit {spd.get('speed_limit_kmh', 50.0)} km/h)",
-        f"- **Headway & Exposure:** **Tailgating (`tailgating_events`):** {measured(hw.get('tailgating_events'))} (median headway {med_hw_str}) | **Conflicts per 1k Vehicles (`conflicts_per_1k_vehicles`):** {measured(exp.get('conflicts_per_1k_vehicles'))}",
-        f"- **Compliance Violations:** Total {measured(comp.get('total_violations'))} — wrong-way: {measured(comp_counts.get('wrong_way'))}, hard braking: {measured(comp_counts.get('hard_braking'))}, crosswalk non-yield: {measured(comp_counts.get('crosswalk_non_yield'))}, rolling stops: {measured(comp_counts.get('rolling_stops'))}",
-        "",
-        "---",
-        "",
-        "## 2. Primary Causal Factors (SHAP Feature Attribution)",
-        "",
-        "The AI surrogate safety model evaluated kinematic and geometric risk vectors. The top factors associated with the surrogate conflict score were:",
-        "",
-    ]
-
-    for f in factors:
-        lines.append(f"- **{f.get('factor')}**: {f.get('impact')}")
-    if not factors:
-        lines.append("- No conflict event was flagged, so there is nothing to attribute.")
-
-    lines.extend([
-        "",
-        "---",
-        "",
-        "## 3. Detected Conflict Incidents Breakdown",
-        "",
-    ])
-
-    if events:
-        lines.append("| Event ID | Vehicles | Time (s) | Risk Score | Min TTC (s) | Distance (m) | Closing Speed (km/h) | Conflict Type | Primary Hazard Description |")
-        lines.append("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- | :--- |")
-        for e in events:
-            ttc_str = f"{e.get('min_ttc')} s" if e.get("min_ttc") is not None else "—"
-            lines.append(
-                f"| `{e.get('event_id')}` | #{e.get('track_a')} vs #{e.get('track_b')} | {e.get('time_s')} | "
-                f"**{e.get('risk_score')}%** ({e.get('risk_level')}) | {ttc_str} | "
-                f"{e.get('distance_m')} m | {e.get('closing_speed_kmh')} km/h | {e.get('conflict_type')} | "
-                f"{e.get('reason')} |"
-            )
-    else:
-        lines.append("No critical conflict incidents exceeded the safety alert threshold.")
-
-    lines.extend([
-        "",
-        "---",
-        "",
-        "## 4. Recommended Counterfactual Interventions",
-        "",
-    ])
-    if interventions:
-        lines.append("Re-scoring the riskiest event with each intervention applied (model estimates, not guarantees):")
-        lines.append("")
-        for i, c in enumerate(interventions, 1):
-            sec_note = f" [secondary conflict risk: {c.get('max_secondary_risk')}%]" if c.get("secondary_risk_created") else ""
-            lines.append(f"{i}. **{c.get('intervention')}** ({c.get('vehicle')}): risk {c.get('risk_before')}% -> "
-                         f"{c.get('risk_after')}% ({c.get('reduction_pct')}% reduction){sec_note}")
-    else:
-        lines.append("No conflict event was flagged, so no intervention was simulated.")
-    if warnings:
-        lines.extend(["", "---", "", "## 5. Analysis Caveats", ""])
-        lines.extend(f"- {w}" for w in warnings)
-    lines.extend(["", "---", "*Report generated automatically by Traffic Conflict Analysis AI Engine.*"])
-
-    return "\n".join(lines)
-
-
 def _guard_route(method):
     """Answer an unexpected route error with JSON instead of dropping the connection."""
     @functools.wraps(method)
@@ -2216,153 +2095,6 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         finally:
             if GLOBAL_CAMERA_MANAGER.get_session(LIVE_VIEW_ID) is session:      # not one a newer viewer started
                 session.stop()
-
-
-def _compute_calibration_preview(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
-    """Validate 4+ point correspondence, fit perspective homography, and project overlays & 5 m world grid."""
-    px_raw = payload.get("pixel_pts")
-    wd_raw = payload.get("world_pts")
-    if not isinstance(px_raw, list) or not isinstance(wd_raw, list) or len(px_raw) < 4 or len(wd_raw) < 4:
-        return {"error": "At least 4 pixel_pts and 4 world_pts are required"}, 400
-    if len(px_raw) != len(wd_raw):
-        return {"error": "pixel_pts and world_pts must have the same length"}, 400
-
-    try:
-        px_arr = np.asarray(px_raw, dtype=float)
-        wd_arr = np.asarray(wd_raw, dtype=float)
-    except (TypeError, ValueError):
-        return {"error": "pixel_pts and world_pts must be numeric [x, y] pairs"}, 400
-
-    if px_arr.ndim != 2 or wd_arr.ndim != 2 or px_arr.shape[1] != 2 or wd_arr.shape[1] != 2:
-        return {"error": "Each point must have exactly 2 coordinates [x, y]"}, 400
-    if not (np.isfinite(px_arr).all() and np.isfinite(wd_arr).all()):
-        return {"error": "Calibration points must be finite numbers"}, 400
-
-    H = fit_homography(px_arr, wd_arr)
-    if H is None or H.shape != (3, 3) or not np.isfinite(H).all():
-        return {"error": "Failed to fit homography from provided points"}, 400
-    det = abs(float(np.linalg.det(H)))
-    cond = float(np.linalg.cond(H))
-    if det < 1e-12 or not math.isfinite(cond) or cond > 1e10:
-        return {"error": "Singular or degenerate homography (points may be collinear)"}, 400
-    try:
-        H_inv = np.linalg.inv(H)
-    except np.linalg.LinAlgError:
-        return {"error": "Singular homography matrix"}, 400
-
-    err = float(reprojection_error_m(H, px_arr, wd_arr))
-    if not math.isfinite(err):
-        return {"error": "Non-finite reprojection error from calibration points"}, 400
-
-    try:
-        img_w = max(64, int(payload.get("img_w") or 1280))
-        img_h = max(64, int(payload.get("img_h") or 720))
-    except (TypeError, ValueError):
-        img_w, img_h = 1280, 720
-
-    zone_world: list[list[float]] = []
-    zone_raw = payload.get("zone_pts")
-    if isinstance(zone_raw, list) and len(zone_raw) >= 3:
-        try:
-            z_arr = np.asarray(zone_raw, dtype=float)
-        except (TypeError, ValueError):
-            return {"error": "zone_pts must contain numeric [u, v] pairs"}, 400
-        if z_arr.ndim != 2 or z_arr.shape[1] != 2 or not np.isfinite(z_arr).all():
-            return {"error": "zone_pts must be Nx2 finite coordinates"}, 400
-        z_m = pixels_to_metres(H, z_arr)
-        if not np.isfinite(z_m).all():
-            return {"error": "Zone polygon projected outside valid ground plane"}, 400
-        zone_world = [[round(float(x), 3), round(float(y), 3)] for x, y in z_m]
-
-    tripwires_world: list[dict[str, Any]] = []
-    tw_raw = payload.get("tripwires_px")
-    if isinstance(tw_raw, list):
-        for idx, item in enumerate(tw_raw):
-            if isinstance(item, dict):
-                p1, p2 = item.get("p1"), item.get("p2")
-                name = str(item.get("name") or f"Gate {idx + 1}")
-            elif isinstance(item, (list, tuple)) and len(item) >= 2:
-                p1, p2 = item[0], item[1]
-                name = f"Gate {idx + 1}"
-            else:
-                continue
-            try:
-                pts = np.asarray([p1[:2], p2[:2]], dtype=float)
-            except (TypeError, ValueError, IndexError):
-                continue
-            if pts.shape != (2, 2) or not np.isfinite(pts).all():
-                continue
-            pts_m = pixels_to_metres(H, pts)
-            if np.isfinite(pts_m).all():
-                tripwires_world.append({
-                    "name": name,
-                    "p1": [round(float(pts_m[0, 0]), 3), round(float(pts_m[0, 1]), 3)],
-                    "p2": [round(float(pts_m[1, 0]), 3), round(float(pts_m[1, 1]), 3)],
-                })
-
-    step = 5.0
-    wx_min, wy_min = float(wd_arr[:, 0].min()), float(wd_arr[:, 1].min())
-    wx_max, wy_max = float(wd_arr[:, 0].max()), float(wd_arr[:, 1].max())
-    span = max(wx_max - wx_min, wy_max - wy_min, step)
-    while span / step > 16:
-        step *= 2.0
-    gx_lo = math.floor(wx_min / step) * step
-    gx_hi = math.ceil(wx_max / step) * step
-    gy_lo = math.floor(wy_min / step) * step
-    gy_hi = math.ceil(wy_max / step) * step
-
-    cx_w, cy_w = float(wd_arr[:, 0].mean()), float(wd_arr[:, 1].mean())
-    w_ref = float((H_inv @ np.array([cx_w, cy_w, 1.0]))[2])
-    w_sign = 1.0 if w_ref >= 0 else -1.0
-
-    def _project_world_segment(x0: float, y0: float, x1: float, y1: float) -> list[list[float]] | None:
-        ts = np.linspace(0.0, 1.0, 17)
-        xs = x0 + ts * (x1 - x0)
-        ys = y0 + ts * (y1 - y0)
-        pts_h = np.column_stack([xs, ys, np.ones(len(ts))])
-        hom = (H_inv @ pts_h.T).T
-        valid = (hom[:, 2] * w_sign) > 1e-5
-        if int(valid.sum()) < 2:
-            return None
-        uv = hom[valid, :2] / hom[valid, 2:3]
-        in_bounds = (
-            np.isfinite(uv).all(axis=1)
-            & (uv[:, 0] >= -0.5 * img_w) & (uv[:, 0] <= 1.5 * img_w)
-            & (uv[:, 1] >= -0.5 * img_h) & (uv[:, 1] <= 1.5 * img_h)
-        )
-        uv_ok = uv[in_bounds]
-        if len(uv_ok) < 2:
-            return None
-        return [
-            [round(float(uv_ok[0, 0]), 1), round(float(uv_ok[0, 1]), 1)],
-            [round(float(uv_ok[-1, 0]), 1), round(float(uv_ok[-1, 1]), 1)],
-        ]
-
-    grid_lines: list[dict[str, Any]] = []
-    n_x = int(round((gx_hi - gx_lo) / step)) + 1
-    for ix in range(n_x):
-        gx = gx_lo + ix * step
-        seg = _project_world_segment(gx, gy_lo, gx, gy_hi)
-        if seg is not None:
-            grid_lines.append({"axis": "x", "value_m": round(gx, 2), "p1": seg[0], "p2": seg[1]})
-    n_y = int(round((gy_hi - gy_lo) / step)) + 1
-    for iy in range(n_y):
-        gy = gy_lo + iy * step
-        seg = _project_world_segment(gx_lo, gy, gx_hi, gy)
-        if seg is not None:
-            grid_lines.append({"axis": "y", "value_m": round(gy, 2), "p1": seg[0], "p2": seg[1]})
-
-    return {
-        "ok": True,
-        "homography": [[round(float(c), 8) for c in row] for row in H],
-        "reprojection_error_m": round(err, 4),
-        "zone_world": zone_world,
-        "tripwires": tripwires_world,
-        "grid_lines": grid_lines,
-        "grid_spacing_m": step,
-        "img_w": img_w,
-        "img_h": img_h,
-    }, 200
 
 
 def _reanalyze_analytics(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
