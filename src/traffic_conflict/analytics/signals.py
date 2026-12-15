@@ -201,12 +201,18 @@ def _crosses_segment(p0: tuple[float, float], p1: tuple[float, float], s1: tuple
     return ((a1 > 0 and a2 <= 0) or (a1 < 0 and a2 >= 0)) and ((b1 > 0 and b2 < 0) or (b1 < 0 and b2 > 0))
 
 
+def _with_confidence(observations: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A supplied timing log need not state a confidence; it is then taken as given."""
+    return [obs if obs.get("confidence") is not None else {**obs, "confidence": 1.0} for obs in observations or []]
+
+
 def summarize_signal_timeline(
     observations: list[dict[str, Any]],
     *,
     source_mode: str = "visual_roi_detector",
 ) -> dict[str, Any]:
     """Compress raw signal observations into phase intervals, transitions, and cycle estimates."""
+    observations = _with_confidence(observations)
     if not observations:
         return {
             "source_mode": source_mode,
@@ -299,17 +305,21 @@ def analyze_signal_safety(
     source_mode: str = "visual_roi_detector",
 ) -> dict[str, Any]:
     """Screen trajectories crossing configured stop lines against active signal state timelines."""
+    signal_timeline = _with_confidence(signal_timeline)
     summary = summarize_signal_timeline(signal_timeline, source_mode=source_mode)
-    if traj is None or traj.empty or not signal_timeline or not stop_lines:
-        return {
+    if traj is None or traj.empty or not stop_lines:
+        return {                                # nothing could be screened: no number, not a zero
             **summary,
-            "potential_red_light_entries": 0,
-            "yellow_phase_entries": 0,
+            "potential_red_light_entries": None,
+            "yellow_phase_entries": None,
+            "crossings_not_judged": None,
             "events": [],
             "recommendations": [],
         }
 
-    sig_df = pd.DataFrame(signal_timeline).sort_values("timestamp_s", kind="mergesort")
+    sig_df = (pd.DataFrame(signal_timeline).sort_values("timestamp_s", kind="mergesort") if signal_timeline
+              else pd.DataFrame(columns=["signal_group", "timestamp_s", "state", "confidence"]))
+    not_judged = 0
     findings: list[dict[str, Any]] = []
     red_n = 0
     yellow_n = 0
@@ -331,8 +341,6 @@ def analyze_signal_safety(
             p2 = tuple(map(float, sl.get("p2", [0, 0])))
             sg = str(sl.get("signal_group") or "SG1")
             sg_rows = sig_df[sig_df["signal_group"].astype(str) == sg] if "signal_group" in sig_df.columns else sig_df
-            if sg_rows.empty:
-                continue
             sg_ts = sg_rows["timestamp_s"].to_numpy(dtype=float)
             sg_st = sg_rows["state"].astype(str).to_numpy()
             sg_cf = sg_rows["confidence"].to_numpy(dtype=float)
@@ -343,16 +351,21 @@ def analyze_signal_safety(
                 if float(spds[i]) < 1.5:
                     continue
                 if _crosses_segment((xs[i - 1], ys[i - 1]), (xs[i], ys[i]), p1, p2):
+                    if sg_rows.empty:
+                        not_judged += 1
+                        continue
                     started = np.flatnonzero((sg_ts <= ts[i]) & (ts[i] <= sg_ts + sg_du))
                     if len(started):                     # an entry that states its duration covers that span
                         idx = int(started[np.argmax(sg_ts[started])])
                     else:
                         idx = int(np.argmin(np.abs(sg_ts - ts[i])))
                         if abs(float(sg_ts[idx]) - float(ts[i])) > 1.5:
+                            not_judged += 1
                             continue
                     st = str(sg_st[idx])
                     cf = float(sg_cf[idx])
                     if cf < min_signal_confidence or st == "unknown":
+                        not_judged += 1
                         continue
                     if st == "red":
                         red_n += 1
@@ -391,8 +404,10 @@ def analyze_signal_safety(
 
     return {
         **summary,
-        "potential_red_light_entries": red_n,
-        "yellow_phase_entries": yellow_n,
+        # with crossings left unjudged, "none found" is not a finding; a positive count is a lower bound
+        "potential_red_light_entries": None if not_judged and not red_n else red_n,
+        "yellow_phase_entries": None if not_judged and not yellow_n else yellow_n,
+        "crossings_not_judged": not_judged,
         "events": findings,
         "recommendations": recs,
     }

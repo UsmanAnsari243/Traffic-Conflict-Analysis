@@ -376,8 +376,8 @@ export function renderIntersection(root) {
       <section class="panel pad-lg" style="margin-top:20px">
         ${sectionHead("Signal Intelligence Summary", sig.provenance_note || "Signal evaluation", pill("info", sig.source_mode || "configured"))}
         <div class="ssm-grid ssm-grid-3">
-          <div class="ssm-card"><div class="ssm-lbl">Potential Red Crossings</div><div class="ssm-val">${sig.potential_red_light_entries ?? 0}</div><div class="ssm-sub">Verify manually — non-enforcement</div></div>
-          <div class="ssm-card"><div class="ssm-lbl">Yellow Phase Entries</div><div class="ssm-val">${sig.yellow_phase_entries ?? 0}</div><div class="ssm-sub">Dilemma-zone indicator</div></div>
+          <div class="ssm-card"><div class="ssm-lbl">Potential Red Crossings</div><div class="ssm-val">${sig.potential_red_light_entries ?? "not judged"}</div><div class="ssm-sub">Verify manually — non-enforcement</div></div>
+          <div class="ssm-card"><div class="ssm-lbl">Yellow Phase Entries</div><div class="ssm-val">${sig.yellow_phase_entries ?? "not judged"}</div><div class="ssm-sub">Dilemma-zone indicator</div></div>
           <div class="ssm-card"><div class="ssm-lbl">Anomalies</div><div class="ssm-val">${(sig.anomalies || []).length}</div><div class="ssm-sub">Sequence transitions</div></div>
         </div>
       </section>
@@ -412,8 +412,8 @@ export function renderIntersection(root) {
           <div class="ssm-card"><div class="ssm-lbl">Mean Queue</div><div class="ssm-val">${q.mean_queue_vehicles ?? 0} veh</div><div class="ssm-sub">Stop/Go ${(q.stop_and_go_share ?? 0).toFixed(2)}</div></div>
           <div class="ssm-card"><div class="ssm-lbl">Delay Proxy</div><div class="ssm-val">${q.mean_delay_proxy_s ?? 0} s</div><div class="ssm-sub">Queued dwell avg</div></div>
           <div class="ssm-card"><div class="ssm-lbl">Congestion Idx</div><div class="ssm-val">${(q.congestion_index ?? 0).toFixed(2)}</div><div class="ssm-sub">0.00 free – 1.00 jammed</div></div>
-          <div class="ssm-card"><div class="ssm-lbl">Crosswalk Block</div><div class="ssm-val">${q.crosswalk_blockage_events ?? 0}</div><div class="ssm-sub">Dwell >= 1.5s</div></div>
-          <div class="ssm-card"><div class="ssm-lbl">Spillback Events</div><div class="ssm-val">${q.queue_spillback_events ?? 0}</div><div class="ssm-sub">Inside conflict box</div></div>
+          <div class="ssm-card"><div class="ssm-lbl">Crosswalk Block</div><div class="ssm-val">${q.crosswalk_blockage_events ?? "not set up"}</div><div class="ssm-sub">Dwell >= 1.5s</div></div>
+          <div class="ssm-card"><div class="ssm-lbl">Spillback Events</div><div class="ssm-val">${q.queue_spillback_events ?? "not set up"}</div><div class="ssm-sub">Inside conflict box</div></div>
         </div>
       </section>
 

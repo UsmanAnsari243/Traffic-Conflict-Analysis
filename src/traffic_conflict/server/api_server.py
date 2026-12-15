@@ -1148,6 +1148,7 @@ def _build_report_dict(
         tripwires=tripwires,
         zone_world=zone,
         speed_limit_kmh=speed_limit_kmh,
+        duration_s=_video_duration(video_path, fps),
     )
     traj_attrs = dict(getattr(traj, "attrs", {}) or {}) if traj is not None else {}
     cam_id_str = str(camera_id or "")
@@ -2555,6 +2556,7 @@ def _reanalyze_analytics(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
         tripwires=tripwires,
         zone_world=zone_world,
         speed_limit_kmh=speed_limit_kmh,
+        duration_s=existing.get("video_duration_s"),
     )
     updated = dict(existing)
     updated["traffic_analytics"] = ta

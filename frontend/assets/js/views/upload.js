@@ -28,7 +28,8 @@ const VIOLATION_LABELS = {
   wrong_way: "Wrong-Way",
   hard_braking: "Hard Braking",
   crosswalk_non_yield: "Crosswalk Non-Yield",
-  rolling_stops: "Rolling Stops",
+  vru_non_yield: "VRU Non-Yield",
+  rolling_stops: "Slow Pass Through Zone",
 };
 
 function fmtBytes(bytes) {
@@ -1074,7 +1075,7 @@ export function renderUpload(root) {
       {
         label: "Compliance Alerts",
         value: `<span class="num">${totalViol}</span>`,
-        note: `${counts.wrong_way ?? 0} wrong-way | ${counts.hard_braking ?? 0} brake | ${counts.crosswalk_non_yield ?? 0} non-yield`,
+        note: `${counts.wrong_way ?? 0} wrong-way | ${counts.hard_braking ?? 0} brake | ${(counts.crosswalk_non_yield ?? 0) + (counts.vru_non_yield ?? 0)} non-yield`,
         tone: totalViol > 0 ? "danger" : "",
       },
     ];
@@ -1138,7 +1139,7 @@ export function renderUpload(root) {
               </button>`;
           }).join("")}
         </div>`
-      : `<p class="caption" style="margin:0">No behavioral or compliance violations detected (wrong-way, hard braking, crosswalk non-yield, rolling stops).</p>`;
+      : `<p class="caption" style="margin:0">No behavioral or compliance violations detected (wrong-way, hard braking, non-yield to road users, slow zone passes).</p>`;
 
     const tmModeLabel = tm.mode === "virtual_tripwires" ? "Virtual Tripwires" : "Auto-Quadrant (N/S/E/W)";
 

@@ -91,7 +91,7 @@ def test_volume_and_mix_excludes_ego_and_extrapolates_flow():
     }
     assert vm["share_pct"]["car"] == 33.3
     assert vm["observation_duration_s"] == 10.0
-    assert vm["hourly_flow_rate"] == pytest.approx(6 * 360.0, abs=0.2)
+    assert vm["hourly_flow_rate"] == pytest.approx(4 * 360.0, abs=0.2)     # two cars, truck, motorcycle
     assert vm["flow_reliable"] is False
 
     # 60s observation marks flow_reliable=True
@@ -118,16 +118,16 @@ def test_speeds_kmh_excludes_parked_and_ego_computes_v85_and_speeding():
     assert sp["parked_count"] == 2
     assert sp["mean"] == pytest.approx(54.0, abs=0.1)
     assert sp["median_v50"] == pytest.approx(54.0, abs=0.1)
-    assert sp["p85_v85"] == pytest.approx(72.0, abs=0.1)
+    assert sp["p85_v85"] == pytest.approx(66.6, abs=0.1)      # 85th percentile of the two vehicles
     assert sp["max"] == pytest.approx(72.0, abs=0.1)
     assert sp["speeding_count"] == 1
     assert sp["speeding_pct"] == 50.0
     assert sp["speed_limit_kmh"] == 50.0
     assert sp["histogram"][0]["range"] == "0-20"
-    assert sum(b["count"] for b in sp["histogram"]) == 40
+    assert sum(b["count"] for b in sp["histogram"]) == 2
     by_rng = {b["range"]: b["count"] for b in sp["histogram"]}
-    assert by_rng["20-40"] == 20
-    assert by_rng["60-80"] == 20
+    assert by_rng["20-40"] == 1
+    assert by_rng["60-80"] == 1
 
 
 def test_headways_same_direction_tailgating_and_corridor_filtering():
@@ -334,21 +334,21 @@ def test_compliance_hard_braking_crosswalk_non_yield_and_rolling_stops():
     res = compute_traffic_analytics(pd.DataFrame(rows), zone_world=zone)
     cv = res["compliance_violations"]
     assert cv["counts"]["hard_braking"] == 1
-    assert cv["counts"]["crosswalk_non_yield"] == 1
+    assert cv["counts"]["vru_non_yield"] == 1
     assert cv["counts"]["rolling_stops"] == 1
     by_type = {e["type"]: e for e in cv["events"]}
     assert by_type["hard_braking"]["track_id"] == 1
-    assert by_type["crosswalk_non_yield"]["track_id"] == 5
-    assert by_type["crosswalk_non_yield"]["other_track_id"] == 3
+    assert by_type["vru_non_yield"]["track_id"] == 5
+    assert by_type["vru_non_yield"]["other_track_id"] == 3
     assert by_type["rolling_stops"]["track_id"] == 7
 
-    # Also verify crosswalk_non_yield works without zone_world (via crossing path <= 8 m)
+    # Also verify vru_non_yield works without zone_world (via crossing path <= 8 m)
     no_zone_rows = (
         _make_track(10, "person", 15.0, 1.0, 0.0, 0.0, n_frames=5)
         + _make_track(11, "car", 0.0, 0.0, 10.0, 0.0, n_frames=5, accel=0.0)
     )
     res_nz = compute_traffic_analytics(pd.DataFrame(no_zone_rows), zone_world=None)
-    assert res_nz["compliance_violations"]["counts"]["crosswalk_non_yield"] == 1
+    assert res_nz["compliance_violations"]["counts"]["vru_non_yield"] == 1
     assert res_nz["compliance_violations"]["counts"]["rolling_stops"] == 0
 
     # Verify top-25 cap on violation events while counts retain true total

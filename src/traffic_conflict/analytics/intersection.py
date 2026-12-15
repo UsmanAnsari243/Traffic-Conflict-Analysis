@@ -9,6 +9,7 @@ import pandas as pd
 from matplotlib.path import Path as MplPath
 
 from .traffic_stats import (
+    is_high_risk,
     PARKED_SPEED_MPS,
     VRU_CLASSES,
     _classify_turn,
@@ -138,6 +139,14 @@ def classify_movements(
     return track_movements, summary
 
 
+def _longest_stay(samples: pd.DataFrame, max_gap_s: float = 0.5) -> pd.Series:
+    """Longest unbroken time each user spends in these samples."""
+    ordered = samples.sort_values(["_key", "t"])
+    new_stay = (ordered["_key"] != ordered["_key"].shift()) | (ordered["t"].diff() > max_gap_s)
+    stays = ordered.groupby(new_stay.cumsum()).agg(key=("_key", "first"), start=("t", "min"), end=("t", "max"))
+    return (stays.end - stays.start).groupby(stays.key).max()
+
+
 def analyze_queues_and_congestion(
     non_ego: pd.DataFrame,
     parked_keys: set[tuple[str, Any]],
@@ -211,11 +220,9 @@ def analyze_queues_and_congestion(
         ]
         by_t = queued.groupby("_t_key", sort=False)
         q_counts = by_t["_key"].nunique()
-        max_q = int(q_counts.max()) if len(q_counts) else 0
-        mean_q = round(float(q_counts.mean()), 2) if len(q_counts) else 0.0
+        longest: list[int] = []          # per instant: the most vehicles standing together on one approach
         for _, grp in by_t:
-            if len(grp) < 2:
-                continue
+            longest.append(1)
             for _, app_grp in grp.groupby("_approach", sort=False):
                 if len(app_grp) < 2:
                     continue
@@ -237,11 +244,16 @@ def analyze_queues_and_congestion(
                             visited[nb] = True
                             comp.append(nb)
                             queue_bfs.append(nb)
+                    longest[-1] = max(longest[-1], len(comp))
                     if len(comp) >= 2:
                         c_pts = pts[comp]
                         span = float(math.hypot(float(c_pts[:, 0].max() - c_pts[:, 0].min()), float(c_pts[:, 1].max() - c_pts[:, 1].min())))
                         if span > max_span_m:
                             max_span_m = span
+
+    if not queued.empty:
+        max_q = max(longest)
+        mean_q = round(float(np.mean(longest)), 2)
 
     # Per-zone queue lengths when queue_zones configured
     by_zone: list[dict[str, Any]] = []
@@ -263,7 +275,7 @@ def analyze_queues_and_congestion(
             by_zone.append({"zone": name, "max_vehicles": 0, "mean_vehicles": 0.0, "unique_queued_users": 0})
 
     # Crosswalk & conflict-zone blocking: motorized user dwelling slow (<= 1.5 m/s) inside crosswalk/junction box >= 1.5s
-    cw_block = 0
+    cw_block = 0 if crosswalks else None      # None: nothing configured to judge against
     if crosswalks and not queued.empty:
         slow = queued[queued["speed"] <= 1.5]
         if not slow.empty:
@@ -274,10 +286,10 @@ def analyze_queues_and_congestion(
                 hit_cw |= _pts_in_poly(pts_s, poly)
             if np.any(hit_cw):
                 blocked = slow.loc[hit_cw]
-                dur_by_k = blocked.groupby("_key")["t"].agg(lambda s: float(s.max() - s.min()))
+                dur_by_k = _longest_stay(blocked)
                 cw_block = int((dur_by_k >= 1.5).sum())
 
-    spill_events = 0
+    spill_events = 0 if conflict_zones else None
     if conflict_zones and not queued.empty:
         slow = queued[queued["speed"] <= 1.5]
         if not slow.empty:
@@ -288,11 +300,11 @@ def analyze_queues_and_congestion(
                 hit_cz |= _pts_in_poly(pts_s, poly)
             if np.any(hit_cz):
                 spill = slow.loc[hit_cz]
-                dur_by_k = spill.groupby("_key")["t"].agg(lambda s: float(s.max() - s.min()))
+                dur_by_k = _longest_stay(spill)
                 spill_events = int((dur_by_k >= 2.0).sum())
 
     # Conservative delay proxy (time spent <= 2.2 m/s per active user)
-    per_user_slow_s = queued.groupby("_key")["t"].agg(lambda s: float(s.max() - s.min())).to_numpy() if not queued.empty else np.array([])
+    per_user_slow_s = _longest_stay(queued).to_numpy() if not queued.empty else np.array([])
     mean_delay = round(float(np.mean(per_user_slow_s)), 2) if len(per_user_slow_s) else 0.0
 
     # Congestion index 0..1 (weighted mix of stop-and-go share & normalized queue)
@@ -355,7 +367,7 @@ def build_movement_conflict_matrix(
             },
         )
         rec["conflicts"] += 1
-        if risk >= 60.0:
+        if is_high_risk(risk, getattr(row, "risk_level", None)):
             rec["high_risk"] += 1
         if vru:
             rec["vru_conflicts"] += 1
@@ -366,7 +378,7 @@ def build_movement_conflict_matrix(
         rec["types"][ct] = rec["types"].get(ct, 0) + 1
 
     pairs = sorted(cell_acc.values(), key=lambda x: (-x["conflicts"], -x["peak_risk"]))
-    high_risk = [p for p in pairs if p["high_risk"] > 0 or p["peak_risk"] >= 60.0]
+    high_risk = [p for p in pairs if p["high_risk"] > 0]
     return {"pairs": pairs, "high_risk_pairs": high_risk, "unmapped_events": unmapped}
 
 
@@ -413,7 +425,7 @@ def identify_intersection_issues(
         issues.append({
             "id": f"movement_conflict_{len(issues)}",
             "title": f"Recurring Movement Conflict: {mp['movement_a']} vs {mp['movement_b']}",
-            "severity": "high" if mp["peak_risk"] >= 60 else "medium",
+            "severity": "high",
             "evidence_tier": "observed_metric",
             "detail": f"{mp['conflicts']} conflicts, peak risk {mp['peak_risk']}%, min TTC {mp['min_ttc_s']} s.",
         })
@@ -437,7 +449,7 @@ def identify_intersection_issues(
             })
 
     # 4. Excessive queue, crosswalk blockage, or spillback
-    if queues.get("crosswalk_blockage_events", 0) > 0:
+    if (queues.get("crosswalk_blockage_events") or 0) > 0:
         issues.append({
             "id": "crosswalk_blockage",
             "title": "Crosswalk Obstruction by Queued Traffic",
@@ -481,7 +493,7 @@ def identify_intersection_issues(
         })
 
     # 6. Signal anomalies if provided
-    if signal_summary and signal_summary.get("potential_red_light_entries", 0) > 0:
+    if signal_summary and (signal_summary.get("potential_red_light_entries") or 0) > 0:
         issues.append({
             "id": "potential_red_light_entries",
             "title": "Potential Stop-Line Crossing During Red Signal",
@@ -531,6 +543,7 @@ def diagnose_intersection(
         events=events,
         tripwires=tripwires,
         zone_world=zone_poly,
+        crosswalks=[c.get("polygon") if isinstance(c, dict) else c for c in cfg.get("crosswalks") or []] or None,
         speed_limit_kmh=speed_limit_kmh,
     )
     track_movements, movement_summary = classify_movements(non_ego, parked_keys, track_cls, cfg)
@@ -554,7 +567,7 @@ def diagnose_intersection(
     safety_score = None if non_ego.empty else round(max(0.0, 100.0 - safety_penalty), 1)   # no users: not assessed
 
     cong = float(queues.get("congestion_index", 0.0))
-    cw_blk = int(queues.get("crosswalk_blockage_events", 0))
+    cw_blk = int(queues.get("crosswalk_blockage_events") or 0)
     ops_score = None if non_ego.empty else round(max(0.0, 100.0 - cong * 65.0 - min(25.0, cw_blk * 8.0)), 1)
 
     return {
@@ -600,6 +613,11 @@ def compare_intersection_reports(before: dict[str, Any], after: dict[str, Any]) 
     a_dur = float(after.get("duration_s", 0.0) or 0.0)
 
     ratio = (max(b_dur, a_dur) / max(min(b_dur, a_dur), 1.0)) if (b_dur > 0 and a_dur > 0) else 1.0
+    caveat = None
+    if b_dur < 60.0 or a_dur < 60.0:
+        caveat = "A period is shorter than 60 s: the two are not comparable."
+    elif ratio > 3.0:
+        caveat = "Observation durations differ significantly (>3x); rely on exposure-normalized rates."
     return {
         "before_duration_s": b_dur,
         "after_duration_s": a_dur,
@@ -612,5 +630,5 @@ def compare_intersection_reports(before: dict[str, Any], after: dict[str, Any]) 
             "max_queue_vehicles": int(a_q.get("max_queue_vehicles", 0)) - int(b_q.get("max_queue_vehicles", 0)),
             "congestion_index": round(float(a_q.get("congestion_index", 0.0)) - float(b_q.get("congestion_index", 0.0)), 3),
         },
-        "caveat": None if ratio <= 3.0 else "Observation durations differ significantly (>3x); rely on exposure-normalized rates.",
+        "caveat": caveat,
     }

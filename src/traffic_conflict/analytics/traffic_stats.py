@@ -18,12 +18,24 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ..risk.scorer import tier_thresholds
+
 EGO_TRACK_ID = 0
 VRU_CLASSES = frozenset({"person", "bicycle", "motorcycle"})
 NON_MOTORIZED_VRU_CLASSES = frozenset({"person", "bicycle"})
 
 PARKED_SPEED_MPS = 0.3
-HIGH_RISK_THRESHOLD = 60.0
+
+
+def is_high_risk(score: Any, level: Any = None) -> bool:
+    """The one rule for "high risk": the event's own level when it has one, else the configured score threshold."""
+    if isinstance(level, str) and level.strip() and level.strip().lower() != "nan":
+        return level.strip().lower() in {"high", "high risk", "severe", "critical"}
+    try:
+        return float(score) >= tier_thresholds()["high"]
+    except (TypeError, ValueError):
+        return False
+
 
 SPEED_BINS: tuple[tuple[float, float, str], ...] = (
     (0.0, 20.0, "0-20"),
@@ -264,6 +276,7 @@ def _parked_track_keys(non_ego: pd.DataFrame) -> set[tuple[str, Any]]:
 def _compute_volume_and_mix(
     track_cls: dict[tuple[str, Any], str],
     duration_s: float,
+    moving_vehicles: int,
 ) -> dict[str, Any]:
     total = len(track_cls)
     by_class: dict[str, int] = {}
@@ -279,7 +292,7 @@ def _compute_volume_and_mix(
         if total > 0
         else {}
     )
-    hourly_flow = round(total * (3600.0 / duration_s), 1) if duration_s >= 1.0 else 0.0
+    hourly_flow = round(moving_vehicles * (3600.0 / duration_s), 1) if duration_s >= 1.0 else 0.0
     return {
         "total_road_users": int(total),
         "motorized_count": int(motorized_count),
@@ -327,7 +340,8 @@ def _compute_speeds(
             "histogram": empty_hist,
         }
 
-    spd_kmh = flowing["speed"].to_numpy(dtype=float) * 3.6
+    # one speed per road user (its median), so a vehicle followed for longer does not count for more
+    spd_kmh = flowing.groupby("_key", sort=False)["speed"].median().to_numpy(dtype=float) * 3.6
     track_p85_kmh = flowing.groupby("_key", sort=False)["speed"].quantile(0.85) * 3.6
     n_flowing_tracks = len(track_p85_kmh)
     speeding_count = int((track_p85_kmh > limit).sum())
@@ -665,7 +679,7 @@ def _compute_exposure_rates(
     n_events = len(events)
     risk_col = next((c for c in ("risk_peak", "risk_score", "risk") if c in events.columns), None)
     risk_fallback = (
-        pd.to_numeric(events[risk_col], errors="coerce").fillna(0.0) >= HIGH_RISK_THRESHOLD
+        pd.to_numeric(events[risk_col], errors="coerce").fillna(0.0) >= tier_thresholds()["high"]
         if risk_col is not None
         else pd.Series(False, index=events.index)
     )
@@ -838,8 +852,12 @@ def _detect_hard_braking(
 def _detect_crosswalk_non_yield(
     non_ego: pd.DataFrame,
     zone_polys: list[np.ndarray],
+    crosswalk_polys: list[np.ndarray],
 ) -> list[dict[str, Any]]:
-    """Detect approaching motorized vehicles failing to decelerate for VRUs at TTC < 3.0 s."""
+    """Detect approaching motorized vehicles failing to decelerate for VRUs at TTC < 3.0 s.
+
+    It is a crosswalk violation only where a crosswalk is configured; otherwise it is reported as a non-yield.
+    """
     if non_ego.empty:
         return []
 
@@ -852,9 +870,10 @@ def _detect_crosswalk_non_yield(
     if vrus.empty or vehs.empty:
         return []
 
-    if zone_polys:
+    area = crosswalk_polys or zone_polys
+    if area:
         vru_pts = vrus[["x", "y"]].to_numpy(dtype=float)
-        vrus = vrus[_points_in_zones(vru_pts, zone_polys)]
+        vrus = vrus[_points_in_zones(vru_pts, area)]
         if vrus.empty:
             return []
 
@@ -890,7 +909,7 @@ def _detect_crosswalk_non_yield(
     violations: list[dict[str, Any]] = []
     for r in flagged.itertuples():
         violations.append({
-            "type": "crosswalk_non_yield",
+            "type": "crosswalk_non_yield" if crosswalk_polys else "vru_non_yield",
             "severity": "high",
             "t": round(float(r.t), 2),
             "track_id": r.track_id_veh,
@@ -933,13 +952,13 @@ def _detect_rolling_stops(
             cls_name = track_cls.get(key, "car")
             violations.append({
                 "type": "rolling_stops",
-                "severity": "medium",
+                "severity": "low",
                 "t": round(float(grp["t"].iloc[idx_min]), 2),
                 "track_id": key[1],
                 "cls": cls_name,
                 "x": round(float(grp["x"].iloc[idx_min]), 2),
                 "y": round(float(grp["y"].iloc[idx_min]), 2),
-                "detail": f"Rolling stop through zone (min speed {min_spd * 3.6:.1f} km/h)",
+                "detail": f"Slow pass through zone, min speed {min_spd * 3.6:.1f} km/h (no stop control is configured)",
             })
     return violations
 
@@ -949,10 +968,11 @@ def _compute_compliance_violations(
     parked_keys: set[tuple[str, Any]],
     track_cls: dict[tuple[str, Any], str],
     zone_polys: list[np.ndarray],
+    crosswalk_polys: list[np.ndarray],
 ) -> dict[str, Any]:
     ww = _detect_wrong_way(non_ego, track_cls)
     hb = _detect_hard_braking(non_ego, parked_keys, track_cls)
-    cny = _detect_crosswalk_non_yield(non_ego, zone_polys)
+    cny = _detect_crosswalk_non_yield(non_ego, zone_polys, crosswalk_polys)
     rs = _detect_rolling_stops(non_ego, track_cls, zone_polys)
 
     all_events = ww + hb + cny + rs
@@ -962,7 +982,8 @@ def _compute_compliance_violations(
     counts = {
         "wrong_way": len(ww),
         "hard_braking": len(hb),
-        "crosswalk_non_yield": len(cny),
+        "crosswalk_non_yield": len(cny) if crosswalk_polys else None,      # None: no crosswalk to judge against
+        "vru_non_yield": 0 if crosswalk_polys else len(cny),
         "rolling_stops": len(rs),
     }
     return {
@@ -1001,6 +1022,11 @@ def _compute_time_series(
     bin_idx = np.floor((work["t"].to_numpy(dtype=float) - t_min) / bin_s + 1e-9).astype(int)
     bin_idx = np.clip(bin_idx, 0, n_bins - 1)
     work["_bin"] = bin_idx
+    # flow counts each moving vehicle once, in the bin where it first appears
+    moving = non_ego[(~non_ego["_key"].isin(parked_keys)) & (~non_ego["cls"].isin(NON_MOTORIZED_VRU_CLASSES))]
+    first_seen = moving.groupby("_key", sort=False)["t"].min().to_numpy(dtype=float)
+    arrival_bins = np.clip(np.floor((first_seen - t_min) / bin_s + 1e-9).astype(int), 0, n_bins - 1)
+    arrivals = np.bincount(arrival_bins, minlength=n_bins)
     work["_flowing"] = (~work["_key"].isin(parked_keys)) & (work["speed"] >= PARKED_SPEED_MPS)
 
     users_per_bin = work.groupby("_bin", sort=False)["_key"].nunique().to_dict()
@@ -1015,7 +1041,7 @@ def _compute_time_series(
             "t": round(t_min + i * bin_s, 2),
             "active_users": active,
             "mean_speed_kmh": mean_v,
-            "flow_vph": round(active * (3600.0 / bin_s), 1),
+            "flow_vph": round(int(arrivals[i]) * (3600.0 / bin_s), 1),
         })
     return out
 
@@ -1025,6 +1051,8 @@ def compute_traffic_analytics(
     events: pd.DataFrame | None = None,
     tripwires: list[dict] | None = None,
     zone_world: list | None = None,
+    crosswalks: list | None = None,
+    duration_s: float | None = None,
     speed_limit_kmh: float = 50.0,
 ) -> dict[str, Any]:
     """Compute systemic traffic engineering telemetry from ground-plane trajectories.
@@ -1050,12 +1078,14 @@ def compute_traffic_analytics(
         Strictly JSON-serializable dictionary covering volume & mix, speeds, headways,
         turning movements, exposure rates, compliance violations, and time series.
     """
-    all_valid, non_ego, duration_s = _prepare_trajectories(traj)
+    all_valid, non_ego, tracked_s = _prepare_trajectories(traj)
+    duration_s = float(duration_s) if duration_s else tracked_s      # the footage is the exposure, when it is known
     track_cls = _track_mode_classes(non_ego)
     parked_keys = _parked_track_keys(non_ego)
     zone_polys = _normalize_zones(zone_world)
 
-    volume_and_mix = _compute_volume_and_mix(track_cls, duration_s)
+    moving_vehicles = sum(1 for key, cls_name in track_cls.items() if cls_name not in NON_MOTORIZED_VRU_CLASSES and key not in parked_keys)
+    volume_and_mix = _compute_volume_and_mix(track_cls, duration_s, moving_vehicles)
     speeds_kmh = _compute_speeds(non_ego, parked_keys, speed_limit_kmh)
     headways = _compute_headways(non_ego)
     turning_movements = _compute_turning_movements(non_ego, parked_keys, track_cls, tripwires)
@@ -1065,7 +1095,8 @@ def compute_traffic_analytics(
         volume_and_mix["motorized_count"],
         volume_and_mix["vru_count"],
     )
-    compliance_violations = _compute_compliance_violations(non_ego, parked_keys, track_cls, zone_polys)
+    compliance_violations = _compute_compliance_violations(
+        non_ego, parked_keys, track_cls, zone_polys, _normalize_zones(crosswalks))
     time_series = _compute_time_series(all_valid, non_ego, parked_keys)
 
     return _sanitize_json({

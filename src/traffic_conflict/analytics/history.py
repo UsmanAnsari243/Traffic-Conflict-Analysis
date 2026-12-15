@@ -8,6 +8,7 @@ from typing import Any
 
 import numpy as np
 
+from .traffic_stats import is_high_risk
 from ..storage.db import list_warnings, query_historical_metrics, record_historical_metric
 
 TREND_LIMIT = 500          # newest sessions listed one by one; totals always cover all of them
@@ -33,7 +34,7 @@ def record_audit_history(
     dur_s = float(report.get("video_duration_s") or vol.get("duration_s") or 0.0)
     tot_users = int(vol.get("total_road_users") or vol.get("total_users") or report.get("vehicles_analyzed") or 0)
     n_conf = int(report.get("total_conflicts") or exp.get("total_conflicts") or 0)
-    n_high = int(exp.get("high_risk_conflicts") or sum(1 for e in report.get("events", []) if float(e.get("risk_score", 0)) >= 60.0))
+    n_high = int(exp.get("high_risk_conflicts") or sum(1 for e in report.get("events", []) if is_high_risk(e.get("risk_score", 0), e.get("risk_level"))))
     n_vru = int(vol.get("vru_count") or 0)
     n_vru_c = int(exp.get("vru_conflicts") or sum(1 for e in report.get("events", []) if e.get("vru_involved")))
     rate_1k = round(n_conf * 1000.0 / max(tot_users, 1), 2)
