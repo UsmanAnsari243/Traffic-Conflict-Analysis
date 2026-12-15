@@ -109,6 +109,12 @@ def build_historical_summary(
         limit=-1,
         db_path=db_path,
     )
+    # warnings come from live streams: the same time window applies, and a video-audit filter excludes them
+    if source_kind == "video_audit":
+        warnings = []
+    warnings = [w for w in warnings
+                if (not start_ts or str(w.get("created_at", "")) >= start_ts)
+                and (not end_ts or str(w.get("created_at", "")) <= end_ts)]
     if event_type:
         et = event_type.lower()
         warnings = [w for w in warnings if et in str(w.get("event_type", "")).lower()]
@@ -148,8 +154,9 @@ def build_historical_summary(
             "congestion_index": float(r.get("congestion_index", 0.0)),
         })
 
+    warning_types: dict[str, int] = defaultdict(int)
     for w in warnings:
-        type_totals[str(w.get("event_type") or "conflict")] += 1
+        warning_types[str(w.get("event_type") or "conflict")] += 1
 
     # Statistical reliability note
     stat_note = None
@@ -170,12 +177,14 @@ def build_historical_summary(
             "vru_conflicts": total_vru_conf,
             "exposure_rate_per_1k": round(total_conf * 1000.0 / max(total_users, 1), 2),
             "conflicts_per_hour": round(total_conf * 3600.0 / max(total_dur, 1.0), 1) if total_dur > 0 else 0.0,
-            "active_warnings_logged": len(warnings),
+            "active_warnings_logged": sum(w.get("state") not in ("resolved", "expired") for w in warnings),
         },
         "recurrent_types": sorted(
             [{"type": k, "count": v} for k, v in type_totals.items()],
             key=lambda x: -x["count"],
         ),
+        "warning_types": sorted(
+            [{"type": k, "count": v} for k, v in warning_types.items()], key=lambda x: -x["count"]),
         "by_hour": [{"hour": k, **v} for k, v in sorted(by_hour.items())],
         "trend": trend_series[-TREND_LIMIT:],
         "trend_truncated": len(trend_series) > TREND_LIMIT,

@@ -235,33 +235,47 @@ def summarize_signal_timeline(
         durations = {"red": 0.0, "yellow": 0.0, "green": 0.0, "unknown": 0.0}
         trans: list[dict[str, Any]] = []
         red_starts: list[float] = []
-        prev_st = states[0]
-        seg_t0 = times[0]
+        # an entry that states its duration covers that long; time up to the next entry after that is unknown
+        stated = (grp["duration_s"].fillna(0.0).astype(float).tolist() if "duration_s" in grp else [0.0] * len(times))
+        segments: list[list[Any]] = []                  # [start, end, state, confidence], neighbours merged
+        for i, state in enumerate(states):
+            t0 = times[i]
+            following = times[i + 1] if i + 1 < len(times) else None
+            end = t0 + stated[i] if stated[i] > 0 else (following if following is not None else t0)
+            if following is not None:
+                end = min(end, following)
+            parts = [[t0, end, state if state in durations else "unknown", confs[i]]]
+            if following is not None and following - end > 1e-6:
+                parts.append([end, following, "unknown", 0.0])
+            for part in parts:
+                if segments and segments[-1][2] == part[2]:
+                    segments[-1][1] = part[1]
+                else:
+                    segments.append(part)
 
-        for i in range(1, len(states)):
-            dt = max(0.0, times[i] - times[i - 1])
-            durations[prev_st if prev_st in durations else "unknown"] += dt
-            if states[i] != prev_st:
-                if states[i] == "red":
-                    red_starts.append(times[i])
-                # Flag irregular R -> Y jump (skipping Green)
-                if prev_st == "red" and states[i] == "yellow":
-                    anomalies.append({
-                        "signal_group": sg,
-                        "t": round(times[i], 2),
-                        "type": "irregular_phase_sequence",
-                        "detail": "Observed red->yellow without intermediate green observation.",
-                    })
-                trans.append({
+        for k, (t0, t1, state, _conf) in enumerate(segments):
+            durations[state] += max(0.0, t1 - t0)
+            if state == "red" and (k > 0 or stated[0] > 0):     # a declared first window is a real onset
+                red_starts.append(t0)
+            if k == 0:
+                continue
+            p0, _p1, previous, _c = segments[k - 1]
+            # Flag irregular R -> Y jump (skipping Green)
+            if previous == "red" and state == "yellow":
+                anomalies.append({
                     "signal_group": sg,
-                    "t": round(times[i], 2),
-                    "from": prev_st,
-                    "to": states[i],
-                    "duration_prev_s": round(times[i] - seg_t0, 2),
-                    "confidence": round(confs[i], 3),
+                    "t": round(t0, 2),
+                    "type": "irregular_phase_sequence",
+                    "detail": "Observed red->yellow without intermediate green observation.",
                 })
-                prev_st = states[i]
-                seg_t0 = times[i]
+            trans.append({
+                "signal_group": sg,
+                "t": round(t0, 2),
+                "from": previous,
+                "to": state,
+                "duration_prev_s": round(t0 - p0, 2),
+                "confidence": round(segments[k][3], 3),
+            })
 
         all_transitions.extend(trans)
         cycle_est = None
