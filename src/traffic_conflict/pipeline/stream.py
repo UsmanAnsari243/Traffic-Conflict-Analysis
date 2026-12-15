@@ -25,7 +25,7 @@ from ..metrics.pairs import UNMEASURABLE_PAIR_STATES, build_pairs
 from ..risk.evt import enrich_safety_indicators
 from ..risk.features import add_features
 from ..models.trust import UntrustedModel, verify_weights
-from ..risk.scorer import MLScorer, kinematic_adjust, risk_tier, rule_score
+from ..risk.scorer import MLScorer, kinematic_adjust, risk_tier, tier_thresholds, rule_score
 from ..tracking.tracker import (
     require_local_weights,
     MultiScaleTrafficDetector,
@@ -672,7 +672,7 @@ class LiveConflictDetector:
                 id_a, id_b, r = int(p.track_id_a), int(p.track_id_b), float(p.risk)
                 p_val = str(getattr(p, "pair_validity", "valid"))
                 if p_val in invalid_gate_vals:
-                    r = min(r, 15.0)
+                    r = min(r, tier_thresholds()["low"] - 1.0)     # below every tier, as in the offline scorer
                 level = risk_tier(r)
                 is_vru = bool(getattr(p, "vru_involved", False))
                 if level != "safe":
