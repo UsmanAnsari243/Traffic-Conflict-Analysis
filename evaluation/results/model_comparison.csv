@@ -1,5 +1,8 @@
 ,threshold,pr_auc,precision,recall,f1,event_recall,event_precision,false_alarms_per_min,median_lead_s,caught_1s_early
-HistGBM (deployed 18-feature model),29.2,0.667,0.692,0.604,0.645,0.773,0.679,1.686,1.8,0.605
+HistGBM (deployed 18-feature model),53.2,0.66,0.615,0.643,0.628,0.797,0.615,2.343,1.8,0.622
+PyTorch TabularRiskMLP (.pt),51.1,0.585,0.604,0.561,0.582,0.738,0.609,2.2,1.8,0.552
+Legacy synthetic baseline (archived),29.2,0.667,0.692,0.604,0.645,0.773,0.679,1.686,1.8,0.605
+LightGBM (18 features),29.6,0.692,0.623,0.697,0.658,0.82,0.59,2.686,1.9,0.669
 Gradient boosting (base 11 features),25.0,0.52,0.5,0.532,0.515,0.773,0.492,3.8,1.3,0.576
 Random forest (18 features),28.7,0.645,0.625,0.618,0.622,0.744,0.621,2.229,1.9,0.599
 Logistic regression (18 features),13.1,0.138,0.253,0.378,0.303,0.622,0.206,11.8,1.5,0.395

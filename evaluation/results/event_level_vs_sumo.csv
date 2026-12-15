@@ -2,5 +2,7 @@
 Baseline: TTC now < 1.5 s,172,64,0.372,1.4,0.279,395,0.134,9.771
 Baseline: TTC now < 2.5 s,172,95,0.552,2.3,0.43,886,0.098,22.829
 Baseline: TTC now < 3.5 s,172,99,0.576,2.4,0.448,1308,0.072,34.686
-Rule-based score (thr 55),172,87,0.506,2.0,0.39,767,0.098,19.771
-ML risk score (trained on SUMO label) (thr 29),172,133,0.773,1.8,0.605,184,0.679,1.686
+Rule-based score (thr 55),172,86,0.5,2.0,0.39,762,0.098,19.629
+ML risk score (trained on SUMO label) (thr 44),172,142,0.826,1.9,0.692,272,0.511,3.8
+PyTorch MLP risk score (.pt) (thr 46),172,137,0.797,1.9,0.651,325,0.415,5.429
+Legacy synthetic baseline (archived) (thr 22),172,139,0.808,1.9,0.674,250,0.552,3.2
