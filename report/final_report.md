@@ -1,3 +1,5 @@
+> Update, 2026-12-15: this report describes the earlier state. The current state is in `PROJECT_STATUS.md` and `PHASE6/FINAL_REPORT_PHASE6.md`.
+
 # AI-Driven Traffic Conflict Analysis & Surrogate Safety Assessment
 ## End-to-End Predictive, Explainable, and Counterfactual Pipeline for Video, Live Streams, and Simulation
 
