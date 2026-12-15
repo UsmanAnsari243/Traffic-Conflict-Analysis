@@ -1,20 +1,8 @@
 """First-class measurement quality, analytical pinhole/size depth fusion, and uncertainty propagation."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
-from typing import Any, Literal
-
 import numpy as np
 import pandas as pd
-
-MeasurementValidity = Literal[
-    "valid",
-    "low_confidence",
-    "uncalibrated",
-    "out_of_range",
-    "insufficient_observations",
-    "geometrically_inconsistent",
-]
 
 VEHICLE_WIDTH_PRIOR_M: dict[str, tuple[float, float]] = {
     "car": (1.80, 0.16),
@@ -57,26 +45,6 @@ UNCERTAINTY_COLUMNS: list[str] = [
     "estimation_method",
     "calibration_status",
 ]
-
-
-@dataclass(frozen=True)
-class MeasurementEstimate:
-    """Structured first-class representation of a physical kinematic measurement and its quality."""
-
-    value: float
-    unit: str
-    confidence: float
-    uncertainty: float
-    validity: MeasurementValidity
-    estimation_method: str
-    calibration_status: str
-
-    def to_dict(self) -> dict[str, Any]:
-        d = asdict(self)
-        d["value"] = float(self.value) if np.isfinite(self.value) else None
-        d["confidence"] = float(np.clip(self.confidence, 0.0, 1.0)) if np.isfinite(self.confidence) else 0.0
-        d["uncertainty"] = float(self.uncertainty) if np.isfinite(self.uncertainty) else None
-        return d
 
 
 def pinhole_ground_depth_and_sigma(
@@ -327,60 +295,3 @@ def compute_measurement_validity(
         validity[:] = "insufficient_observations"
 
     return np.round(pos_conf, 3), np.round(vel_conf, 3), validity
-
-
-def summarize_track_measurement(track_df: pd.DataFrame) -> dict[str, MeasurementEstimate]:
-    """Build structured MeasurementEstimate summaries for a single track's position and speed."""
-    if track_df is None or track_df.empty:
-        empty_est = MeasurementEstimate(
-            value=0.0,
-            unit="m/s",
-            confidence=0.0,
-            uncertainty=99.0,
-            validity="insufficient_observations",
-            estimation_method="none",
-            calibration_status="uncalibrated",
-        )
-        return {"position": empty_est, "speed": empty_est}
-
-    spd = float(track_df["speed"].median()) if "speed" in track_df.columns else 0.0
-    dist = float(np.hypot(track_df["x"], track_df["y"]).median()) if {"x", "y"} <= set(track_df.columns) else 0.0
-    pos_sig = float(track_df["pos_sigma_m"].median()) if "pos_sigma_m" in track_df.columns else 0.5
-    vel_sig = float(track_df["vel_sigma_mps"].median()) if "vel_sigma_mps" in track_df.columns else 0.8
-    pos_conf = float(track_df["pos_confidence"].median()) if "pos_confidence" in track_df.columns else 0.75
-    vel_conf = float(track_df["vel_confidence"].median()) if "vel_confidence" in track_df.columns else 0.75
-    val_mode = (
-        str(track_df["measurement_validity"].mode().iloc[0])
-        if ("measurement_validity" in track_df.columns and len(track_df["measurement_validity"].mode()))
-        else "valid"
-    )
-    est_method = (
-        str(track_df["estimation_method"].iloc[0])
-        if "estimation_method" in track_df.columns
-        else "kalman_rts_homo"
-    )
-    calib_st = (
-        str(track_df["calibration_status"].iloc[0])
-        if "calibration_status" in track_df.columns
-        else "auto_calibrated"
-    )
-    return {
-        "position": MeasurementEstimate(
-            value=dist,
-            unit="m",
-            confidence=pos_conf,
-            uncertainty=pos_sig,
-            validity=val_mode,  # type: ignore[arg-type]
-            estimation_method=est_method,
-            calibration_status=calib_st,
-        ),
-        "speed": MeasurementEstimate(
-            value=spd,
-            unit="m/s",
-            confidence=vel_conf,
-            uncertainty=vel_sig,
-            validity=val_mode,  # type: ignore[arg-type]
-            estimation_method=est_method,
-            calibration_status=calib_st,
-        ),
-    }

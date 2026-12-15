@@ -21,7 +21,6 @@ from scipy.signal import savgol_filter
 from ..utils.io import TRAJ_COLUMNS
 from .calibration import (
     derotate_points,
-    estimate_ego_hood_mask,
     estimate_frame_roll,
     homography_horizon_y,
     pixels_to_metres,
@@ -32,7 +31,6 @@ from .uncertainty import (
     compute_measurement_validity,
     fuse_ground_and_size_depth,
     homography_jacobian_sigma,
-    pinhole_ground_depth_and_sigma,
 )
 
 EGO_TRACK_ID = 0
@@ -723,29 +721,6 @@ def _retime(frames: np.ndarray, values: np.ndarray, t_eff: np.ndarray | None, fp
     if keep.sum() < 2:
         return values
     return np.interp(fr / fps, te[keep], np.asarray(values, dtype=float)[keep])
-
-
-def classify_stationary_tracks(video_path: str, tracks: pd.DataFrame, fps: float) -> set[int]:
-    """Track ids whose median Independent Motion Index is below the threshold (parked for most of the clip)."""
-    if tracks.empty or not video_path:
-        return set()
-    import cv2
-    cap = cv2.VideoCapture(video_path)
-    if not cap.isOpened():
-        return set()
-    w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 1280
-    h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 720
-    cap.release()
-    scan = scan_video_motion(video_path, tracks, None, fps, w, h)
-    if not scan:
-        return set()
-    thr = _imi_threshold(w)
-    out = set()
-    for tid, vals in scan["imi"].items():
-        series = _imi_series(vals)
-        if len(series) and float(np.median(series["imi"])) < thr:
-            out.add(tid)
-    return out
 
 
 # --------------------------------------------------------------------------- poses
@@ -1823,8 +1798,3 @@ def tracks_to_trajectories(tracks: pd.DataFrame, H: np.ndarray, fps: float,
         info["ego_speed_kmh"] = round(float(traj.loc[traj.track_id == EGO_TRACK_ID, "speed"].median()) * 3.6, 1)
     extra_cols = [c for c in (["motion_regime", "parked", "range_m"] + UNCERTAINTY_COLUMNS) if c in traj.columns]
     return traj[TRAJ_COLUMNS + box_cols + extra_cols].reset_index(drop=True)
-
-
-build_trajectories = tracks_to_trajectories
-flag_parked_tracks = classify_stationary_tracks
-
