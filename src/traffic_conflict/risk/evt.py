@@ -1,5 +1,5 @@
-"""Extreme Value Theory (Peak-Over-Threshold GPD) with Runs-Method Temporal Declustering,
-Kolmogorov-Smirnov Goodness-of-Fit Diagnostics, and Extended Surrogate Safety Indicators.
+"""Extreme Value Theory (Peak-Over-Threshold GPD) with runs declustering, a bootstrap goodness-of-fit test,
+and extended surrogate safety indicators.
 
 Computes crash-proximity tail indicators and impact severity metrics:
   - MTTC, DRAC, PSD (Proportion of Stopping Distance), TTC_OBB
@@ -119,69 +119,96 @@ def decluster_exceedances(
     return peaks
 
 
-def _decluster_physical(conv: pd.DataFrame, min_gap_s: float = 1.5) -> tuple[np.ndarray, np.ndarray]:
-    """Extract independent peak exceedances (ttc_eff and drac) declustered via runs method per pair."""
-    ttc_cols = [c for c in ("ttc_2d", "ttc_obb", "ttc", "mttc") if c in conv.columns]
-    if ttc_cols:
-        mat = np.column_stack([
-            np.where(np.isfinite(conv[c].to_numpy(dtype=float)), conv[c].to_numpy(dtype=float), np.inf)
-            for c in ttc_cols
-        ])
-        ttc_eff = np.min(mat, axis=1)
-    else:
-        ttc_eff = np.full(len(conv), np.inf, dtype=float)
-    drac = conv["drac"].to_numpy(dtype=float) if "drac" in conv.columns else np.zeros(len(conv), dtype=float)
-
-    if len(conv) == 0:
-        return ttc_eff, drac
-    if {"track_id_a", "track_id_b"} <= set(conv.columns):
-        t_vals = conv["t"].to_numpy(dtype=float) if "t" in conv.columns else np.arange(len(conv), dtype=float) * 0.1
-        work = pd.DataFrame({
-            "a": conv["track_id_a"].to_numpy(),
-            "b": conv["track_id_b"].to_numpy(),
-            "t": t_vals,
-            "ttc_eff": ttc_eff,
-            "drac": drac,
-        }).sort_values(["a", "b", "t"], kind="mergesort")
-        new_cl = (
-            (work["a"] != work["a"].shift(1))
-            | (work["b"] != work["b"].shift(1))
-            | (work["t"].diff().fillna(1e9) > float(min_gap_s))
-        )
-        work["cid"] = new_cl.cumsum()
-        by_cl = work.groupby("cid", sort=False).agg(ttc_eff=("ttc_eff", "min"), drac=("drac", "max"))
-        return by_cl["ttc_eff"].to_numpy(dtype=float), by_cl["drac"].to_numpy(dtype=float)
-    return ttc_eff, drac
+TTC_THRESHOLD_S = 3.5
+DRAC_THRESHOLD = 1.5
+SEVERE_TTC_S = 1.0
+MIN_EXCEEDANCES = 8
+MIN_EXPOSURE_S = 60.0
 
 
-def evt_safety_summary(pairs: pd.DataFrame, events: pd.DataFrame | None = None) -> dict[str, Any]:
-    """Fit Peak-Over-Threshold Generalized Pareto (GPD) tail metrics across a scene/video.
+def _declustered(conv: pd.DataFrame, values: np.ndarray, threshold: float) -> np.ndarray:
+    """Threshold first, then one maximum per run of exceedances of the same pair (runs declustering, Coles 2001 ch. 5)."""
+    ids = [c for c in ("scene_id", "track_id_a", "track_id_b") if c in conv.columns]
+    pair = conv.groupby(ids, sort=False).ngroup().to_numpy() if ids else None
+    return decluster_exceedances(conv["t"].to_numpy(dtype=float), values, threshold, pair_ids=pair)
 
-    Fits physical POT GPD over temporally declustered negated TTC (-ttc_eff above -3.5 s) and
-    DRAC (> 1.5 m/s^2) to estimate crash extrapolation (`crash_prob_gpd`, `physical_severe_rate_per_hr`),
-    with Kolmogorov-Smirnov goodness-of-fit p-value (`ks_p_value`), `extrapolation_valid` guarding
-    short clips (< 60 s or < 8 exceedances), and `annualized_crash_valid` guarding annualized crash
-    frequency claims whenever observation duration < 3600 s or declustered exceedances < 15.
+
+def fit_tail(exceedances: np.ndarray, *, bootstrap: int = 200, seed: int = 0) -> dict[str, Any]:
+    """GPD fit to declustered exceedances, with the reason when it should not be used.
+
+    The goodness-of-fit p-value is a parametric bootstrap of the Kolmogorov-Smirnov distance: the usual table
+    assumes the parameters were not estimated from the same sample, and then almost never rejects.
+    """
+    x = np.asarray(exceedances, dtype=float)
+    out: dict[str, Any] = {"exceedances": int(len(x)), "shape": None, "scale": None, "gof_p_value": None, "reason": None}
+    if len(x) < MIN_EXCEEDANCES:
+        out["reason"] = f"fewer than {MIN_EXCEEDANCES} independent exceedances ({len(x)})"
+        return out
+    if float(np.std(x)) <= 1e-3:
+        out["reason"] = "the exceedances are all the same"
+        return out
+
+    def fit(sample):
+        shape, _, scale = genpareto.fit(sample, floc=0)
+        return float(shape), float(scale)
+
+    def distance(sample, shape, scale):
+        return float(kstest(sample, "genpareto", args=(shape, 0.0, scale)).statistic)
+
+    try:
+        shape, scale = fit(x)
+        if not (np.isfinite(shape) and np.isfinite(scale) and scale > 0):
+            out["reason"] = "the fit did not converge"
+            return out
+        out.update(shape=round(shape, 4), scale=round(scale, 4))
+        if shape < -0.5:            # maximum likelihood is irregular below this (Smith 1985)
+            out["reason"] = f"fitted shape {shape:.2f} is below -0.5, where the estimate is not reliable"
+            return out
+        observed = distance(x, shape, scale)
+        rng = np.random.default_rng(seed)
+        worse = 0
+        for _ in range(bootstrap):
+            sample = genpareto.rvs(shape, scale=scale, size=len(x), random_state=rng)
+            worse += distance(sample, *fit(sample)) >= observed
+    except (ValueError, RuntimeError, FloatingPointError) as exc:
+        out["reason"] = f"the fit failed: {type(exc).__name__}: {exc}"
+        return out
+    out["gof_p_value"] = round((worse + 1) / (bootstrap + 1), 4)
+    if out["gof_p_value"] < 0.05:
+        out["reason"] = f"the fitted tail does not match the data (p = {out['gof_p_value']})"
+    return out
+
+
+def _rate(tail: dict[str, Any], beyond: float, exposure_s: float) -> float | None:
+    """Exceedances per hour that go at least `beyond` past the threshold, according to the fitted tail."""
+    if tail["reason"] or exposure_s < MIN_EXPOSURE_S:
+        return None
+    share = float(genpareto.sf(beyond, tail["shape"], scale=tail["scale"]))
+    return round(tail["exceedances"] * 3600.0 / exposure_s * share, 3)
+
+
+def _not_estimated(method: str, reason: str) -> dict[str, Any]:
+    return {
+        "evt_method": method, "severe_tail_rate_per_hr": None, "high_risk_rate_per_hr": None,
+        "max_drac_ms2": None, "min_mttc_s": None, "min_psd": None, "peak_delta_v_kmh": None, "vru_events": 0,
+        "gpd_samples": 0, "declustered_exceedances": 0, "crash_prob_gpd": None, "physical_severe_rate_per_hr": None,
+        "ks_p_value": None, "extrapolation_valid": False, "annualized_crash_valid": False,
+        "observation_duration_s": None, "overlap_rows_excluded": 0, "ttc_tail": None, "drac_tail": None,
+        "evt_warning": reason,
+    }
+
+
+def evt_safety_summary(pairs: pd.DataFrame, events: pd.DataFrame | None = None,
+                       duration_s: float | None = None) -> dict[str, Any]:
+    """Peaks-over-threshold summary of one video (or scene).
+
+    Two separate tails, never averaged: time to collision below 3.5 s (from which the crash probability
+    P(TTC <= 0 | TTC < 3.5) and the rate of TTC below 1 s follow) and required deceleration above 1.5 m/s^2.
+    `duration_s` is the length of the footage, the exposure every rate is per; without it the span of the pair
+    rows is used. A number that cannot be estimated is None, with the reason in `evt_warning`.
     """
     if pairs is None or pairs.empty or "t" not in pairs.columns:
-        return {
-            "evt_method": "insufficient_samples",
-            "severe_tail_rate_per_hr": 0.0,
-            "high_risk_rate_per_hr": 0.0,
-            "max_drac_ms2": 0.0,
-            "min_mttc_s": None,
-            "min_psd": None,
-            "peak_delta_v_kmh": 0.0,
-            "vru_events": 0,
-            "gpd_samples": 0,
-            "declustered_exceedances": 0,
-            "crash_prob_gpd": 0.0,
-            "physical_severe_rate_per_hr": 0.0,
-            "ks_p_value": None,
-            "extrapolation_valid": False,
-            "annualized_crash_valid": False,
-            "evt_warning": "Insufficient trajectory samples for EVT analysis.",
-        }
+        return _not_estimated("insufficient_samples", "Insufficient trajectory samples for EVT analysis.")
 
     p = enrich_safety_indicators(pairs) if "psd" not in pairs.columns else pairs
     if "carriageway_separated" in p.columns:
@@ -194,157 +221,51 @@ def evt_safety_summary(pairs: pd.DataFrame, events: pd.DataFrame | None = None) 
             "geometrically_inconsistent",
         })]
     if p.empty:
-        return {
-            "evt_method": "no_eligible_pairs",
-            "severe_tail_rate_per_hr": 0.0,
-            "high_risk_rate_per_hr": 0.0,
-            "max_drac_ms2": 0.0,
-            "min_mttc_s": None,
-            "min_psd": None,
-            "peak_delta_v_kmh": 0.0,
-            "vru_events": 0,
-            "gpd_samples": 0,
-            "declustered_exceedances": 0,
-            "crash_prob_gpd": 0.0,
-            "physical_severe_rate_per_hr": 0.0,
-            "ks_p_value": None,
-            "extrapolation_valid": False,
-            "annualized_crash_valid": False,
-            "evt_warning": "No eligible non-separated conflict pairs for EVT analysis.",
-        }
+        return _not_estimated("no_eligible_pairs", "No eligible non-separated conflict pairs for EVT analysis.")
 
-    t_span_s = max(float(p["t"].max() - p["t"].min()), 1.0)
-    hr_scale = 3600.0 / t_span_s
-
-    ev = events if events is not None else pd.DataFrame()
-    n_high = int((ev["risk_peak"] >= 60.0).sum()) if len(ev) and "risk_peak" in ev.columns else 0
-    high_rate_hr = round(n_high * hr_scale, 1)
-
+    exposure = float(p["t"].max() - p["t"].min()) if duration_s is None else float(duration_s)
     conv = p[p["closing_speed"] > 0.3] if "closing_speed" in p.columns else p
 
-    # 1. Runs-method temporally declustered POT GPD over negated TTC (-ttc_eff > -3.5 s) and DRAC (> 1.5 m/s^2)
-    ttc_decl, drac_decl = _decluster_physical(conv, min_gap_s=1.5)
-    fin_ttc = ttc_decl[np.isfinite(ttc_decl) & (ttc_decl >= 0.0) & (ttc_decl < 3.5)]
-    exc_ttc = 3.5 - fin_ttc
-    exc_drac = drac_decl[np.isfinite(drac_decl) & (drac_decl > 1.5)] - 1.5
+    ttc_col = "ttc_2d" if "ttc_2d" in conv.columns else "ttc"
+    ttc = conv[ttc_col].to_numpy(dtype=float) if ttc_col in conv.columns else np.full(len(conv), np.inf)
+    drac = conv["drac"].to_numpy(dtype=float) if "drac" in conv.columns else np.zeros(len(conv))
+    # TTC of exactly 0 is two footprints already overlapping: a measurement, not a point on the approach tail
+    ttc_excess = np.where(np.isfinite(ttc) & (ttc > 0), TTC_THRESHOLD_S - ttc, -1.0)
 
-    crash_prob_gpd = 0.0
-    phys_severe_hr = 0.0
-    phys_gpd_fitted = False
-    phys_gpd_n = 0
-    ks_p_value: float | None = None
+    ttc_tail = fit_tail(_declustered(conv, ttc_excess, 0.0))
+    drac_tail = fit_tail(_declustered(conv, np.where(np.isfinite(drac), drac, 0.0), DRAC_THRESHOLD))
+    severe = _rate(ttc_tail, TTC_THRESHOLD_S - SEVERE_TTC_S, exposure)
+    drac_tail["severe_rate_per_hr"] = _rate(drac_tail, EMERGENCY_DECEL_MPS2 - DRAC_THRESHOLD, exposure)
+    crash = None
+    if severe is not None:
+        crash = round(float(genpareto.sf(TTC_THRESHOLD_S, ttc_tail["shape"], scale=ttc_tail["scale"])), 6)
+    ttc_tail.update(severe_rate_per_hr=severe, crash_probability=crash)
 
-    if len(exc_ttc) >= 8 and float(np.std(exc_ttc)) > 1e-3:
-        try:
-            c_t, _, scale_t = genpareto.fit(exc_ttc, floc=0)
-            if np.isfinite(c_t) and np.isfinite(scale_t) and scale_t > 0:
-                crash_prob_ttc = float(np.clip(genpareto.sf(3.5, c_t, loc=0, scale=scale_t), 0.0, 1.0))
-                p_sev_ttc = float(np.clip(genpareto.sf(2.5, c_t, loc=0, scale=scale_t), 0.0, 1.0))  # TTC < 1.0 s
-                crash_prob_gpd = crash_prob_ttc
-                phys_severe_hr = float(np.clip(len(exc_ttc) * hr_scale * p_sev_ttc, 0.0, 2000.0))
-                phys_gpd_fitted = True
-                phys_gpd_n = int(len(exc_ttc))
-                ks_res = kstest(exc_ttc, "genpareto", args=(c_t, 0.0, scale_t))
-                ks_p_value = round(float(ks_res.pvalue), 4) if np.isfinite(ks_res.pvalue) else None
-        except Exception:
-            pass
+    ev = events if events is not None else pd.DataFrame()
+    high_rate = None
+    if exposure >= MIN_EXPOSURE_S:
+        n_high = int((ev["risk_peak"] >= 60.0).sum()) if len(ev) and "risk_peak" in ev.columns else 0
+        high_rate = round(n_high * 3600.0 / exposure, 1)
 
-    if len(exc_drac) >= 8 and float(np.std(exc_drac)) > 1e-3:
-        try:
-            c_d, _, scale_d = genpareto.fit(exc_drac, floc=0)
-            if np.isfinite(c_d) and np.isfinite(scale_d) and scale_d > 0:
-                p_sev_drac = float(np.clip(genpareto.sf(6.0 - 1.5, c_d, loc=0, scale=scale_d), 0.0, 1.0))
-                p_crash_drac = float(np.clip(genpareto.sf(8.0 - 1.5, c_d, loc=0, scale=scale_d), 0.0, 1.0))
-                drac_rate = float(np.clip(len(exc_drac) * hr_scale * p_sev_drac, 0.0, 2000.0))
-                if not phys_gpd_fitted:
-                    crash_prob_gpd = p_crash_drac
-                    phys_severe_hr = drac_rate
-                    phys_gpd_fitted = True
-                    phys_gpd_n = int(len(exc_drac))
-                    ks_res = kstest(exc_drac, "genpareto", args=(c_d, 0.0, scale_d))
-                    ks_p_value = round(float(ks_res.pvalue), 4) if np.isfinite(ks_res.pvalue) else None
-                else:
-                    crash_prob_gpd = max(crash_prob_gpd, 0.5 * (crash_prob_gpd + p_crash_drac))
-                    phys_severe_hr = max(phys_severe_hr, drac_rate)
-                    phys_gpd_n = max(phys_gpd_n, int(len(exc_drac)))
-        except Exception:
-            pass
+    n = ttc_tail["exceedances"]
+    reason = ttc_tail["reason"]
+    if not reason and exposure < MIN_EXPOSURE_S:
+        reason = f"the footage is {exposure:.1f} s long; hourly figures need at least {MIN_EXPOSURE_S:.0f} s"
+    annual = severe is not None and exposure >= 3600.0 and n >= 15
+    if reason:
+        warning = f"Crash-tail figures not estimable: {reason}."
+    elif not annual:
+        warning = "Short observation window: the rates describe this footage, not a yearly crash frequency."
+    else:
+        warning = None
 
-    if not phys_gpd_fitted:
-        n_phys_sev = int(((np.isfinite(ttc_decl) & (ttc_decl < 1.0)) | (drac_decl >= 6.0)).sum())
-        phys_severe_hr = float(n_phys_sev * hr_scale)
-        if len(ttc_decl):
-            crash_prob_gpd = float((np.isfinite(ttc_decl) & (ttc_decl <= 0.05)).mean())
-
-    # 2. Event-severity GPD fallback / risk-tail rate
-    severe_tail_hr = 0.0
-    evt_method = "empirical_short_window"
-    risk_gpd_n = 0
-    risk_gpd_fitted = False
-    if len(ev) and "risk_peak" in ev.columns:
-        exc_r = ev.loc[ev["risk_peak"] > 30.0, "risk_peak"].to_numpy(dtype=float) - 30.0
-        risk_gpd_n = int(len(exc_r))
-        if risk_gpd_n >= 8 and float(np.std(exc_r)) > 1e-3:
-            try:
-                c, _, scale = genpareto.fit(exc_r, floc=0)
-                if np.isfinite(c) and np.isfinite(scale) and scale > 0:
-                    p_tail = float(genpareto.sf(75.0 - 30.0, c, loc=0, scale=scale))
-                    severe_tail_hr = float(np.clip(risk_gpd_n * hr_scale * p_tail, 0.0, 2000.0))
-                    risk_gpd_fitted = True
-                    evt_method = "pot_gpd"
-                    if ks_p_value is None:
-                        ks_res = kstest(exc_r, "genpareto", args=(c, 0.0, scale))
-                        ks_p_value = round(float(ks_res.pvalue), 4) if np.isfinite(ks_res.pvalue) else None
-            except Exception:
-                evt_method = "empirical_fallback"
-        if not risk_gpd_fitted:
-            n_sev = int((ev["risk_peak"] >= 75.0).sum())
-            severe_tail_hr = float(n_sev * hr_scale)
-
-    gpd_n = phys_gpd_n if phys_gpd_fitted else risk_gpd_n
-    if phys_gpd_fitted:
-        evt_method = "pot_gpd"
-        severe_tail_hr = max(severe_tail_hr, phys_severe_hr) if risk_gpd_fitted else phys_severe_hr
-
-    extrapolation_valid = bool(t_span_s >= 60.0 and gpd_n >= 8)
-    annualized_crash_valid = bool(t_span_s >= 3600.0 and gpd_n >= 15 and (ks_p_value is None or ks_p_value >= 0.05))
-
-    evt_warning: str | None = None
-    if not annualized_crash_valid:
-        reasons = []
-        if t_span_s < 3600.0:
-            reasons.append(f"observation_duration_s={t_span_s:.1f}s < 3600s")
-        if gpd_n < 15:
-            reasons.append(f"declustered_exceedances={gpd_n} < 15")
-        if ks_p_value is not None and ks_p_value < 0.05:
-            reasons.append(f"ks_p_value={ks_p_value:.4f} < 0.05")
-        evt_warning = (
-            "Annualized crash extrapolation is statistically unvalidated on short windows ("
-            + ", ".join(reasons)
-            + "); interpret rates as local short-window conflict intensity only."
-        )
-
-    # Guard short dashcam clips (< 30 s) against statistically invalid hourly GPD blowups
-    if t_span_s < 30.0:
-        evt_method = "empirical_short_window"
-        n_sev_ev = int((ev["risk_peak"] >= 75.0).sum()) if len(ev) and "risk_peak" in ev.columns else 0
-        n_sev_ph = int(((np.isfinite(ttc_decl) & (ttc_decl < 1.0)) | (drac_decl >= 6.0)).sum())
-        severe_tail_hr = float(min(severe_tail_hr, max(n_sev_ev, n_sev_ph) * hr_scale, 360.0))
-        phys_severe_hr = float(min(phys_severe_hr, n_sev_ph * hr_scale, 360.0))
-    elif not extrapolation_valid:
-        severe_tail_hr = float(min(severe_tail_hr, 500.0))
-        phys_severe_hr = float(min(phys_severe_hr, 500.0))
-
-    # Worst-case surrogate kinematic telemetry across converging frames
-    max_drac = float(conv["drac"].max()) if len(conv) and "drac" in conv.columns else 0.0
+    max_drac = float(np.nanmax(drac)) if len(drac) else 0.0
     mttc_fin = conv.loc[np.isfinite(conv["mttc"]), "mttc"] if len(conv) and "mttc" in conv.columns else pd.Series(dtype=float)
-    min_mttc = round(float(mttc_fin.min()), 2) if len(mttc_fin) else None
     psd_fin = conv.loc[conv["psd"] < 90.0, "psd"] if len(conv) and "psd" in conv.columns else pd.Series(dtype=float)
-    min_psd = round(float(psd_fin.min()), 2) if len(psd_fin) else None
     peak_dv = float(conv["delta_v_kmh"].max()) if len(conv) and "delta_v_kmh" in conv.columns else 0.0
 
     vru_ev = 0
-    if len(ev) and {"track_id_a", "track_id_b"} <= set(ev.columns):
+    if len(ev) and {"track_id_a", "track_id_b"} <= set(ev.columns) and "vru_involved" in p.columns:
         vru_pairs = set(p.loc[p["vru_involved"].astype(bool), ["track_id_a", "track_id_b"]].itertuples(index=False, name=None))
         vru_ev = sum(
             1 for r in ev.itertuples()
@@ -353,20 +274,24 @@ def evt_safety_summary(pairs: pd.DataFrame, events: pd.DataFrame | None = None) 
         )
 
     return {
-        "evt_method": evt_method,
-        "severe_tail_rate_per_hr": round(severe_tail_hr, 1),
-        "high_risk_rate_per_hr": high_rate_hr,
+        "evt_method": "pot_gpd" if severe is not None else "not_estimable",
+        "severe_tail_rate_per_hr": severe,
+        "high_risk_rate_per_hr": high_rate,
         "max_drac_ms2": round(max_drac, 2),
-        "min_mttc_s": min_mttc,
-        "min_psd": min_psd,
+        "min_mttc_s": round(float(mttc_fin.min()), 2) if len(mttc_fin) else None,
+        "min_psd": round(float(psd_fin.min()), 2) if len(psd_fin) else None,
         "peak_delta_v_kmh": round(peak_dv, 1),
         "vru_events": int(vru_ev),
-        "gpd_samples": int(gpd_n),
-        "declustered_exceedances": int(gpd_n),
-        "crash_prob_gpd": round(float(np.clip(crash_prob_gpd, 0.0, 1.0)), 6),
-        "physical_severe_rate_per_hr": round(phys_severe_hr, 1),
-        "ks_p_value": ks_p_value,
-        "extrapolation_valid": extrapolation_valid,
-        "annualized_crash_valid": annualized_crash_valid,
-        "evt_warning": evt_warning,
+        "gpd_samples": int(n),
+        "declustered_exceedances": int(n),
+        "crash_prob_gpd": crash,
+        "physical_severe_rate_per_hr": severe,
+        "ks_p_value": ttc_tail["gof_p_value"],
+        "extrapolation_valid": severe is not None,
+        "annualized_crash_valid": bool(annual),
+        "observation_duration_s": round(exposure, 1),
+        "overlap_rows_excluded": int((ttc == 0).sum()),
+        "ttc_tail": ttc_tail,
+        "drac_tail": drac_tail,
+        "evt_warning": warning,
     }

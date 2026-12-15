@@ -48,9 +48,10 @@ def test_evt_safety_summary_pot_gpd_and_short_clip():
         for i in range(12)
     ])
     summary = evt_safety_summary(pairs, events)
-    assert summary["evt_method"] == "pot_gpd"
-    assert summary["gpd_samples"] == 12
-    assert summary["severe_tail_rate_per_hr"] >= 0.0
+    # no time to collision in these rows, and twelve identical decelerations: nothing can be fitted
+    assert summary["evt_method"] == "not_estimable"
+    assert summary["gpd_samples"] == 0 and summary["severe_tail_rate_per_hr"] is None
+    assert "same" in summary["drac_tail"]["reason"]
     assert summary["max_drac_ms2"] == 12.0
     assert summary["min_mttc_s"] == 0.8
 
@@ -144,8 +145,8 @@ def test_evt_physical_pot_gpd_and_short_clip_guard():
             "track_id_b": i + 2,
             "distance": 8.0 + (i % 5),
             "closing_speed": 10.0 + (i % 4),
-            "ttc": 0.4 + 0.22 * i,
-            "ttc_2d": 0.45 + 0.22 * i,
+            "ttc": 3.5 + 0.9 * np.log(1 - (i + 0.5) / 13),      # exponential tail below the threshold
+            "ttc_2d": 3.5 + 0.9 * np.log(1 - (i + 0.5) / 13),
             "drac": 2.0 + 1.8 * (11 - i),
             "mttc": 0.4 + 0.2 * i,
             "vx_a": 10.0, "vy_a": 0.0, "vx_b": 0.0, "vy_b": 0.0,
@@ -160,14 +161,14 @@ def test_evt_physical_pot_gpd_and_short_clip_guard():
     long_sum = evt_safety_summary(pairs_long, ev_long)
     assert long_sum["evt_method"] == "pot_gpd"
     assert long_sum["extrapolation_valid"] is True
-    assert long_sum["gpd_samples"] >= 8
+    assert long_sum["gpd_samples"] == 13
     assert 0.0 <= long_sum["crash_prob_gpd"] <= 1.0
-    assert long_sum["physical_severe_rate_per_hr"] >= 0.0
+    assert long_sum["physical_severe_rate_per_hr"] > 0.0
 
     # Short 10s dashcam clip -> marked empirical_short_window, extrapolation_valid=False, rate capped
     pairs_short = pairs_long.iloc[:10].copy()
     pairs_short["t"] = np.linspace(0.0, 10.0, 10)
     short_sum = evt_safety_summary(pairs_short, ev_long.iloc[:10])
     assert short_sum["extrapolation_valid"] is False
-    assert short_sum["evt_method"] == "empirical_short_window"
-    assert short_sum["severe_tail_rate_per_hr"] <= 360.0
+    assert short_sum["evt_method"] == "not_estimable"
+    assert short_sum["severe_tail_rate_per_hr"] is None and short_sum["crash_prob_gpd"] is None

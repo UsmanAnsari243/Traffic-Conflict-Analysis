@@ -1207,7 +1207,8 @@ export function renderUpload(root) {
 
     const evt = rep.evt_metrics || {};
     const extrapValid = Boolean(evt.extrapolation_valid);
-    const crashProbPct = evt.crash_prob_gpd != null ? `${(Number(evt.crash_prob_gpd) * 100).toFixed(2)}%` : "—";
+    const crashProbPct = evt.crash_prob_gpd != null ? `${(Number(evt.crash_prob_gpd) * 100).toFixed(2)}%` : "not estimable";
+    const tailRate = evt.severe_tail_rate_per_hr != null ? `${evt.severe_tail_rate_per_hr} / hr` : "Not estimable";
     const gpdSamples = evt.gpd_samples ?? 0;
 
     const clsMap = rep.class_breakdown || {};
@@ -1371,7 +1372,7 @@ export function renderUpload(root) {
         <div class="ssm-grid">
           <div class="ssm-card">
             <div class="ssm-lbl">Max DRAC</div>
-            <div class="ssm-val" style="color:${(evt.max_drac_ms2 || 0) >= 3.35 ? "var(--high)" : "var(--ink)"}">${evt.max_drac_ms2 ?? 0} m/s²</div>
+            <div class="ssm-val" style="color:${(evt.max_drac_ms2 || 0) >= 3.35 ? "var(--high)" : "var(--ink)"}">${evt.max_drac_ms2 != null ? evt.max_drac_ms2 + " m/s²" : "—"}</div>
             <div class="ssm-sub">Emergency &gt; 3.35 m/s²</div>
           </div>
           <div class="ssm-card">
@@ -1386,7 +1387,7 @@ export function renderUpload(root) {
           </div>
           <div class="ssm-card">
             <div class="ssm-lbl">Peak Impact &Delta;V</div>
-            <div class="ssm-val">${evt.peak_delta_v_kmh ?? 0} km/h</div>
+            <div class="ssm-val">${evt.peak_delta_v_kmh != null ? evt.peak_delta_v_kmh + " km/h" : "—"}</div>
             <div class="ssm-sub">Mass-weighted impulse</div>
           </div>
           <div class="ssm-card">
@@ -1396,7 +1397,7 @@ export function renderUpload(root) {
           </div>
           <div class="ssm-card">
             <div class="ssm-lbl">EVT Crash Tail</div>
-            <div class="ssm-val">${evt.severe_tail_rate_per_hr ?? 0} / hr</div>
+            <div class="ssm-val">${tailRate}</div>
             <div class="ssm-sub">GPD crash prob: ${crashProbPct}</div>
           </div>
         </div>
@@ -1404,9 +1405,9 @@ export function renderUpload(root) {
         ${extrapValid ? "" : `
           <div class="evt-note caution">
             <div>
-              <b>Short-Clip EVT Caveat:</b> ${gpdSamples} tail exceedances (&lt; 60 s window or &lt; 8 exceedances) — empirical screening estimate rather than a long-horizon crash forecast.
+              <b>No crash-tail estimate:</b> ${esc(evt.evt_warning || "not enough data")} (${gpdSamples} independent time-to-collision exceedances).
             </div>
-            ${pill("medium", "Short-Clip Caveat")}
+            ${pill("medium", "Not estimable")}
           </div>`}
 
         <div class="grid c2" style="align-items:start;margin-bottom:20px">
@@ -1707,8 +1708,9 @@ export function renderUpload(root) {
         const comparable = peakConflictScore != null && bScore != null;
         const dRisk = comparable ? +(peakConflictScore - bScore).toFixed(1) : null;
         const dConf = comparable ? (rep.total_conflicts ?? 0) - (b.total_conflicts ?? 0) : null;
-        const dDrac = +((evt.max_drac_ms2 ?? 0) - (b.evt_metrics?.max_drac_ms2 ?? 0)).toFixed(2);
-        const dEvt = +((evt.severe_tail_rate_per_hr ?? 0) - (b.evt_metrics?.severe_tail_rate_per_hr ?? 0)).toFixed(1);
+        const delta = (now, then, digits) => (now == null || then == null ? null : +(now - then).toFixed(digits));
+        const dDrac = delta(evt.max_drac_ms2, b.evt_metrics?.max_drac_ms2, 2);
+        const dEvt = delta(evt.severe_tail_rate_per_hr, b.evt_metrics?.severe_tail_rate_per_hr, 1);
         const fmtDelta = (val, unit = "") => {
           if (val == null || !comparable) return "not evaluated";
           const sign = val > 0 ? "+" : "";

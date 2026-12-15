@@ -1187,7 +1187,7 @@ def _build_report_dict(
         "device": device_name,
         "detector": detector,
         "class_breakdown": _class_breakdown(traj),
-        "evt_metrics": evt_safety_summary(pairs, events),
+        "evt_metrics": evt_safety_summary(pairs, events, duration_s=_video_duration(video_path, fps)),
         "traffic_analytics": traffic_analytics,
         "timeline": _build_timeline(pairs, traj),
         "bev_map": _build_bev_map(traj, events, pairs, zone=zone),
