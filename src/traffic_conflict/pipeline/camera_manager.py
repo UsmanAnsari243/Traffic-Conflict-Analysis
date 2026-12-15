@@ -579,7 +579,8 @@ class CameraSession:
     def wait_next_jpeg(self, last_seq: int, timeout_s: float = 2.0) -> tuple[int, bytes | None]:
         with self._frame_cond:
             # also wait while there is no frame yet: returning at once makes the viewer spin and starves processing
-            if (self._frame_seq == last_seq or self._latest_jpeg is None) and not self._stop_event.is_set():
+            # a finished capture still has queued frames to process, so wait while processing is alive
+            if (self._frame_seq == last_seq or self._latest_jpeg is None) and (not self._stop_event.is_set() or self.is_alive()):
                 self._frame_cond.wait(timeout=timeout_s)
             return self._frame_seq, self._latest_jpeg
 

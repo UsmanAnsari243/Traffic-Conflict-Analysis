@@ -92,3 +92,26 @@ def test_the_overlay_frame_rate_is_not_replaced_by_the_file_frame_rate(tmp_path,
     session._proc_thread.join(timeout=30)
     session.stop()
     assert seen and set(seen) == {4.0}
+
+
+def test_a_short_clip_is_shown_even_when_it_is_read_faster_than_it_is_processed(tmp_path, monkeypatch):
+    import time
+
+    monkeypatch.setenv("TCA_DB_PATH", str(tmp_path / "t.db"))
+    monkeypatch.setattr(api_server, "ROOT", tmp_path)
+
+    class _Slow(_Detector):
+        def process_frame(self, frame, timestamp=None):
+            time.sleep(0.3)
+            return super().process_frame(frame, timestamp)
+
+    monkeypatch.setattr(cm, "LiveConflictDetector", _Slow)
+    video = tmp_path / "data/a.mp4"
+    video.parent.mkdir(parents=True)
+    writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"mp4v"), 100.0, (160, 120))
+    for _ in range(4):
+        writer.write(np.zeros((120, 160, 3), np.uint8))
+    writer.release()
+    stream = _handler("/api/live-stream?source=a.mp4&mode=fast")
+    stream.do_GET()
+    assert stream.wfile.getvalue().count(b"--frame\r\n") >= 1

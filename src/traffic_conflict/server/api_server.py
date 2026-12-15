@@ -1813,8 +1813,8 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         last_seq = -1
         try:
-            while not session._stop_event.is_set():
-                seq, jpg_bytes = session.wait_next_jpeg(last_seq, timeout_s=2.0)
+            while session.is_alive() or last_seq != session._frame_seq:      # until processing has ended
+                seq, jpg_bytes = session.wait_next_jpeg(last_seq, timeout_s=0.5)
                 if jpg_bytes is None or seq == last_seq:
                     continue
                 last_seq = seq
