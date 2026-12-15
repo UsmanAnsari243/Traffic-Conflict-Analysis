@@ -218,7 +218,7 @@ def simulate_extra_training_scenes(seeds: list[int] | None = None, end_s: int = 
     sys.path.insert(0, str(ROOT / "src"))
     from traffic_conflict.risk.dataset import build_scene_features, save_scene
     from traffic_conflict.simulation.sumo_runner import (
-        fcd_to_trajectories, junction_zones, parse_ground_truth, run_sumo,
+        fcd_to_trajectories, junction_zones, parse_ground_truth, run_sumo, vtype_lengths,
     )
     from traffic_conflict.utils.config import cfg
 
@@ -245,7 +245,7 @@ def simulate_extra_training_scenes(seeds: list[int] | None = None, end_s: int = 
             scene = f"{sc}_s{seed}"
             fcd, ssm, coll, log = (str(raw / f"{scene}{ext}") for ext in (".fcd.xml", ".ssm.xml", ".collisions.xml", ".log"))
             run_sumo(cfg, fcd, seed=seed, end=end_s, ssm_out=ssm, collision_out=coll, log_out=log)
-            traj = fcd_to_trajectories(fcd, scene)
+            traj = fcd_to_trajectories(fcd, scene, lengths=vtype_lengths(cfg))
             gt = parse_ground_truth(ssm, coll, scene)
             feats = build_scene_features(traj, zone=zones, gt=gt)
             save_scene(scene, feats)

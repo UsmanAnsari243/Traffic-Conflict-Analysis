@@ -14,7 +14,8 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from traffic_conflict.simulation.sumo_runner import fcd_to_trajectories, junction_zones, parse_ground_truth  # noqa: E402
+from traffic_conflict.simulation.sumo_runner import (fcd_to_trajectories, junction_zones, parse_ground_truth,  # noqa: E402
+                                                renumber_vehicle_zero, vtype_lengths)
 from traffic_conflict.utils.config import cfg, scenes_for  # noqa: E402
 
 ap = argparse.ArgumentParser()
@@ -74,8 +75,12 @@ def run(scene: str) -> None:
     if not args.force and args.analyse and ((traj_p.exists() and gt_p.exists()) or fcd_p.exists()):
         from traffic_conflict.pipeline.run_pipeline import analyse
 
-        traj = pd.read_csv(traj_p) if traj_p.exists() else fcd_to_trajectories(str(fcd_p), scene)
-        gt = pd.read_csv(gt_p) if gt_p.exists() else (parse_ground_truth(str(ssm_p), str(coll_p), scene) if ssm_p.exists() else None)
+        name = scene.rsplit("_s", 1)[0]
+        cfg_p = ROOT / f"simulation/sumo/scenarios/{name}/{name}.sumocfg"
+        traj = (renumber_vehicle_zero(pd.read_csv(traj_p)) if traj_p.exists()
+                else fcd_to_trajectories(str(fcd_p), scene, lengths=vtype_lengths(str(cfg_p))))
+        gt = (renumber_vehicle_zero(pd.read_csv(gt_p)) if gt_p.exists()
+              else parse_ground_truth(str(ssm_p), str(coll_p), scene) if ssm_p.exists() else None)
         _, events = analyse(traj, "active", str(ROOT / "outputs" / scene), zone=_zone_for(scene), ground_truth=gt)
         print(f"{scene}: analysed cached simulation -> events: {len(events)}", flush=True)
         return

@@ -71,8 +71,54 @@ def _map_sumo_vtype(vtype: str | None, is_person: bool = False) -> str:
     return "car"
 
 
+# SUMO's default vehicle length in metres by vClass; a vType with no vClass is a passenger car
+# https://sumo.dlr.de/docs/Vehicle_Type_Parameter_Defaults.html
+SUMO_CLASS_LENGTH_M = {"passenger": 5.0, "taxi": 5.0, "truck": 7.1, "trailer": 16.5, "bus": 12.0, "coach": 14.0,
+                       "motorcycle": 2.2, "moped": 2.1, "scooter": 1.2, "bicycle": 1.6, "delivery": 6.5,
+                       "emergency": 6.5}
+
+# SUMO names vehicles "0", "1", ...; track id 0 means the camera vehicle everywhere else in this project
+SUMO_VEHICLE_ZERO_ID = 1_000_000
+
+
+def _sumo_track_id(vid: str) -> int:
+    return int(vid) or SUMO_VEHICLE_ZERO_ID
+
+
+def renumber_vehicle_zero(df: pd.DataFrame | None) -> pd.DataFrame | None:
+    """Stored SUMO trajectories and labels written before the renumbering still call vehicle "0" track 0."""
+    if df is None:
+        return None
+    out = df.copy()
+    for col in ("track_id", "track_id_a", "track_id_b"):
+        if col in out:
+            out.loc[out[col] == 0, col] = SUMO_VEHICLE_ZERO_ID
+    if "track_id_a" in out:
+        pair = out[["track_id_a", "track_id_b"]]
+        out["track_id_a"], out["track_id_b"] = pair.min(axis=1), pair.max(axis=1)
+        out["pair_id"] = out.track_id_a.astype(str) + "_" + out.track_id_b.astype(str)
+    return out
+
+
+def vtype_lengths(sumocfg: str) -> dict[str, float]:
+    """Length of every vType a scenario declares in its route and additional files."""
+    base, lengths = Path(sumocfg).parent, {}
+    for el in ET.parse(sumocfg).getroot().iter():
+        if el.tag not in ("route-files", "additional-files"):
+            continue
+        for name in el.get("value", "").split(","):
+            path = base / name.strip()
+            if name.strip() and path.exists():
+                for vt in ET.parse(path).getroot().iter("vType"):
+                    default = SUMO_CLASS_LENGTH_M.get(vt.get("vClass", "passenger"), 5.0)
+                    lengths[vt.get("id")] = float(vt.get("length") or default)
+    return lengths
+
+
 def fcd_to_trajectories(fcd_xml: str, scene_id: str, step_length: float = 0.1,
-                        out_hz: float = 10.0, vehicle_length: float = 5.0) -> pd.DataFrame:
+                        out_hz: float = 10.0, vehicle_length: float = 5.0,
+                        lengths: dict[str, float] | None = None) -> pd.DataFrame:
+    """`lengths` maps vType to metres (see vtype_lengths); a type not in it is taken as `vehicle_length` long."""
     rows = []
     for _, el in ET.iterparse(fcd_xml, events=("end",)):
         if el.tag != "timestep":
@@ -99,7 +145,8 @@ def fcd_to_trajectories(fcd_xml: str, scene_id: str, step_length: float = 0.1,
     df["vx"], df["vy"] = df["speed"] * np.sin(rad), df["speed"] * np.cos(rad)
     df["heading"] = np.arctan2(df["vy"], df["vx"])
     # SUMO vehicle x, y is the FRONT bumper; shift to centre (persons are already centred)
-    half_len = np.where(df["is_person"], 0.0, vehicle_length / 2.0)
+    length = df["vtype"].map(lengths or {}).astype(float).fillna(vehicle_length)
+    half_len = np.where(df["is_person"], 0.0, length / 2.0)
     df["x"] -= np.sin(rad) * half_len
     df["y"] -= np.cos(rad) * half_len
     df = df.sort_values(["vid", "t"])
@@ -122,12 +169,12 @@ def fcd_to_trajectories(fcd_xml: str, scene_id: str, step_length: float = 0.1,
     # Keep numeric SUMO vehicle IDs intact so SSM / collision logs join cleanly, offset non-numeric IDs (e.g. persons)
     is_num = df["vid"].astype(str).str.fullmatch(r"\d+")
     if is_num.all():
-        df["track_id"] = df["vid"].astype(int)
+        df["track_id"] = [_sumo_track_id(v) for v in df["vid"]]
     else:
         num_vals = df.loc[is_num, "vid"].astype(int)
         offset = int(num_vals.max()) + 10000 if len(num_vals) else 10000
         non_num_map = {v: offset + i for i, v in enumerate(df.loc[~is_num, "vid"].unique())}
-        df["track_id"] = [int(v) if n else non_num_map[v] for v, n in zip(df["vid"], is_num)]
+        df["track_id"] = [_sumo_track_id(v) if n else non_num_map[v] for v, n in zip(df["vid"], is_num)]
     df["scene_id"], df["source"] = scene_id, "sumo"
     df["u"] = df["v"] = np.nan
     return df[TRAJ_COLUMNS + ["lane_change"]].reset_index(drop=True)
@@ -177,7 +224,7 @@ def parse_ground_truth(ssm_xml: str, collision_xml: str | None, scene_id: str) -
         if hits:
             t, m, v = min(hits)                       # earliest violated measure
             if el.get("ego", "").isdigit() and el.get("foe", "").isdigit():
-                rows.append((int(el.get("ego")), int(el.get("foe")), t, m, v))
+                rows.append((_sumo_track_id(el.get("ego")), _sumo_track_id(el.get("foe")), t, m, v))
             else:
                 skipped += 1
         el.clear()
@@ -185,7 +232,8 @@ def parse_ground_truth(ssm_xml: str, collision_xml: str | None, scene_id: str) -
         for _, el in ET.iterparse(collision_xml, events=("end",)):
             if el.tag == "collision":
                 if el.get("collider", "").isdigit() and el.get("victim", "").isdigit():
-                    rows.append((int(el.get("collider")), int(el.get("victim")), float(el.get("time")), "collision", 0.0))
+                    rows.append((_sumo_track_id(el.get("collider")), _sumo_track_id(el.get("victim")),
+                                 float(el.get("time")), "collision", 0.0))
                 else:
                     skipped += 1
     if skipped:
@@ -206,6 +254,6 @@ def parse_ground_truth(ssm_xml: str, collision_xml: str | None, scene_id: str) -
 def parse_emergency_braking(log_path: str, scene_id: str) -> pd.DataFrame:
     """Emergency-braking warnings from SUMO's message log: (vehicle, time)."""
     pat = re.compile(r"Vehicle '(\d+)' performs emergency braking .*time=(\d+(?:\.\d+)?)")
-    rows = [(scene_id, int(m.group(1)), float(m.group(2)))
+    rows = [(scene_id, _sumo_track_id(m.group(1)), float(m.group(2)))
             for line in open(log_path, encoding="utf-8", errors="ignore") if (m := pat.search(line))]
     return pd.DataFrame(rows, columns=["scene_id", "track_id", "t"])

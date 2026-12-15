@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from traffic_conflict.simulation.sumo_runner import (fcd_to_trajectories, junction_zones, parse_emergency_braking,
-                                                     parse_ground_truth, run_sumo)
+                                                     parse_ground_truth, run_sumo, vtype_lengths)
 from traffic_conflict.utils.config import get
 
 SCENARIO_NETWORKS = {
@@ -32,7 +32,7 @@ raw.mkdir(parents=True, exist_ok=True)
 fcd, ssm, coll, log = (str(raw / f"{scene}{ext}") for ext in (".fcd.xml", ".ssm.xml", ".collisions.xml", ".log"))
 run_sumo(cfg, fcd, seed=args.seed, end=args.end, ssm_out=ssm, collision_out=coll, log_out=log)
 
-traj = fcd_to_trajectories(fcd, scene)
+traj = fcd_to_trajectories(fcd, scene, lengths=vtype_lengths(cfg))
 Path("data/processed/trajectories").mkdir(parents=True, exist_ok=True)
 traj.to_csv(f"data/processed/trajectories/{scene}.csv", index=False)
 gt = parse_ground_truth(ssm, coll, scene)

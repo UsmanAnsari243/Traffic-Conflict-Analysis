@@ -16,7 +16,8 @@ sys.path.insert(0, str(ROOT / "src"))
 from traffic_conflict.risk.dataset import FEATURE_DIR, build_scene_features, save_scene
 from traffic_conflict.risk.ground_truth import load_ground_truth
 from traffic_conflict.risk.manifest import DEFAULT_MANIFEST_PATH, build_dataset_manifest
-from traffic_conflict.simulation.sumo_runner import fcd_to_trajectories, junction_zones, parse_ground_truth
+from traffic_conflict.simulation.sumo_runner import (fcd_to_trajectories, junction_zones, parse_ground_truth,
+                                                renumber_vehicle_zero, vtype_lengths)
 from traffic_conflict.trajectory.benchmark_adapter import adapt_ind_highd, adapt_roco, generate_benchmark_suite
 from traffic_conflict.utils.config import cfg, extra_train_scenes, scenes_for
 
@@ -53,17 +54,20 @@ def _build_one(scene: str, zone_cache: dict[str, list], force: bool = False) -> 
     traj_csv = ROOT / f"data/processed/trajectories/{scene}.csv"
     fcd_xml = ROOT / f"data/raw/simulation/{scene}.fcd.xml"
     if traj_csv.exists():
-        traj = pd.read_csv(traj_csv)
-        gt = load_ground_truth(scene)
+        traj = renumber_vehicle_zero(pd.read_csv(traj_csv))
+        gt = renumber_vehicle_zero(load_ground_truth(scene))
         if gt is None:
             ssm = ROOT / f"data/raw/simulation/{scene}.ssm.xml"
             coll = ROOT / f"data/raw/simulation/{scene}.collisions.xml"
             gt = parse_ground_truth(str(ssm), str(coll), scene) if ssm.exists() else None
     elif fcd_xml.exists():
-        traj = fcd_to_trajectories(str(fcd_xml), scene)
+        name = scene.rsplit("_s", 1)[0]
+        traj = fcd_to_trajectories(str(fcd_xml), scene,
+                                   lengths=vtype_lengths(str(ROOT / f"simulation/sumo/scenarios/{name}/{name}.sumocfg")))
         ssm = ROOT / f"data/raw/simulation/{scene}.ssm.xml"
         coll = ROOT / f"data/raw/simulation/{scene}.collisions.xml"
-        gt = parse_ground_truth(str(ssm), str(coll), scene) if ssm.exists() else load_ground_truth(scene)
+        gt = (parse_ground_truth(str(ssm), str(coll), scene) if ssm.exists()
+              else renumber_vehicle_zero(load_ground_truth(scene)))
     else:
         return f"missing trajectories/fcd, skipped: {scene}"
 
