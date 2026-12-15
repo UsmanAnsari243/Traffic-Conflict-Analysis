@@ -18,7 +18,7 @@ def test_slow_down_keeps_path_and_scales_speed():
     out = slow_down(_traj(), track_id=1, t0=1.0, factor=0.5)
     late = out[out.t >= 1.0]
     assert np.allclose(late.speed, 5.0) and np.allclose(late.y, 0.0)
-    assert np.isclose(out.loc[out.t.round(1) == 3.0, "x"].item(), 20.0)   # 10 m + 0.5 * 2 s * 10 m/s
+    assert np.isclose(out.loc[out.t.round(1) == 3.0, "x"].item(), 17.5)   # 7.5 m by t0 = 1 s, then 2 s at 5 m/s
 
 
 def test_delay_lags_the_vehicle_by_the_delay_without_an_instant_stop():

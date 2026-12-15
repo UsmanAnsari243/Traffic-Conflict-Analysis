@@ -23,6 +23,24 @@ def _retime(traj, track_id, t0, tau_of_t):
     return traj, m, tr, after
 
 
+def _replay(traj, track_id, t0, tau_of_t, rate_of_t, change_of_rate_of_t):
+    """Warp one vehicle's time and keep its motion columns consistent with the new positions.
+
+    With tau the original time shown at time t: velocity = v(tau) * tau', acceleration = a(tau) * tau'^2 + v(tau) * tau''.
+    """
+    original = traj[traj.track_id == track_id].sort_values("t")
+    traj, m, tr, after = _retime(traj, track_id, t0, tau_of_t)
+    t = tr.t[after].to_numpy(dtype=float)
+    tau, rate, change = tau_of_t(t), rate_of_t(t), change_of_rate_of_t(t)
+    speed_then = np.interp(tau, original.t, original.speed)
+    tr.loc[after, ["vx", "vy"]] = tr.loc[after, ["vx", "vy"]].to_numpy(dtype=float) * rate[:, None]
+    tr.loc[after, "speed"] = np.hypot(tr.vx[after], tr.vy[after])
+    if "accel" in tr:
+        tr.loc[after, "accel"] = np.interp(tau, original.t, original.accel) * rate ** 2 + speed_then * change
+    traj.loc[tr.index, tr.columns] = tr
+    return traj
+
+
 def slow_down(
     traj: pd.DataFrame,
     track_id: int,
@@ -32,80 +50,68 @@ def slow_down(
     ramp_s: float = 1.0,
     max_decel_mps2: float = 6.0,
 ) -> pd.DataFrame:
-    """'What if vehicle A had smoothly slowed to `factor` x its speed for time t0?'
+    """'What if vehicle A had smoothly slowed to `factor` x its speed by time t0?'
 
-    Smoothly ramps the velocity reduction factor from 1.0 down to `factor` across a `1.0 s`
-    pre-transition window `[t0 - T_ramp, t0]` (clamped to the track's start time `t_min`, with
-    physical deceleration capped by `max_decel_mps2 = 6.0 m/s^2`), so the target speed reduction
-    factor `factor` (`1 - pct`) is fully achieved by `t0` without an unphysical instantaneous
-    velocity step drop.
+    The speed factor falls linearly from 1 to `factor` over the `ramp_s` seconds before t0, for longer when that
+    would brake harder than `max_decel_mps2`. The position is the integral of that factor from the first sample,
+    so the slowed vehicle is never ahead of where it really was. A track that begins during or after the slowdown
+    starts at the speed reached by then.
     """
     f_tar = float(np.clip(factor, 0.05, 1.0))
-    tr_init = traj[traj.track_id == track_id].sort_values("t")
-    if tr_init.empty or f_tar >= 1.0 - 1e-6:
+    own = traj[traj.track_id == track_id].sort_values("t")
+    if own.empty or f_tar >= 1.0 - 1e-6:
         return traj.copy()
 
-    t_min = float(tr_init["t"].min())
-    after_init = tr_init[tr_init.t >= t0]
-    v0 = float(after_init["speed"].iloc[0]) if ("speed" in after_init and len(after_init)) else float(tr_init["speed"].iloc[0])
-    dv = max(0.0, v0 * (1.0 - f_tar))
-    req_ramp = max(float(ramp_s), dv / max(float(max_decel_mps2), 0.5)) if ramp_s > 0 else 0.0
-    t_start_ramp = max(t_min, float(t0) - min(float(ramp_s), req_ramp))
-    t_ramp = float(t0) - t_start_ramp
-    if t_ramp <= 1e-6:
-        traj, m, tr, after = _retime(traj, track_id, t0, lambda t: t0 + f_tar * (t - t0))
-        tr.loc[after, ["vx", "vy"]] *= f_tar
-        tr["speed"] = np.hypot(tr.vx, tr.vy)
-        tr["accel"] = np.clip(np.gradient(tr.speed, tr.t), -float(max_decel_mps2), 8.0) if len(tr) > 1 else 0.0
-        traj.loc[tr.index, tr.columns] = tr
-        return traj
-    t_end_ramp = float(t0)
+    fastest = float(own.speed.max())
+    ramp = max(float(ramp_s), fastest * (1.0 - f_tar) / max(float(max_decel_mps2), 0.5), 1e-3)
+    start, first = float(t0) - ramp, float(own.t.min())
 
-    def _scale_of_t(t_arr: np.ndarray) -> np.ndarray:
-        u = np.clip((t_arr - t_start_ramp) / max(t_ramp, 1e-6), 0.0, 1.0)
-        return 1.0 - (1.0 - f_tar) * u
+    def rate_of_t(t):
+        return 1.0 - (1.0 - f_tar) * np.clip((t - start) / ramp, 0.0, 1.0)
 
-    def tau_of_t(t_arr: np.ndarray) -> np.ndarray:
-        dt = np.maximum(t_arr - t_start_ramp, 0.0)
-        in_ramp = dt <= t_ramp
-        tau_ramp = t_start_ramp + dt - 0.5 * (1.0 - f_tar) * (dt ** 2) / max(t_ramp, 1e-6)
-        tau_end = t_start_ramp + t_ramp * 0.5 * (1.0 + f_tar)
-        tau_post = tau_end + f_tar * (dt - t_ramp)
-        # Re-anchor post-ramp position so x(t0) == x_orig(t0) when ramping over [t0 - T_ramp, t0]
-        if t_end_ramp == float(t0) and t_ramp > 1e-6:
-            shift = float(t0) - tau_end
-            return np.where(in_ramp, tau_ramp + shift * (dt / t_ramp), float(t0) + f_tar * (t_arr - float(t0)))
-        return np.where(in_ramp, tau_ramp, tau_post)
+    def change_of_rate_of_t(t):
+        return np.where((t >= start) & (t < start + ramp), -(1.0 - f_tar) / ramp, 0.0)
 
-    traj, m, tr, after = _retime(traj, track_id, t_start_ramp, tau_of_t)
-    t_after = tr.t[after].to_numpy(dtype=float)
-    scales = _scale_of_t(t_after)
-    tr.loc[after, ["vx", "vy"]] = tr.loc[after, ["vx", "vy"]].to_numpy(dtype=float) * scales[:, None]
-    tr["speed"] = np.hypot(tr.vx, tr.vy)
-    tr["accel"] = np.clip(np.gradient(tr.speed, tr.t), -float(max_decel_mps2), 8.0) if len(tr) > 1 else 0.0
-    traj.loc[tr.index, tr.columns] = tr
-    return traj
+    def travelled(t):                   # integral of the speed factor, in seconds of the original drive
+        dt = np.maximum(t - start, 0.0)
+        in_ramp = np.minimum(dt, ramp)
+        return np.minimum(t - start, 0.0) + in_ramp - 0.5 * (1.0 - f_tar) * in_ramp ** 2 / ramp + f_tar * (dt - in_ramp)
+
+    def tau_of_t(t):
+        return first + travelled(t) - travelled(first)
+
+    return _replay(traj, track_id, max(start, first), tau_of_t, rate_of_t, change_of_rate_of_t)
 
 
-def delay(traj: pd.DataFrame, track_id: int, t0: float, seconds: float = 1.0, ramp: float = 4.0) -> pd.DataFrame:
+def delay(traj: pd.DataFrame, track_id: int, t0: float, seconds: float = 1.0, ramp: float = 4.0,
+          *, max_decel_mps2: float = 6.0) -> pd.DataFrame:
     """'What if vehicle A had yielded and arrived `seconds` later?'
 
-    The vehicle eases off over `ramp` seconds (smoothly, from t0) and then drives its original path and speeds,
-    `seconds` behind where it really was. An instant stop would be physically impossible and the risk model would
-    (rightly) read the -100 m/s^2 spike as a crash, so the delay is spread over a gentle slowdown instead.
+    The vehicle eases off from t0 (smoothstep) and then drives its original path and speeds, `seconds` behind where
+    it really was. `ramp` is the shortest ease-off; it is lengthened so the vehicle never goes backwards and never
+    brakes harder than `max_decel_mps2`.
     """
-    def tau_of_t(t):
-        x = np.clip((t - t0) / ramp, 0.0, 1.0)
-        return t - seconds * x * x * (3 - 2 * x)         # smoothstep: starts and ends with no jerk
+    own = traj[traj.track_id == track_id]
+    fastest = float(own.speed.max()) if len(own) else 0.0
+    lag = max(float(seconds), 0.0)
+    ramp = max(float(ramp), 1.5 * lag, float(np.sqrt(6.0 * lag * fastest / max_decel_mps2)), 1e-3)
 
-    traj, m, tr, after = _retime(traj, track_id, t0, tau_of_t)
-    t_after = tr.t[after].to_numpy()
-    slope = np.gradient(tau_of_t(t_after), t_after) if len(t_after) > 1 else np.ones(len(t_after))
-    tr.loc[after, ["vx", "vy"]] = tr.loc[after, ["vx", "vy"]].to_numpy() * slope[:, None]
-    tr["speed"] = np.hypot(tr.vx, tr.vy)
-    tr["accel"] = np.gradient(tr.speed, tr.t) if len(tr) > 1 else 0.0
-    traj.loc[tr.index, tr.columns] = tr
-    return traj
+    def part(t):
+        return np.clip((t - t0) / ramp, 0.0, 1.0)
+
+    def tau_of_t(t):
+        x = part(t)
+        return t - lag * x * x * (3 - 2 * x)
+
+    def rate_of_t(t):
+        x = part(t)
+        return 1.0 - lag * 6 * x * (1 - x) / ramp
+
+    def change_of_rate_of_t(t):
+        x = part(t)
+        return np.where((t >= t0) & (t < t0 + ramp), -lag * (6 - 12 * x) / ramp ** 2, 0.0)
+
+    return _replay(traj, track_id, t0, tau_of_t, rate_of_t, change_of_rate_of_t)
 
 
 def simulate_follower_wave(
@@ -117,11 +123,11 @@ def simulate_follower_wave(
     min_gap_m: float = 2.5,
     max_decel_mps2: float = 5.5,
 ) -> tuple[pd.DataFrame, dict]:
-    """Propagate IDM-style safe-headway longitudinal braking to aligned behind-corridor followers.
+    """Let followers that are inside a safe headway behind the slowed vehicle brake once, as it was seen at t0.
 
     Only followers directly behind `leader_id` (within +-2.2 m lateral lane offset and <= 45 m lon gap,
-    aligned within <= 30 deg heading) adjust speed longitudinally. Cross-traffic / independent lanes remain
-    unmodified — and output explicitly discloses its simplified 1D wave assumption.
+    aligned within <= 30 deg heading) adjust speed longitudinally, over 1.5 s. It is not a car-following model:
+    there is no chain from one follower to the next, and vehicle length is taken as 4.5 m.
     """
     out = traj.copy()
     float_cols = [c for c in ["x", "y", "vx", "vy", "speed", "accel"] if c in out.columns]
@@ -129,7 +135,7 @@ def simulate_follower_wave(
 
     lead = out[(out.track_id == leader_id) & (out.t >= t0)].sort_values("t")
     if lead.empty:
-        return out, {"affected_followers": [], "shockwave_max_decel_mps2": 0.0, "simulation_fidelity": "idm_follower_wave"}
+        return out, {"affected_followers": [], "shockwave_max_decel_mps2": 0.0, "simulation_fidelity": "headway_follower_reaction"}
 
     l_t0 = lead.iloc[0]
     lx, ly, lspd = float(l_t0.x), float(l_t0.y), float(l_t0.speed)
@@ -160,13 +166,13 @@ def simulate_follower_wave(
                 ratio = max(0.45, min(1.0, gap / max(req_gap, 1.0)))
                 decel_req = min(max_decel_mps2, ((float(f0.speed) * (1.0 - ratio)) / 1.5))
                 max_shock_decel = max(max_shock_decel, decel_req)
-                out = slow_down(out, int(tid), t0, factor=round(ratio, 3))
+                out = slow_down(out, int(tid), t0, factor=round(ratio, 3), ramp_s=1.5, max_decel_mps2=max_decel_mps2)
                 affected.append(int(tid))
 
     meta = {
         "affected_followers": affected,
         "shockwave_max_decel_mps2": round(float(max_shock_decel), 2),
-        "simulation_fidelity": "idm_follower_wave",
+        "simulation_fidelity": "headway_follower_reaction",
         "assumptions": "1D longitudinal headway reaction along aligned lane; downstream signal queues not re-simulated.",
     }
     return out, meta
@@ -198,13 +204,6 @@ def compare(traj, event, intervention, score_fn, *, model_follower_wave: bool = 
     t_lo = max(t0 - 2.0, 0.0)
     win_mask = (traj.scene_id == event.scene_id) & (traj.t >= t_lo) & (traj.t <= event.t_end + 3.0)
     win = traj[win_mask]
-
-    focus = win[win.track_id.isin([a, b])]
-    if len(focus) and len(win) > len(focus):
-        cx, cy = float(focus.x.mean()), float(focus.y.mean())
-        near_ids = win.loc[np.hypot(win.x - cx, win.y - cy) <= 50.0, "track_id"].unique()
-        keep_ids = set(near_ids) | {a, b}
-        win = win[win.track_id.isin(keep_ids)]
 
     before = score_fn(win)
     r0_val = before.loc[before.pair_id == event.pair_id, "risk"].max()
@@ -265,12 +264,12 @@ def minimum_slowdown(traj, event, score_fn, target: float, max_cut: float = 0.5,
             return {
                 "event_id": r["event_id"], "vehicle": r["vehicle"], "risk_before": r["risk_before"],
                 "target": target, "min_slowdown_pct": round(100 * cut), "risk_after": r["risk_after"],
-                "simulation_fidelity": r.get("simulation_fidelity", "idm_follower_wave"),
+                "simulation_fidelity": r.get("simulation_fidelity", "headway_follower_reaction"),
             }
     return {
         "event_id": first["event_id"], "vehicle": first["vehicle"], "risk_before": first["risk_before"],
         "target": target, "min_slowdown_pct": float("nan"), "risk_after": r["risk_after"],
-        "simulation_fidelity": first.get("simulation_fidelity", "idm_follower_wave"),
+        "simulation_fidelity": first.get("simulation_fidelity", "headway_follower_reaction"),
     }
 
 
