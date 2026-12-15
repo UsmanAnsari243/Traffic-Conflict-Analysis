@@ -19,8 +19,8 @@ import numpy as np
 import pandas as pd
 
 from ..risk.scorer import tier_thresholds
+from ..utils.io import EGO_TRACK_ID
 
-EGO_TRACK_ID = 0
 VRU_CLASSES = frozenset({"person", "bicycle", "motorcycle"})
 NON_MOTORIZED_VRU_CLASSES = frozenset({"person", "bicycle"})
 

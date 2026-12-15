@@ -18,7 +18,7 @@ import numpy as np
 import pandas as pd
 from scipy.signal import savgol_filter
 
-from ..utils.io import TRAJ_COLUMNS
+from ..utils.io import EGO_TRACK_ID, TRAJ_COLUMNS
 from .calibration import (
     derotate_points,
     estimate_frame_roll,
@@ -33,7 +33,6 @@ from .uncertainty import (
     homography_jacobian_sigma,
 )
 
-EGO_TRACK_ID = 0
 HORIZON_FRAC = 0.36        # top calibrated row of default_homography: above it, metres are extrapolated
 LEGACY_CLAMP_FRAC = 0.35   # used only when frame size is unknown (calibrated CLI path)
 MAX_SPEED_MPS = 45.0       # 162 km/h: anything faster is a projection artefact

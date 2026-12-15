@@ -57,3 +57,8 @@ def test_signal_windows_stay_separate_across_gaps(tmp_path):
                         'const t = [0, 1, 2, 40, 41].map((s) => ({signal_group: "SG1", state: "red", timestamp_s: s}));'
                         "const result = M.signalWindows(t).map((w) => [w.t0, w.t1, w.items.length]);")
     assert result == [[0, 2, 3], [40, 41, 2]]
+
+
+def test_a_dashboard_load_error_is_shown_as_text_not_markup():
+    source = (JS / "app.js").read_text(encoding="utf-8")
+    assert "<p>${err.message}</p>" not in source and "${esc(err.message)}" in source

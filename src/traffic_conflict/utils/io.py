@@ -2,6 +2,8 @@
 import numpy as np
 import pandas as pd
 
+EGO_TRACK_ID = 0          # the camera-carrying vehicle in a trajectory table
+
 TRAJ_COLUMNS = ["scene_id", "source", "frame", "t", "track_id", "cls",
                 "x", "y", "vx", "vy", "speed", "accel", "heading", "u", "v"]
 

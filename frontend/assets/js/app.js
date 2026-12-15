@@ -402,7 +402,7 @@ async function main() {
     await loadData();
   } catch (err) {
     viewEl.innerHTML = `<div class="empty"><p style="font-weight:600;color:var(--ink)">Could not load dashboard data.</p>
-      <p>${err.message}</p>
+      <p>${esc(err.message)}</p>
       <p style="margin-top:10px">Run <code>python scripts/export_dashboard_data.py</code>, then start the server.</p></div>`;
     return;
   }
