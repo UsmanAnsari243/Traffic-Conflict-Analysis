@@ -68,6 +68,17 @@ COLORS = {
 }
 
 
+VELOCITY_WINDOW_S = 0.45    # history used for a road user's velocity
+EGO_HOLD_S = 1.0            # how long the last measured camera velocity is reused when a frame gives none
+
+
+def velocity_window(history, now: float) -> list:
+    """Samples of the last VELOCITY_WINDOW_S, and never fewer than 4 when that many exist."""
+    samples = list(history)
+    recent = [p for p in samples if now - p["t"] <= VELOCITY_WINDOW_S + 1e-6]
+    return recent if len(recent) >= 4 else samples[-4:]
+
+
 class LiveConflictDetector:
     """Stream processor that ingests frames sequentially and outputs live risk analytics."""
 
@@ -173,6 +184,9 @@ class LiveConflictDetector:
         self._pose_tx = 0.0
         self._pose_ty = 0.0
         self.ego_speed_kmh: float | None = None
+        self.ego_motion = "static"
+        self._last_ego: tuple[float, float, float] | None = None
+        self.world_origin = (0.0, 0.0)
         self.camera_mode = "static"
         self.latest_tracks: list[dict[str, Any]] = []
 
@@ -249,10 +263,12 @@ class LiveConflictDetector:
         frame: np.ndarray,
         timestamp: float,
         all_boxes: list[tuple[float, float, float, float]],
-    ) -> tuple[float, float, float]:
-        """Estimate live moving-camera host velocity via sparse optical flow outside vehicle/cockpit boxes."""
+    ) -> tuple[float, float, float] | None:
+        """Estimate live moving-camera host velocity via sparse optical flow outside vehicle/cockpit boxes.
+
+        None means it could not be measured, which is not the same as standing still."""
         if self.homography is None or getattr(frame, "size", 0) == 0:
-            return 0.0, 0.0, 0.0
+            return None
         h, w = frame.shape[:2]
         flow_scale = min(1.0, 480.0 / max(w, 1))
         fw = max(64, int(round(w * flow_scale)))
@@ -266,10 +282,10 @@ class LiveConflictDetector:
         self._prev_gray_small = gray
         self._prev_odo_ts = timestamp
         if prev_gray is None or prev_ts is None:
-            return 0.0, 0.0, 0.0
+            return None
         dt = float(timestamp - prev_ts)
         if dt <= 1e-4 or dt > 0.5:
-            return 0.0, 0.0, 0.0
+            return None
 
         mask = np.full((fh, fw), 255, np.uint8)
         for bx1, by1, bx2, by2 in all_boxes:
@@ -305,13 +321,13 @@ class LiveConflictDetector:
         else:
             pts = pts_g
         if pts is None or len(pts) < 8:
-            return 0.0, 0.0, 0.0
+            return None
         p1, st1, _ = cv2.calcOpticalFlowPyrLK(prev_gray, gray, pts, None, winSize=(19, 19), maxLevel=4)
         p0_back, st0, _ = cv2.calcOpticalFlowPyrLK(gray, prev_gray, p1, None, winSize=(19, 19), maxLevel=4)
         fb_err = np.hypot(*(pts.reshape(-1, 2) - p0_back.reshape(-1, 2)).T)
         good = (st1.ravel() == 1) & (st0.ravel() == 1) & (fb_err <= 1.5)
         if int(good.sum()) < 8:
-            return 0.0, 0.0, 0.0
+            return None
 
         a_f = pts.reshape(-1, 2)[good]
         b_f = p1.reshape(-1, 2)[good]
@@ -329,7 +345,7 @@ class LiveConflictDetector:
         gb = cv2.perspectiveTransform(b_w.reshape(-1, 1, 2).astype(np.float32), self.homography).reshape(-1, 2)
         fin = np.isfinite(ga).all(1) & np.isfinite(gb).all(1)
         if int(fin.sum()) < 8:
-            return 0.0, 0.0, 0.0
+            return None
         ga, gb, a_px_fin, b_px_fin = ga[fin], gb[fin], a_px[fin], b_px[fin]
 
         dy_w = ga[:, 1] - gb[:, 1]
@@ -351,14 +367,14 @@ class LiveConflictDetector:
             method=cv2.RANSAC, ransacReprojThreshold=0.5, maxIters=300,
         )
         if M is None or inl is None or int(inl.sum()) < 6:
-            return 0.0, 0.0, 0.0
+            return None
         angle = float(np.arctan2(M[1, 0], M[0, 0]))
         c_a, s_a = np.cos(angle), np.sin(angle)
         inl_m = inl.ravel() == 1
         t_vec = np.median(gb[inl_m] - ga[inl_m] @ np.array([[c_a, -s_a], [s_a, c_a]]).T, axis=0)
         step_speed = float(np.hypot(*t_vec)) / dt
         if step_speed > MAX_SPEED_MPS or abs(angle) > 0.25:
-            return 0.0, 0.0, 0.0
+            return None
 
         # Camera forward world velocity = -R^T * t_vec / dt
         vx_cam = -float(c_a * t_vec[0] + s_a * t_vec[1]) / dt
@@ -372,6 +388,18 @@ class LiveConflictDetector:
         else:
             self.ego_speed_kmh = 0.85 * self.ego_speed_kmh
         return float(vx_cam), float(vy_cam), float(step_speed)
+
+    def _ego_velocity(self, measured: tuple[float, float, float] | None, timestamp: float) -> tuple[float, float, str]:
+        """Camera velocity to use for this frame, and whether it was measured, held, unmeasured or static."""
+        if measured is not None:
+            self._last_ego = (timestamp, measured[0], measured[1])
+            return measured[0], measured[1], "measured"
+        if self.camera_mode != "moving":
+            return 0.0, 0.0, "static"
+        last = getattr(self, "_last_ego", None)
+        if last is not None and timestamp - last[0] <= EGO_HOLD_S:
+            return last[1], last[2], "held"
+        return 0.0, 0.0, "unmeasured"
 
     def _world_origin(self, w: int, h: int) -> tuple[float, float]:
         ox, oy = self.pixel_to_world(w * 0.5, h * 0.95)
@@ -485,8 +513,10 @@ class LiveConflictDetector:
 
         # Auto-calibrate metric scale once from reliable vehicle widths & track live odometry
         self._maybe_calibrate_scale(kept_dets, w_img, h_img)
-        vx_cam, vy_cam, _ = self._update_live_odometry(frame, timestamp, raw_boxes_all)
-        origin_x, origin_y = self._world_origin(w_img, h_img)
+        vx_cam, vy_cam, self.ego_motion = self._ego_velocity(
+            self._update_live_odometry(frame, timestamp, raw_boxes_all), timestamp)
+        ego_known = self.ego_motion != "unmeasured"
+        origin_x, origin_y = self.world_origin = self._world_origin(w_img, h_img)
 
         v_h = homography_horizon_y(self.homography, w_img) if self.homography is not None else None
         min_v_clamp = (max(0.08, min(0.65, float(v_h / h_img) + 0.02)) * h_img) if (v_h is not None and 0 < v_h < 0.7 * h_img) else (0.35 * h_img)
@@ -520,10 +550,9 @@ class LiveConflictDetector:
 
             # Recency-weighted velocity in camera frame + camera ground motion for true world speed
             vx_rel, vy_rel, accel = 0.0, 0.0, 0.0
-            eff_fps = float(self.current_fps if getattr(self, "current_fps", 0.0) > 1.0 else self.fps)
-            win_k = min(len(hist), max(4, int(round(0.45 * eff_fps))))
+            recent = velocity_window(hist, timestamp)
+            win_k = len(recent)
             if win_k >= 3:
-                recent = list(hist)[-win_k:]
                 ts = np.array([p["t"] for p in recent], dtype=float)
                 xs = np.array([p["gx"] for p in recent], dtype=float)
                 ys = np.array([p["gy"] for p in recent], dtype=float)
@@ -606,7 +635,7 @@ class LiveConflictDetector:
                 "vel_confidence": meas_conf,
                 "measurement_validity": meas_validity,
                 "near_horizon": near_horizon,
-                "parked": bool(speed < 0.35),
+                "parked": bool(ego_known and speed < 0.35),
                 "risk_level": "safe",
                 "max_risk": 0.0,
                 "assessed": False,
@@ -636,7 +665,7 @@ class LiveConflictDetector:
             }
             for tid, v in active_vehicles.items()
         ]
-        if self.camera_mode == "moving" and self.ego_speed_kmh and self.ego_speed_kmh > 5.0 and len(rows) >= 1:
+        if ego_known and self.camera_mode == "moving" and self.ego_speed_kmh and self.ego_speed_kmh > 5.0 and len(rows) >= 1:
             ego_spd_mps = float(self.ego_speed_kmh) / 3.6
             ego_hdg = float(np.arctan2(vy_cam, vx_cam)) if np.hypot(vx_cam, vy_cam) > 0.5 else (0.5 * np.pi)
             rows.append({

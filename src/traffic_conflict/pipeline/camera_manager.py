@@ -23,7 +23,7 @@ from ..storage.db import (
     upsert_camera,
 )
 from ..tracking.tracker import resolve_profile_spec
-from ..trajectory.calibration import DriftMonitor
+from ..trajectory.calibration import DriftMonitor, fit_homography
 from ..trajectory.motion import EGO_TRACK_ID
 from ..trajectory.predictor import predict_pair_interaction
 from .stream import LiveConflictDetector
@@ -365,6 +365,24 @@ class CameraSession:
             with self._frame_cond:
                 self._frame_cond.notify_all()
 
+    def _calibration(self) -> dict[str, np.ndarray]:
+        """The camera's stored road calibration as a detector argument; {} leaves the geometry assumed."""
+        stored = (get_camera(self.camera_id) or {}).get("calibration") or {}
+        with self._lock:
+            self.status["calibration"] = "assumed"
+        if not stored:
+            return {}
+        try:
+            H = fit_homography(stored["pixel_pts"], stored["world_pts"])
+        except (KeyError, TypeError, ValueError, cv2.error) as exc:
+            with self._lock:
+                self.status["degraded"] = True
+                self.status["degraded_reason"] = f"The stored calibration could not be used ({exc}); road geometry is assumed."
+            return {}
+        with self._lock:
+            self.status["calibration"] = "stored"
+        return {"homography": H}
+
     def _init_detector(self) -> Any:
         compute = resolve_compute_profile(self.mode)
         spec = resolve_profile_spec(compute["mode_map"])
@@ -373,8 +391,10 @@ class CameraSession:
                 self.status["degraded"] = True
                 self.status["degraded_reason"] = "; ".join(compute["degraded_reasons"])
         if self._detector_factory is not None:
-            return self._detector_factory(weights=spec["weights"], mode=spec["profile"], tracker=self.tracker or spec["tracker"], imgsz=compute["imgsz"])
+            return self._detector_factory(weights=spec["weights"], mode=spec["profile"], tracker=self.tracker or spec["tracker"],
+                                          imgsz=compute["imgsz"], **self._calibration())
         detector = LiveConflictDetector(
+            **self._calibration(),
             weights=spec["weights"],
             model_path="active",
             conf=spec["conf"],
@@ -479,14 +499,15 @@ class CameraSession:
             tracks_list = getattr(detector, "latest_tracks", [])
             track_map = {int(t["id"]): t for t in tracks_list if isinstance(t, dict) and "id" in t}
             ego_spd_mps = float(getattr(detector, "ego_speed_kmh", 0.0) or 0.0) / 3.6
+            ego_x, ego_y = getattr(detector, "world_origin", (0.0, 0.0))     # where the live ego row sits
             for c in conflicts:
                 id_a, id_b = int(c["id_a"]), int(c["id_b"])
                 ta = track_map.get(id_a, {})
                 tb = track_map.get(id_b, {})
                 if id_a in (EGO_TRACK_ID, -1) and "x" not in ta:
-                    ta = {"cls": "ego_vehicle", "x": 0.0, "y": 0.0, "vx": 0.0, "vy": ego_spd_mps, "speed": ego_spd_mps}
+                    ta = {"cls": "ego_vehicle", "x": ego_x, "y": ego_y, "vx": 0.0, "vy": ego_spd_mps, "speed": ego_spd_mps}
                 if id_b in (EGO_TRACK_ID, -1) and "x" not in tb:
-                    tb = {"cls": "ego_vehicle", "x": 0.0, "y": 0.0, "vx": 0.0, "vy": ego_spd_mps, "speed": ego_spd_mps}
+                    tb = {"cls": "ego_vehicle", "x": ego_x, "y": ego_y, "vx": 0.0, "vy": ego_spd_mps, "speed": ego_spd_mps}
                 pred = None
                 if "x" in ta and "y" in ta and "x" in tb and "y" in tb:
                     pred = predict_pair_interaction(ta, tb, horizon_s=2.0)
@@ -540,7 +561,9 @@ class CameraSession:
                     "end_to_end_latency_ms": round(total_ms, 1),
                     "vehicles": len(tracks_list),
                     "alerts": len(warn_res["active_warnings"]),
-                    "ego_speed_kmh": getattr(detector, "ego_speed_kmh", None),
+                    "ego_speed_kmh": (None if getattr(detector, "ego_motion", "") == "unmeasured"
+                                      else getattr(detector, "ego_speed_kmh", None)),
+                    "ego_motion": str(getattr(detector, "ego_motion", "static")),
                     "camera_mode": str(getattr(detector, "camera_mode", "static")),
                     "tracks": tracks_list[:15],
                     "active_warnings": warn_res["active_warnings"],
