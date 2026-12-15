@@ -1,5 +1,6 @@
 # Lightweight Python 3.11 container for Traffic Conflict Analysis
 FROM python:3.11-slim
+LABEL org.opencontainers.image.licenses="AGPL-3.0"
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \

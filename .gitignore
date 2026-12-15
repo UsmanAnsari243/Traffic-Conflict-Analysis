@@ -56,3 +56,7 @@ Thumbs.db
 # run_all.py single-run lock
 .run_all.lock
 evaluation/results/.compare_cache.json
+
+# Local presentation & video production deliverables (large binaries / node_modules)
+presentation/
+video/

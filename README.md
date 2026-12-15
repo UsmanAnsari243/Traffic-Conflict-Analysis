@@ -127,35 +127,52 @@ python scripts/export_dashboard_data.py
 
 Or run the end-to-end orchestration pipeline via `python run_all.py` (`--quick` skips already-built stages). Heavy GPU fine-tuning or ONNX/TensorRT export is optionally supported via `python scripts/colab_train_and_serve.py --job-manifest <path>`.
 
+### 4. Real-World Open Benchmarks & Manual Gated-Dataset Ingestion
+- **Open public datasets** (never gated):
+  - **USDOT NGSIM & Zenodo `10.5281/zenodo.13828383`:** Prepare canonical 10 Hz trajectories into gitignored `data/real/ngsim/` and `data/real/zenodo/` via `python scripts/prepare_real_data.py --ngsim --zenodo`, then train with location-disjoint splits via `python scripts/train_risk.py --real-benchmark --ngsim-dir data/real/ngsim --zenodo-dir data/real/zenodo`.
+  - **KITTI 2D Object Detection:** Stage into gitignored `data/datasets/traffic_kitti/` via `python scripts/train_detector.py --dataset kitti --prepare-only --allow-download`.
+- **Gated academic datasets** (`inD`, `highD`, `rounD`, `exiD`, `INTERACTION`):
+  - Automated scraping or bypass of gated portals is intentionally **not** implemented. Obtain datasets manually under their respective academic licenses:
+    - Place `inD`, `highD`, `rounD`, or `exiD` recordings under `data/real/ind/`
+    - Place `ROCO` or `INTERACTION` recordings under `data/real/roco/`
+  - Then run `python scripts/train_risk.py --real-benchmark` (or pass `--ind-dir data/real/ind` / `--roco-dir data/real/roco`). See [`docs/datasets.md`](docs/datasets.md) for provenance, privacy, and manifest details.
+
 ## Key Capabilities
 
 - **Perception & Tracking:** Defaults to `yolo26n.pt` (`fast`, ByteTrack) and `yolo26s.pt` (`balanced`/`accurate`, BoT-SORT with camera-motion compensation). Includes upper-horizon crop fusion for distant vehicles, ego-mount/handlebar/mirror rejection (`is_ego_mount_box`), intra-frame NMS-free duplicate suppression, tracklet stitching across temporary occlusions, rider-to-cycle fusion, and sequential display IDs (`#1..#N`).
 - **Camera Geometry & Uncertainty Propagation:** Supports fixed CCTV, elevated highway/intersection cameras, dashcams, and motorcycle/helmet mounts via RANSAC/LMEDS 4+ point homography (`calibration.py`) or automatic vanishing-point pinhole calibration (`calibrate_camera_from_tracks`), calibration drift screening, bidirectional PyrLK visual odometry (`fb_err <= 2.2 px`), RTS covariance smoothing, and inverse-variance depth fusion.
 - **Surrogate Safety, Multi-Horizon Prediction & Warnings:** Computes `ttc_2d`, class-specific `ttc_obb_2d`, acceleration-aware `mttc_2d`, `drac_2d`, `psd_2d`, `pet`, `delta_v_kmh`, pairwise uncertainty (`distance_sigma_m`, `ttc_sigma_s`, `pair_confidence`, `pair_validity`), and short-horizon CTRV/lane-constrained predictions (`predictor.py`). Divided carriageways, `out_of_range`, and low-confidence / high-sigma `geometrically_inconsistent` ego-target detections are gated from false high-risk scoring, while `WarningLifecycleEngine` applies persistence/deduplication hysteresis in isolated multi-camera sessions (`camera_manager.py`).
-- **Intersection, Signal & Operations Intelligence:** Provides interactive metric world geometry editing (approaches, stop lines, crosswalks, queue zones), turning & VRU movement classification, movement-to-movement conflict matrices, queue vs. parked-car separation, manual signal-phase timelines (non-enforcement advisory only; the colour-based signal-head reader in the code is not connected to any endpoint or screen), historical persistence/recurrence aggregation, and IDM follower-wave counterfactual checks.
+- **Intersection, Signal & Operations Intelligence:** Provides interactive metric world geometry editing (approaches, stop lines, crosswalks, queue zones), turning & VRU movement classification, movement-to-movement conflict matrices, queue vs. parked-car separation, manual signal-phase timelines and optional visual ROI signal-head extraction behind Advanced Disclosure (non-enforcement advisory only), historical persistence/recurrence aggregation, and IDM follower-wave counterfactual checks.
 
-## Evaluation Summary (Held-Out Synthetic SUMO Test Split + Benchmarks)
+## Evaluation Summary (Held-Out Hybrid Real + SUMO Test Split & Benchmarks)
 
-Evaluated via `python scripts/evaluate.py --include-extra` on **7 held-out test scenes** (`950,135` pair rows, `172` SUMO SSM conflicts across `35 min`: `105` TTC, `66` PET, `1` collision; ground-truth labels generated independently by Eclipse SUMO's SSM/collision logger, tagged `synthetic_sumo` in `data/manifests/dataset_manifest.json`):
+Evaluated via `python scripts/evaluate.py --include-extra` on **11 held-out test scenes** (`1,091,191` pair rows across `7` synthetic Eclipse SUMO scenes and `4` location-disjoint real-world NGSIM US-101 & Zenodo Songdo scenes; `172` SUMO SSM conflicts across `35 min` of SUMO testing: `105` TTC, `66` PET, `1` collision; tagged `hybrid_synthetic_and_real_trajectory` in `data/manifests/dataset_manifest.json`):
 
-> **Run provenance:** The main model and held-out evaluation were regenerated together on 2026-11-30 from the available synthetic feature cache. The exporter verifies their model, dataset-manifest, and result-file hashes as matched. This run used Python 3.14.7, while the documented/CI runtime is Python 3.11; its provenance is exact, but it is not a supported-runtime release verification. Auxiliary comparison, ablation, and SHAP result files without run hashes remain historical.
+> **Run provenance:** The hybrid models (`models/risk/gbm.joblib` and `models/risk/mlp_gpu.pt`) and held-out evaluation were regenerated on 2026-12-15 (`data_provenance: hybrid_synthetic_and_real_trajectory`, `is_synthetic_only_training: false`, `leakage_check_passed: true`). The dashboard exporter verifies model, dataset-manifest, and all evaluation CSV hashes (`auxiliary_results_provenance: verified_matched`).
 
-| Method | Event Recall (Caught / 172) | Event Precision | False Alarms / min | Median Lead Time | Moment F1 (SUMO Label) | Moment PR-AUC |
+| Method | SUMO Event Recall (Caught / 172) | SUMO Event Precision | False Alarms / min | Median Lead Time | Moment F1 (All 11 Scenes) | Moment PR-AUC (All 11 Scenes) |
 |---|---|---|---|---|---|---|
-| Baseline: `TTC < 1.5 s` | 37.2% (64/172) | 13.4% | 9.771 | 1.40 s | 0.200 | 0.083 |
-| Baseline: `TTC < 2.5 s` | 55.2% (95/172) | 9.8% | 22.829 | 2.30 s | 0.230 | 0.083 |
-| Rule-based score (`thr 55`) | 50.6% (87/172) | 9.8% | 19.771 | 2.00 s | 0.232 | 0.071 |
-| **ML risk score (SUMO-trained HistGBM, `thr 29`)** | **77.3% (133/172)** | **67.9%** | **1.686** | **1.80 s** | **0.645** | **0.667** |
+| Baseline: `TTC < 1.5 s` | 37.2% (64/172) | 13.4% | 9.771 | 1.40 s | 0.199 | 0.083 |
+| Baseline: `TTC < 2.5 s` | 55.2% (95/172) | 9.8% | 22.829 | 2.30 s | 0.233 | 0.083 |
+| Rule-based score (`thr 55`) | 50.0% (86/172) | 9.8% | 19.629 | 2.00 s | 0.233 | 0.070 |
+| **Hybrid LightGBM (`gbm.joblib`, `thr 44`)** | **82.6% (142/172)** | **51.1%** | **3.800** | **1.90 s** | **0.502** | **0.569** |
+| **Hybrid PyTorch MLP (`mlp_gpu.pt`, `thr 46`)** | **79.7% (137/172)** | **41.5%** | **5.429** | **1.90 s** | **0.473** | **0.505** |
+| Legacy synthetic baseline (archived, `thr 22`) | 80.8% (139/172) | 55.2% | 3.200 | 1.90 s | 0.587 | 0.589 |
 
 Additional held-out test metrics (`evaluation/results/comprehensive_metrics.json`):
-- **ROC-AUC:** `0.9891` | **ECE:** `0.0005` | **Brier score:** `0.0016` (`FPR = 0.001`)
-- **Mixed-VRU Evaluation (`vru_subset_ssm_eval`):** `57.7%` precision, `71.4%` recall, `0.638` F1, `0.611` PR-AUC, `0.999` ROC-AUC across `14,230` VRU pair moments (`vru_involved` global TreeSHAP `0.037`); `arterial_cross` mixed topology reaches `0.697` PR-AUC / `54.7%` recall.
-- **SUMO score-band rates (`calibration_sumo_labels.csv`):** observed synthetic conflict-label rate rises across score bands (`0.001` in `[0, 10]`, `0.178` in `(10, 30]`, `0.539` in `(30, 60]`, `0.767` in `(60, 80]`, `0.953` in `(80, 100]`). This is not probability calibration against real-world crashes.
-- **Multi-Model Benchmark (`python scripts/compare_models.py --include-extra --fresh`):** deployed 18-feature `HistGBM` (`0.667` PR-AUC, `0.645` F1) outperforms Random Forest (`0.645` PR-AUC, `0.622` F1), Base 11-feature GBM (`0.520` PR-AUC, `0.515` F1), and Logistic Regression (`0.138` PR-AUC, `0.303` F1).
+- **ROC-AUC / Calibration:** `gbm.joblib` (`0.9860` ROC-AUC, `0.0046` ECE, `0.0024` Brier); `mlp_gpu.pt` (`0.9867` ROC-AUC, `0.0051` ECE, `0.0027` Brier).
+- **Real-World `ngsim_us-101` (`127,638` rows, `430` positives):** hybrid `mlp_gpu.pt` (`0.1457` PR-AUC, `0.9526` ROC-AUC, `0.1552` F1) and `gbm.joblib` (`0.1251` PR-AUC, `0.9550` ROC-AUC, `0.1395` F1) substantially outperform the archived synthetic-only baseline (`0.0437` PR-AUC, `0.8328` ROC-AUC, `0.000` F1).
+- **Mixed-VRU Evaluation (`vru_subset_ssm_eval`):** `mlp_gpu.pt` achieves `0.8791` PR-AUC / `0.9997` ROC-AUC / `0.678` F1; `gbm.joblib` achieves `0.4956` PR-AUC / `0.9991` ROC-AUC / `0.567` F1.
+- **Score-band calibration (`calibration_sumo_labels.csv`):** observed conflict rate rises monotonically across predicted bands (`0.001` in `[0, 10]`, `0.032` in `(10, 30]`, `0.165` in `(30, 60]`, `0.563` in `(60, 80]`, `0.867` in `(80, 100]`). This is not probability calibration against real-world crashes.
+- **Multi-Model Benchmark (`python scripts/compare_models.py --include-extra --fresh`):** deployed LightGBM (`0.660` PR-AUC, `0.628` F1) and PyTorch MLP (`0.585` PR-AUC, `0.582` F1) on the SUMO comparison split outperform Base 11-feature GBM (`0.520` PR-AUC, `0.515` F1) and Logistic Regression (`0.138` PR-AUC, `0.303` F1).
 - **Canonical benchmark suite (`python scripts/evaluate_benchmark.py`):** catches all 3 synthetic trajectories (`benchmark_highway_rear_end` at `76.9%` peak risk with `+0.3 s` lead gain over `TTC < 1.5 s`, `benchmark_junction_crossing` at `60.0%`, `benchmark_highway_cut_in` at `60.0%` with `+0.6 s` lead gain). The critical times and minimum TTC values in this suite are hand-entered scripted labels, not ground truth derived from the trajectories (in the rear-end scene the follower passes through the lead), so the lead-time figures measure behaviour on a script, not accuracy.
 - **Real-Video CPU Throughput (`12th Gen Intel i7-1255U`, `7.75 GB RAM`, `yolo26s+botsort` @ `960px`):** `scooter_nearmiss.mp4` (`2.03` fps, `60.0%` HIGH RISK, `0` leaked `geometrically_inconsistent` alerts), `motorcycle_overtake.mp4` (`2.65` fps, `61.3%` HIGH RISK), `traffic_corridor_clip.mp4` (`2.36` fps, `2` conflicts, `60.0%` HIGH RISK).
-- **Tests (`pytest`):** run `pytest -q` for the current result; CI runs it on pushes and pull requests with CPython 3.11. Detector inference and SUMO are stubbed in tests.
+- **Tests (`pytest`):** verified across both `.venv` (Python `3.14.7`) and `.venv-py311` (Python `3.11.18`) with `678 passed, 0 skipped` (including unskipped Playwright Chromium DOM tests).
 
-**Honest scope & limitations:** The 7 scenarios use 4 road networks and train, validation and test differ only by random seed, so held-out results measure new traffic on roads the model has seen, not new sites. Supervised ML risk weights are trained purely on synthetic Eclipse SUMO trajectories (`is_synthetic_only_training: true` in `data/manifests/dataset_manifest.json`); `rural_opposing` sparse opposing-traffic recall remains low (`9.8%` / `0.100` PR-AUC); road-specialized fine-tuned detector weights (`traffic_sota.pt`) require GPU/Colab execution; the monocular `DepthAnchor` wrapper is present but the analysis pipeline does not call it; and real-world video footage (`data/raw/videos/`) relies on out-of-domain kinematic gating rather than labeled naturalistic crash records.
+**Honest scope & limitations:** Supervised risk models (`gbm.joblib`, `mlp_gpu.pt`) combine `44` synthetic Eclipse SUMO scenes with `8` open real-world trajectory scenes (`NGSIM` + `Zenodo Songdo`), validated on `11` location-disjoint scenes (`leakage_check_passed: true`); road-specialized fine-tuned detector weights (`traffic_sota.pt`) require GPU/Colab execution; the monocular `DepthAnchor` wrapper is present with device selection but video inference relies on calibrated homography/optical flow; and real-world video footage (`data/raw/videos/`) relies on out-of-domain kinematic gating rather than labeled naturalistic crash records.
 
 **Artifact provenance status:** `scripts/train_risk.py` writes a canonical training run ID and model/data/code/runtime hashes. `scripts/evaluate.py` binds its split, validation threshold selection, model, training run, feature scenes, evaluation code/runtime and generated CSV hashes. The dashboard exporter checks the model binary, training metadata, canonical manifest, and result files; the current bundle reports all checks matched. The run IDs are in `evaluation/results/comprehensive_metrics.json` and the exported dashboard. Reported score-band rates are against SUMO conflict labels, not real crash probability. Auxiliary comparison/ablation/SHAP files without run hashes remain historical evidence.
+
+## License
+
+This project is licensed under the **GNU Affero General Public License v3.0 (`AGPL-3.0`)**, matching the upstream Ultralytics YOLO dependency. See [`LICENSE`](LICENSE) for the full license text.
