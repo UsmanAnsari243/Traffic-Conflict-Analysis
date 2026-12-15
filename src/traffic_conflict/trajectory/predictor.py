@@ -24,6 +24,22 @@ def _point_ahead(lane: np.ndarray, x: float, y: float, lookahead_m: float) -> np
     return lane[j] + seg[j] / length[j] * (s - start[j])
 
 
+def _extract_xy(state: dict[str, Any] | None) -> tuple[float, float] | None:
+    """Return finite (x, y) coordinates from `state`, or None when missing/non-finite."""
+    if not isinstance(state, dict) or "x" not in state or "y" not in state:
+        return None
+    rx, ry = state.get("x"), state.get("y")
+    if rx is None or ry is None:
+        return None
+    try:
+        x, y = float(rx), float(ry)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(x) and math.isfinite(y)):
+        return None
+    return x, y
+
+
 def predict_single_trajectory(
     state: dict[str, Any],
     *,
@@ -40,8 +56,15 @@ def predict_single_trajectory(
     - ``ctrv``: constant turn-rate & velocity when significant yaw_rate is present.
     - ``lane_constrained``: kinematic + gentle lateral attraction toward nearest matched lane centerline.
     """
-    x0 = float(state.get("x", 0.0))
-    y0 = float(state.get("y", 0.0))
+    xy0 = _extract_xy(state)
+    if xy0 is None:
+        return {
+            "model": mode,
+            "horizon_s": float(horizon_s),
+            "is_prediction": False,
+            "points": [],
+        }
+    x0, y0 = xy0
     vx0 = float(state.get("vx", 0.0))
     vy0 = float(state.get("vy", 0.0))
     spd0 = float(state.get("speed", math.hypot(vx0, vy0)))
@@ -122,7 +145,22 @@ def predict_pair_interaction(
     collision_radius_m: float = 2.1,
     lane_polylines: list[np.ndarray] | None = None,
 ) -> dict[str, Any]:
-    """Evaluate predicted minimum separation, time-to-closest, collision locus, and uncertainty prob."""
+    """Evaluate predicted minimum separation, time-to-closest, collision locus, and encroachment heuristic."""
+    xy_a = _extract_xy(state_a)
+    xy_b = _extract_xy(state_b)
+    if xy_a is None or xy_b is None:
+        return {
+            "is_prediction": False,
+            "min_predicted_dist_m": None,
+            "t_min_dist_s": None,
+            "predicted_locus_xy": None,
+            "combined_sigma_m": None,
+            "encroachment_score": None,
+            "predicted_conflict_prob": None,
+            "score_semantics": "unavailable_missing_coordinates",
+            "horizon_s": float(horizon_s),
+        }
+
     mode_a = "lane_constrained" if lane_polylines else ("ctrv" if abs(float(state_a.get("yaw_rate", 0.0))) > 0.1 else "kinematic_damped")
     mode_b = "lane_constrained" if lane_polylines else ("ctrv" if abs(float(state_b.get("yaw_rate", 0.0))) > 0.1 else "kinematic_damped")
 
@@ -135,11 +173,11 @@ def predict_pair_interaction(
     best_prob = 0.0
     best_sigma = 0.5
 
-    def now(state: dict[str, Any]) -> dict[str, float]:
-        return {"t_offset": 0.0, "x": float(state.get("x", 0.0)), "y": float(state.get("y", 0.0)),
+    def now(state: dict[str, Any], xy: tuple[float, float]) -> dict[str, float]:
+        return {"t_offset": 0.0, "x": xy[0], "y": xy[1],
                 "sigma_m": max(0.15, float(state.get("pos_sigma_m", 0.45)))}
 
-    for pa, pb in zip([now(state_a), *pred_a["points"]], [now(state_b), *pred_b["points"]]):
+    for pa, pb in zip([now(state_a, xy_a), *pred_a["points"]], [now(state_b, xy_b), *pred_b["points"]]):
         d = math.hypot(pb["x"] - pa["x"], pb["y"] - pa["y"])
         sig = max(0.35, math.hypot(pa["sigma_m"], pb["sigma_m"]))
         clearance = max(0.0, d - collision_radius_m)
@@ -150,9 +188,9 @@ def predict_pair_interaction(
             best_t = pa["t_offset"]
             best_locus = (round(0.5 * (pa["x"] + pb["x"]), 2), round(0.5 * (pa["y"] + pb["y"]), 2))
             best_sigma = sig
-        if p_t > best_prob:
-            best_prob = p_t
+        best_prob = max(best_prob, p_t)
 
+    score = round(float(np.clip(best_prob, 0.0, 1.0)), 3)
     return {
         "model_a": pred_a["model"],
         "model_b": pred_b["model"],
@@ -160,7 +198,9 @@ def predict_pair_interaction(
         "t_min_dist_s": round(best_t, 2) if math.isfinite(best_t) else None,
         "predicted_locus_xy": list(best_locus),
         "combined_sigma_m": round(best_sigma, 2),
-        "predicted_conflict_prob": round(float(np.clip(best_prob, 0.0, 1.0)), 3),
+        "encroachment_score": score,
+        "predicted_conflict_prob": score,  # uncalibrated heuristic compatibility alias
+        "score_semantics": "gaussian_clearance_encroachment_heuristic",
         "horizon_s": float(horizon_s),
         "is_prediction": True,
     }

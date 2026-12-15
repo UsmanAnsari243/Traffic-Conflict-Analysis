@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -23,12 +24,12 @@ from evaluation.metrics import best_threshold, event_eval, scores
 from traffic_conflict.risk.dataset import FEATURE_DIR, load_features
 from traffic_conflict.risk.features import EXTENDED_FEATURES, FEATURES, ensure_feature_columns
 from traffic_conflict.risk.ground_truth import load_ground_truth
+from traffic_conflict.risk.manifest import hash_evaluation_tables
 from traffic_conflict.risk.scorer import MLScorer, _prior_shift
 from traffic_conflict.simulation.sumo_runner import parse_ground_truth
 from traffic_conflict.utils.config import cfg, extra_train_scenes, get, scenes_for
 
 OUT = ROOT / "evaluation" / "results"
-OUT.mkdir(parents=True, exist_ok=True)
 LABEL, NEG_FRAC = "label_ssm", 0.05
 LOOKBACK = get("risk", "ground_truth", "lookback_s", default=5.0)
 
@@ -49,12 +50,16 @@ def _load_gt_any(sc: str) -> pd.DataFrame:
     return parse_ground_truth(str(ssm), str(coll), sc) if ssm.exists() else pd.DataFrame()
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--include-extra", action=argparse.BooleanOptionalAction, default=True,
                     help="Evaluate across all 7 topologies (4 base + 3 extra) matching deployed gbm.joblib")
     ap.add_argument("--fresh", action="store_true", help="Ignore .compare_cache.json and recompute all models")
-    args = ap.parse_args()
+    ap.add_argument("--out-dir", type=str, default=None,
+                    help="Directory to write comparison/ablation CSVs and update comprehensive_metrics.json (default: evaluation/results)")
+    args = ap.parse_args(argv)
+    out_dir = Path(args.out_dir) if args.out_dir else OUT
+    out_dir.mkdir(parents=True, exist_ok=True)
 
     tr_scenes = list(scenes_for("train"))
     va_scenes = list(scenes_for("val"))
@@ -79,7 +84,7 @@ def main() -> None:
     y = sample[LABEL].to_numpy()
     print(f"train sample: {len(sample):,} / {len(tr):,} rows ({int(y.sum()):,} conflict moments) across {len(tr_scenes)} scenes", flush=True)
 
-    CACHE = OUT / ".compare_cache.json"
+    CACHE = out_dir / ".compare_cache.json"
     cache = {} if args.fresh else (json.loads(CACHE.read_text(encoding="utf-8")) if CACHE.exists() else {})
     T_START, BUDGET_S = time.time(), 900
 
@@ -196,13 +201,34 @@ def main() -> None:
         CACHE.write_text(json.dumps(cache, indent=2), encoding="utf-8")
 
     fam = {k: v for k, v in cache.items() if not k.startswith("abl: ")}
+    written = []
     if fam:
-        pd.DataFrame(fam).T.round(3).to_csv(OUT / "model_comparison.csv")
+        pd.DataFrame(fam).T.round(3).to_csv(out_dir / "model_comparison.csv")
+        written.append("model_comparison.csv")
     abl = {k.removeprefix("abl: "): v for k, v in cache.items() if k.startswith("abl: ")}
     if "all features (reference)" in abl:
         ab = pd.DataFrame(abl).T
         ab["pr_auc_change"] = ab.pr_auc - ab.loc["all features (reference)", "pr_auc"]
-        ab.round(3).to_csv(OUT / "ablation.csv")
+        ab.round(3).to_csv(out_dir / "ablation.csv")
+        written.append("ablation.csv")
+
+    aux_hashes = hash_evaluation_tables(out_dir)
+    comp_path = out_dir / "comprehensive_metrics.json"
+    comp_data: dict = {}
+    if comp_path.is_file():
+        try:
+            comp_data = json.loads(comp_path.read_text(encoding="utf-8"))
+        except ValueError:
+            comp_data = {}
+    eval_run = comp_data.setdefault("evaluation_run", {})
+    # Preserve prior hashes so running a comparison cannot validate stale tables.
+    eval_run.setdefault("auxiliary_results_sha256", {}).update(
+        {name: aux_hashes[name] for name in written}
+    )
+    tmp_comp = comp_path.with_name(f".{comp_path.name}.tmp")
+    tmp_comp.write_text(json.dumps(comp_data, indent=2), encoding="utf-8")
+    os.replace(tmp_comp, comp_path)
+
     done = len(cache) == len(SPECS)
     print("all done" if done else f"{len(cache)}/{len(SPECS)} models done", flush=True)
 

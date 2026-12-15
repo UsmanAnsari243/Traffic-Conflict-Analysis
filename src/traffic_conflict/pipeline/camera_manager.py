@@ -1,6 +1,7 @@
 """Independent Multi-Camera Stream Lifecycle, Bounded-Queue Frame Dropping, & Telemetry Manager."""
 from __future__ import annotations
 
+import inspect
 import queue
 import threading
 import time
@@ -26,6 +27,7 @@ from ..tracking.tracker import resolve_profile_spec
 from ..trajectory.calibration import DriftMonitor, fit_homography
 from ..trajectory.motion import EGO_TRACK_ID
 from ..trajectory.predictor import predict_pair_interaction
+from ..utils.config import default_video_setting
 from .stream import LiveConflictDetector
 from .warnings import WarningLifecycleEngine
 
@@ -113,7 +115,7 @@ class CameraSession:
         self._stop_event = threading.Event()
         self._lost: str | None = None     # why the source stopped, if it did not simply end
         self._pause_event = threading.Event()
-        self._frame_q: queue.Queue[tuple[int, float, np.ndarray] | tuple[int, float, float, np.ndarray]] = queue.Queue(maxsize=2)
+        self._frame_q: queue.Queue[tuple[Any, ...]] = queue.Queue(maxsize=2)
         self._lock = threading.Lock()
         self._latest_jpeg: bytes | None = None
         self._frame_seq = 0
@@ -225,7 +227,15 @@ class CameraSession:
         except Exception:
             pass
 
-    def _enqueue_latest(self, idx: int, captured_ts: float, frame: np.ndarray, media_ts: float | None = None) -> None:
+    def _enqueue_latest(
+        self,
+        idx: int,
+        captured_ts: float,
+        frame: np.ndarray,
+        media_ts: float | None = None,
+        prev_frame: np.ndarray | None = None,
+        prev_dt: float | None = None,
+    ) -> None:
         """Bounded queue evicting stale frames rather than delaying live warnings."""
         if self._frame_q.full():
             try:
@@ -235,7 +245,19 @@ class CameraSession:
             except queue.Empty:
                 pass
         try:
-            item = (idx, captured_ts, float(media_ts), frame) if media_ts is not None else (idx, captured_ts, frame)
+            if prev_frame is not None and prev_dt is not None:
+                item: tuple[Any, ...] = (
+                    idx,
+                    captured_ts,
+                    float(media_ts) if media_ts is not None else None,
+                    frame,
+                    prev_frame,
+                    float(prev_dt),
+                )
+            elif media_ts is not None:
+                item = (idx, captured_ts, float(media_ts), frame)
+            else:
+                item = (idx, captured_ts, frame)
             self._frame_q.put_nowait(item)
         except queue.Full:
             pass
@@ -253,11 +275,15 @@ class CameraSession:
         last_raw_pos_s: float = -1.0
         pass_start = 0          # frame count when the current pass through a file began
         due = 0.0               # wall-clock time at which the next file frame is due
+        prev_cap_frame: np.ndarray | None = None
+        prev_cap_media_ts: float | None = None
 
         def under_cap() -> bool:
             return self.max_frames is None or frame_idx < self.max_frames
 
         while not self._stop_event.is_set() and under_cap():
+            prev_cap_frame = None
+            prev_cap_media_ts = None
             if is_stream_url:
                 reg_set = {src_str.strip()} if self.allow_private_network else set()
                 ok_url, url_err, _ = validate_stream_url(
@@ -299,10 +325,12 @@ class CameraSession:
                         if is_file:
                             self._lost = live_source_lost(self.source, frame_idx - pass_start, frame_count)
                             if self._lost is None and self.loop_file:
-                                step_dt = 1.0 / (self._source_fps if self._source_fps > 1.0 else 25.0)
+                                step_dt = 1.0 / (self._source_fps if self._source_fps > 1.0 else float(default_video_setting("fps", 30.0)))
                                 loop_time_offset = last_media_ts + step_dt
                                 last_raw_pos_s = -1.0
                                 pass_start = frame_idx
+                                prev_cap_frame = None
+                                prev_cap_media_ts = None
                                 if cap.set(cv2.CAP_PROP_POS_FRAMES, 0):
                                     continue
                                 self._lost = "This video cannot be rewound, so it cannot loop."
@@ -329,7 +357,7 @@ class CameraSession:
                             cand_ts = loop_time_offset + raw_pos_s
                             last_raw_pos_s = raw_pos_s
                         elif self._source_fps > 1.0:
-                            cand_ts = frame_idx / self._source_fps
+                            cand_ts = (frame_idx - 1) / self._source_fps
                         else:
                             cand_ts = cap_mono - first_cap_ts
                     else:
@@ -349,10 +377,27 @@ class CameraSession:
                             due = time.perf_counter()
                     last_media_ts = media_ts
 
+                    pair_prev_frame: np.ndarray | None = None
+                    pair_prev_dt: float | None = None
+                    if prev_cap_frame is not None and prev_cap_media_ts is not None:
+                        cand_pair_dt = float(media_ts - prev_cap_media_ts)
+                        if 1e-4 < cand_pair_dt <= 0.5:
+                            pair_prev_frame = prev_cap_frame
+                            pair_prev_dt = cand_pair_dt
+
                     with self._lock:
                         self.status["capture_fps"] = round(self._source_fps if (is_file and self._source_fps > 1.0) else (1.0 / dt), 1)
                         self.status["decode_ms"] = round(dec_ms, 2)
-                    self._enqueue_latest(frame_idx, cap_mono, frame, media_ts=media_ts)
+                    self._enqueue_latest(
+                        frame_idx,
+                        cap_mono,
+                        frame,
+                        media_ts=media_ts,
+                        prev_frame=pair_prev_frame,
+                        prev_dt=pair_prev_dt,
+                    )
+                    prev_cap_frame = frame
+                    prev_cap_media_ts = media_ts
             finally:
                 cap.release()
 
@@ -435,9 +480,20 @@ class CameraSession:
         self._set_state("running")
         compute = resolve_compute_profile(self.mode)
         stride = max(1, int(compute.get("frame_stride", 1)))
-        fps_est = float(self._source_fps if self._source_fps > 1.0 else (getattr(detector, "current_fps", 25.0) or 25.0))
+        fps_est = float(self._source_fps if self._source_fps > 1.0 else (getattr(detector, "current_fps", 25.0) or float(default_video_setting("fps", 30.0))))
         prev_proc_ts: float | None = None
         next_drift_frame = 150
+
+        pf = getattr(detector, "process_frame", None)
+        pf_target = getattr(pf, "side_effect", None) if callable(getattr(pf, "side_effect", None)) else pf
+        try:
+            pf_params = inspect.signature(pf_target).parameters
+            accepts_prev_pair = (
+                ("prev_frame" in pf_params and "prev_dt" in pf_params)
+                or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in pf_params.values())
+            )
+        except (TypeError, ValueError):
+            accepts_prev_pair = False
 
         while not self._stop_event.is_set() or not self._frame_q.empty():
             try:
@@ -445,10 +501,16 @@ class CameraSession:
             except queue.Empty:
                 continue
 
-            if len(q_item) == 4:
-                f_idx, cap_ts, media_ts, frame = q_item  # type: ignore[misc]
+            prev_frame: np.ndarray | None = None
+            prev_dt: float | None = None
+            if len(q_item) >= 6:
+                f_idx, cap_ts, media_ts, frame, prev_frame, prev_dt = q_item[:6]
+            elif len(q_item) == 5:
+                f_idx, cap_ts, media_ts, frame, prev_frame = q_item
+            elif len(q_item) == 4:
+                f_idx, cap_ts, media_ts, frame = q_item
             else:
-                f_idx, cap_ts, frame = q_item  # type: ignore[misc]
+                f_idx, cap_ts, frame = q_item
                 media_ts = None
 
             if f_idx % stride != 0:
@@ -456,11 +518,6 @@ class CameraSession:
             if self._drift is None:
                 self._drift = DriftMonitor(frame)
                 next_drift_frame = ((f_idx // 150) + 1) * 150
-            elif f_idx >= next_drift_frame:
-                drifted = self._drift.check(frame)
-                next_drift_frame = ((f_idx // 150) + 1) * 150
-                with self._lock:
-                    self.status["calibration_drift"] = drifted
 
             t0 = time.perf_counter()
             frame_age_ms = max(0.0, (time.monotonic() - cap_ts) * 1000.0)
@@ -485,11 +542,50 @@ class CameraSession:
             except Exception:
                 pass
             try:
-                annotated, conflicts = detector.process_frame(frame, timestamp=ts)
+                if accepts_prev_pair and prev_frame is not None and prev_dt is not None:
+                    annotated, conflicts = detector.process_frame(
+                        frame, timestamp=ts, prev_frame=prev_frame, prev_dt=prev_dt,
+                    )
+                else:
+                    annotated, conflicts = detector.process_frame(frame, timestamp=ts)
             except Exception as exc:
                 if self.status["error"] != f"Frame error: {exc}":      # not once per frame
                     self._set_state("degraded", f"Frame error: {exc}")
                 continue
+
+            cam_mode = str(getattr(detector, "camera_mode", "static"))
+            if cam_mode == "moving":
+                if self._drift is not None:
+                    self._drift.flag = False
+                    self._drift._hits = 0
+                with self._lock:
+                    self.status["calibration_drift"] = False
+                if f_idx >= next_drift_frame:
+                    next_drift_frame = ((f_idx // 150) + 1) * 150
+            elif f_idx >= next_drift_frame and self._drift is not None:
+                raw_boxes = getattr(detector, "latest_boxes", None)
+                if raw_boxes is None:
+                    raw_tracks = getattr(detector, "latest_tracks", [])
+                    if isinstance(raw_tracks, list):
+                        raw_boxes = [
+                            t for t in raw_tracks
+                            if isinstance(t, dict) and (all(k in t for k in ("x1", "y1", "x2", "y2")) or "box" in t)
+                        ]
+                try:
+                    chk_params = inspect.signature(self._drift.check).parameters
+                    accepts_drift_kw = (
+                        ("boxes" in chk_params and "camera_mode" in chk_params)
+                        or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in chk_params.values())
+                    )
+                except (TypeError, ValueError):
+                    accepts_drift_kw = False
+                if accepts_drift_kw:
+                    drifted = self._drift.check(frame, boxes=raw_boxes, camera_mode=cam_mode)
+                else:
+                    drifted = self._drift.check(frame)
+                next_drift_frame = ((f_idx // 150) + 1) * 150
+                with self._lock:
+                    self.status["calibration_drift"] = drifted
 
             ml_error = getattr(detector, "ml_error", None)
             if ml_error:
@@ -501,15 +597,43 @@ class CameraSession:
             enriched: list[dict[str, Any]] = []
             tracks_list = getattr(detector, "latest_tracks", [])
             track_map = {int(t["id"]): t for t in tracks_list if isinstance(t, dict) and "id" in t}
-            ego_spd_mps = float(getattr(detector, "ego_speed_kmh", 0.0) or 0.0) / 3.6
-            ego_x, ego_y = getattr(detector, "world_origin", (0.0, 0.0))     # where the live ego row sits
+            ego_motion = str(getattr(detector, "ego_motion", ""))
+            raw_ego_spd = getattr(detector, "ego_speed_kmh", None)
+            ego_spd_mps = (
+                float(raw_ego_spd) / 3.6
+                if raw_ego_spd is not None and np.isfinite(float(raw_ego_spd))
+                else 0.0
+            )
+            _missing = object()
+            origin_raw = getattr(detector, "world_origin", _missing)
+            ego_origin_ok = False
+            ego_x, ego_y = 0.0, 0.0
+            if origin_raw is _missing:
+                if (
+                    ego_motion != "unmeasured"
+                    and str(getattr(detector, "camera_mode", "static")) == "moving"
+                    and raw_ego_spd is not None
+                    and np.isfinite(float(raw_ego_spd))
+                ):
+                    ego_x, ego_y = 0.0, 0.0
+                    ego_origin_ok = True
+            elif isinstance(origin_raw, (tuple, list)) and len(origin_raw) >= 2:
+                try:
+                    if origin_raw[0] is not None and origin_raw[1] is not None:
+                        cx_o, cy_o = float(origin_raw[0]), float(origin_raw[1])
+                        if np.isfinite(cx_o) and np.isfinite(cy_o):
+                            ego_x, ego_y = cx_o, cy_o
+                            ego_origin_ok = True
+                except (TypeError, ValueError):
+                    ego_origin_ok = False
+            ego_state_ok = ego_origin_ok and ego_motion != "unmeasured"
             for c in conflicts:
                 id_a, id_b = int(c["id_a"]), int(c["id_b"])
                 ta = track_map.get(id_a, {})
                 tb = track_map.get(id_b, {})
-                if id_a in (EGO_TRACK_ID, -1) and "x" not in ta:
+                if ego_state_ok and id_a in (EGO_TRACK_ID, -1) and "x" not in ta:
                     ta = {"cls": "ego_vehicle", "x": ego_x, "y": ego_y, "vx": 0.0, "vy": ego_spd_mps, "speed": ego_spd_mps}
-                if id_b in (EGO_TRACK_ID, -1) and "x" not in tb:
+                if ego_state_ok and id_b in (EGO_TRACK_ID, -1) and "x" not in tb:
                     tb = {"cls": "ego_vehicle", "x": ego_x, "y": ego_y, "vx": 0.0, "vy": ego_spd_mps, "speed": ego_spd_mps}
                 pred = None
                 if "x" in ta and "y" in ta and "x" in tb and "y" in tb:
@@ -518,8 +642,8 @@ class CameraSession:
                     **c,
                     "confidence": float(c["confidence"]) if c.get("confidence") is not None else None,
                     "uncertainty_m": float(c["uncertainty_m"]) if c.get("uncertainty_m") is not None else None,
-                    "cls_a": ta.get("cls", "car"),
-                    "cls_b": tb.get("cls", "car"),
+                    "cls_a": ta.get("cls", "ego_vehicle" if id_a in (EGO_TRACK_ID, -1) else "car"),
+                    "cls_b": tb.get("cls", "ego_vehicle" if id_b in (EGO_TRACK_ID, -1) else "car"),
                     "prediction": pred,
                 })
 

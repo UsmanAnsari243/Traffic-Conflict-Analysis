@@ -48,3 +48,27 @@ def test_the_flag_needs_two_checks_and_clears_again():
     assert monitor.check(moved) is True
     assert monitor.check(np.zeros_like(base)) is True       # nothing to judge: keep what is known
     assert monitor.check(base) is False
+
+
+def test_foreground_box_masking_and_moving_camera_gating():
+    base = _scene(2)
+    cur = base.copy()
+    # A moving truck fills a large portion of the upper band, while the static background does not move
+    truck_patch = cv2.resize(_scene(9), (260, 160))
+    base[20:180, 40:300] = truck_patch
+    cur[20:180, 140:400] = truck_patch
+
+    res = detect_calibration_drift(
+        base,
+        cur,
+        foreground_boxes=[(40, 20, 400, 180)],
+    )
+    assert res["drift_detected"] is False
+
+    # Moving dashcam mode clears and suppresses drift flags even when the scene translates
+    monitor = DriftMonitor(base)
+    shifted = _shift(base, 30)
+    assert monitor.check(shifted, camera_mode="static") is False
+    assert monitor.check(shifted, camera_mode="static") is True
+    assert monitor.check(shifted, camera_mode="moving") is False
+    assert monitor.flag is False

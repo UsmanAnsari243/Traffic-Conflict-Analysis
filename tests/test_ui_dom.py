@@ -128,7 +128,7 @@ def locked_server(tmp_path_factory):
 def browser():
     with playwright.sync_playwright() as p:
         try:
-            chromium = p.chromium.launch()
+            chromium = p.chromium.launch(executable_path=os.environ.get("TCA_TEST_CHROMIUM"))
         except playwright.Error as exc:
             pytest.skip(f"no headless Chromium: {str(exc).splitlines()[0]}")
         yield chromium
@@ -158,8 +158,21 @@ def _open(page, base, view):
 @pytest.mark.parametrize("view", VIEWS)
 def test_every_view_renders_with_a_loaded_analysis(server, page, view):
     base, _ = server
+    page.set_viewport_size({"width": 1440, "height": 900})
     _open(page, base, view)
     assert page.inner_text("#view h1").strip()
+    for width in (1440, 375):
+        page.set_viewport_size({"width": width, "height": 812})
+        page.wait_for_timeout(250)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        summaries = page.locator("#view details:not([open]) > summary:visible")
+        if summaries.count():
+            item = summaries.first.element_handle()
+            item.focus()
+            page.keyboard.press("Enter")
+            assert item.evaluate("el => el.parentElement.open")
+            page.keyboard.press("Enter")
+            assert not item.evaluate("el => el.parentElement.open")
     assert page.script_errors == [] and page.outside == []
 
 

@@ -16,6 +16,8 @@ env/
 data/raw/**/*
 data/interim/**/*
 data/processed/**/*
+data/datasets/**/*
+data/real/**/*
 !data/**/
 !data/**/.gitkeep
 data/*.sqlite

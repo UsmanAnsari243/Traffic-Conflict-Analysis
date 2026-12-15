@@ -8,12 +8,44 @@ let _sawRunning = false;   // this viewer's stream has been reported running at 
 let _activeRoot = null;
 let _unloadHandler = null;
 
+function resetLiveTelemetry(root, tracksMsg = "Start the stream to list active tracked objects.") {
+  if (!root || !root.isConnected) return;
+  const fpsEl = root.querySelector("#live-fps");
+  const vehEl = root.querySelector("#live-vehicles");
+  const egoEl = root.querySelector("#live-ego-speed");
+  const alertCountEl = root.querySelector("#live-alert-count");
+  const alertsCard = root.querySelector("#live-alerts-card");
+  const tracksWrapEl = root.querySelector("#live-tracks-wrap");
+  const activeAlertsEl = root.querySelector("#live-active-alerts");
+
+  if (fpsEl) fpsEl.textContent = "0.0";
+  if (vehEl) vehEl.textContent = "0";
+  if (egoEl) egoEl.textContent = "—";
+  if (alertCountEl) {
+    alertCountEl.textContent = "0";
+    alertCountEl.style.color = "var(--ink)";
+  }
+  if (alertsCard) {
+    alertsCard.style.borderColor = "var(--border)";
+    alertsCard.style.background = "var(--surface-2)";
+  }
+  if (tracksWrapEl) {
+    tracksWrapEl.innerHTML = `<p class="caption" style="margin:0">${esc(tracksMsg)}</p>`;
+  }
+  if (activeAlertsEl) {
+    activeAlertsEl.style.display = "none";
+    activeAlertsEl.innerHTML = "";
+  }
+}
+
 function setIdleUi(root, statusText = "Idle", statusCls = "info", noteText = "") {
   if (!root || !root.isConnected) return;
   const startBtn = root.querySelector("#live-start-btn");
   const stopBtn = root.querySelector("#live-stop-btn");
   const stateSlot = root.querySelector("#live-state-pill");
   const placeholder = root.querySelector("#live-placeholder");
+  const phTitle = root.querySelector("#live-placeholder-title") || placeholder?.querySelector(".live-placeholder-title");
+  const phSub = root.querySelector("#live-placeholder-sub") || placeholder?.querySelector(".live-placeholder-sub");
   const img = root.querySelector("#live-stream-img");
   const noteEl = root.querySelector("#live-note");
 
@@ -24,7 +56,33 @@ function setIdleUi(root, statusText = "Idle", statusCls = "info", noteText = "")
     img.removeAttribute("src");
     img.style.display = "none";
   }
-  if (placeholder) placeholder.style.display = "flex";
+  if (placeholder) {
+    placeholder.style.display = "flex";
+    const isErr = statusCls === "high";
+    placeholder.classList.toggle("live-placeholder--error", isErr);
+    if (phTitle) {
+      phTitle.textContent = isErr
+        ? "Stream unavailable"
+        : statusText === "Ended"
+          ? "Stream ended"
+          : "Stream ready";
+    }
+    if (phSub) {
+      phSub.textContent = isErr
+        ? (noteText || "Live stream closed or unreachable.")
+        : statusText === "Ended"
+          ? (noteText || "The stream ended.")
+          : (noteText || "Select a source above and press Start Stream to monitor live detections, speeds, and distances.");
+    }
+  }
+  if (statusCls === "high" || statusText === "Ended" || statusText === "Stopped") {
+    const tracksMsg = statusCls === "high"
+      ? "Stream offline — no active tracked objects."
+      : statusText === "Ended"
+        ? "Stream ended — no active tracked objects."
+        : "Start the stream to list active tracked objects.";
+    resetLiveTelemetry(root, tracksMsg);
+  }
   if (noteEl) {
     noteEl.style.display = noteText ? "block" : "none";
     noteEl.textContent = noteText;
@@ -133,8 +191,8 @@ export function renderLive(root) {
               <rect x="2" y="6" width="14" height="12" rx="2"/>
               <path d="m22 8-6 4 6 4V8Z"/>
             </svg>
-            <p class="live-placeholder-title">Stream ready</p>
-            <p class="live-placeholder-sub">Select a source above and press <b>Start Stream</b> to monitor live detections, speeds, and distances.</p>
+            <p id="live-placeholder-title" class="live-placeholder-title">Stream ready</p>
+            <p id="live-placeholder-sub" class="live-placeholder-sub">Select a source above and press <b>Start Stream</b> to monitor live detections, speeds, and distances.</p>
           </div>
           <img id="live-stream-img" alt="Live annotated traffic conflict video stream" style="width:100%;max-height:520px;display:none;object-fit:contain" />
         </div>
@@ -157,7 +215,7 @@ export function renderLive(root) {
             </div>
             <div class="tcard">
               <div class="tcard-lbl">Host / Ego Speed</div>
-              <div class="tcard-val num" id="live-ego-speed">Static</div>
+              <div class="tcard-val num" id="live-ego-speed">—</div>
             </div>
             <div class="tcard" id="live-alerts-card">
               <div class="tcard-lbl">Active Alerts</div>
@@ -179,7 +237,12 @@ export function renderLive(root) {
           <div id="live-recent-list" class="live-recent-list">
             <p class="caption" style="margin:0">Start the stream to populate near-miss rows.</p>
           </div>
-          <div id="live-v1-warnings" class="viol-list" style="margin-top:10px"></div>
+          <details class="disclosure-inline" id="live-warnings-disclosure">
+            <summary>Persisted warning history <span class="disclosure-badge" id="live-v1-warn-badge">0 stored</span></summary>
+            <div class="disclosure-inline-body">
+              <div id="live-v1-warnings" class="viol-list"></div>
+            </div>
+          </details>
         </section>
       </div>
     </div>
@@ -189,9 +252,14 @@ export function renderLive(root) {
       <div class="live-controls" style="margin-bottom:12px">
         <div class="live-field"><label for="cam-reg-name">Camera Name</label><input id="cam-reg-name" class="live-input" placeholder="e.g. North Junction Cam 1" /></div>
         <div class="live-field live-field-wide"><label for="cam-reg-uri">Stream URI / File Path</label><input id="cam-reg-uri" class="live-input" placeholder="data/raw/videos/traffic_corridor_clip.mp4 or rtsp://192.168.1.50/stream" /></div>
-        <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);padding-bottom:7px"><input type="checkbox" id="cam-reg-priv" /> Private network camera (server setting also needed)</label>
         <button type="button" class="btn btn-secondary" id="cam-reg-btn">Register Camera</button>
       </div>
+      <details class="disclosure-inline" id="cam-reg-adv-disclosure" style="margin-bottom:12px">
+        <summary>Advanced network options</summary>
+        <div class="disclosure-inline-body">
+          <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)"><input type="checkbox" id="cam-reg-priv" /> Private network camera (server setting also needed)</label>
+        </div>
+      </details>
       <div id="cam-registry-list"><p class="caption">Loading registered cameras…</p></div>
     </section>
   `;
@@ -246,11 +314,11 @@ export function renderLive(root) {
   let viewedCamera = null;
   let viewTimer = null;
 
-  function closeCameraView(message = "") {
+  function closeCameraView(message = "", failed = false) {
     _stopStream();
     viewedCamera = null;
     clearInterval(viewTimer);
-    if (root.isConnected) setIdleUi(root, "Idle", "info", message);
+    if (root.isConnected) setIdleUi(root, failed ? "Offline" : "Stopped", failed ? "high" : "info", message);
   }
 
   async function viewCamera(cameraId) {
@@ -258,7 +326,7 @@ export function renderLive(root) {
     if (!streamImg) return;
     viewedCamera = cameraId;
     streamImg.onload = null;
-    streamImg.onerror = () => closeCameraView(`Could not show camera ${cameraId}. Its state is listed below.`);
+    streamImg.onerror = () => closeCameraView(`Could not show camera ${cameraId}. Its state is listed below.`, true);
     if (placeholder) placeholder.style.display = "none";
     streamImg.style.display = "block";
     _stopStream = showStream(streamImg, `/api/v1/cameras/${encodeURIComponent(cameraId)}/stream?loop=1&t=${Date.now()}`);
@@ -279,7 +347,7 @@ export function renderLive(root) {
       // the MJPEG <img> keeps its last frame when a camera fails, so say what happened
       const shown = cams.find((c) => (c.camera_id || c.id) === viewedCamera);
       if (shown && (shown.state || shown.status) === "failed") {
-        closeCameraView(`Camera ${viewedCamera} failed: ${shown.error || "see the server log"}`);
+        closeCameraView(`Camera ${viewedCamera} failed: ${shown.error || "see the server log"}`, true);
       }
       if (camRegList) {
         camRegList.innerHTML = cams.length ? `
@@ -361,7 +429,9 @@ export function renderLive(root) {
       }
 
       const v1Warns = root.querySelector("#live-v1-warnings");
+      const warnBadge = root.querySelector("#live-v1-warn-badge");
       const warns = warnR.warnings || [];
+      if (warnBadge) warnBadge.textContent = `${warns.length} stored`;
       if (v1Warns) {
         v1Warns.innerHTML = warns.length
           ? warns.slice(0, 5).map((w) => `
@@ -501,7 +571,7 @@ export function renderLive(root) {
 
     if (fpsEl) fpsEl.textContent = Number.isFinite(fps) ? fps.toFixed(1) : "0.0";
     if (vehEl) vehEl.textContent = String(vehCount);
-    if (egoEl) egoEl.textContent = (egoKmh != null && egoKmh > 3.6) ? `${egoKmh.toFixed(0)} km/h` : "Static";
+    if (egoEl) egoEl.textContent = egoKmh == null ? "—" : `${egoKmh.toFixed(0)} km/h`;
     if (alertCountEl) {
       alertCountEl.textContent = String(alertCount);
       alertCountEl.style.color = alertCount > 0 ? "var(--high)" : "var(--ink)";
@@ -523,8 +593,9 @@ export function renderLive(root) {
     if (isRunning === true) _sawRunning = true;
     else if (isRunning === false && _isStreaming && _sawRunning) {
       const failed = Boolean(data.error);
-      stopLiveStream({ silent: true }).then(() => setIdleUi(root, failed ? "Offline" : "Ended", failed ? "high" : "info",
-        failed ? `Stream error: ${data.error}` : "The stream ended."));
+      setIdleUi(root, failed ? "Offline" : "Ended", failed ? "high" : "info",
+        failed ? `Stream error: ${data.error}` : "The stream ended.");
+      stopLiveStream({ silent: true });
       return;
     }
     if (data.error) {
@@ -549,9 +620,9 @@ export function renderLive(root) {
             <tbody>
               ${tracksList.slice(0, 10).map((t) => {
                 const lvl = String(t.level || "not_evaluated").toLowerCase();
-                const spd = Number(t.speed_kmh || 0) < 2.0 ? "0 km/h" : `${Math.round(Number(t.speed_kmh))} km/h`;
+                const spd = t.speed_kmh != null && Number.isFinite(Number(t.speed_kmh)) ? `${Math.round(Number(t.speed_kmh))} km/h` : "—";
                 const dist = Number(t.distance_m || 0) > 0 ? `${Number(t.distance_m).toFixed(1)} m` : "—";
-                const clsLabel = String(t.cls || "car").replace(/\b\w/g, (ch) => ch.toUpperCase());
+                const clsLabel = String(t.cls || "unknown").replace(/\b\w/g, (ch) => ch.toUpperCase());
                 return `<tr>
                   <td class="strong">#${esc(t.id)}</td>
                   <td>${esc(clsLabel)}</td>
@@ -669,12 +740,16 @@ export function renderLive(root) {
       streamImg.onerror = async () => {
         if (!_isStreaming || !root.isConnected) return;
         let errDetail = "Live MJPEG stream closed or unreachable. Verify the API server is running and the video source is valid.";
+        resetLiveTelemetry(root, "Stream offline — no active tracked objects.");
+        setIdleUi(root, "Offline", "high", errDetail);
         try {
           const tel = await fetch("/api/live-telemetry", { cache: "no-store" }).then((r) => r.json());
-          if (tel && tel.error) errDetail = `Stream error: ${tel.error}`;
+          if (tel && tel.error) {
+            errDetail = `Stream error: ${tel.error}`;
+            setIdleUi(root, "Offline", "high", errDetail);
+          }
         } catch { /* ignore */ }
         await stopLiveStream({ silent: true });
-        setIdleUi(root, "Offline", "high", errDetail);
       };
       streamImg.style.display = "block";
       _stopStream = showStream(streamImg, url);

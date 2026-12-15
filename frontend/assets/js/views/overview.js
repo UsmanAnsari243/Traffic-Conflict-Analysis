@@ -2,7 +2,7 @@
 // temporal/typology breakdown, and top conflicts.
 import { overviewOf, scene, config, fmtInt, fmtTtc, capitalize, isRealVideoMode, dataSource, calibrationDiagnostics, notEvaluatedReason } from "../data.js";
 import { render, stackedRisk, barList, histogram, chartColors as C } from "../charts.js";
-import { pageHead, callout, kpis, chartPanel, sectionHead, pill, meter, esc, searchInput, enhanceTable, cleanDisplayName } from "./ui.js";
+import { pageHead, callout, kpis, chartPanel, sectionHead, pill, meter, esc, searchInput, enhanceTable, disclosurePanel, bindDisclosureCharts } from "./ui.js";
 
 function renderCalibrationDiagnosticsCard(diag, ds) {
   if (!diag) return "";
@@ -17,41 +17,45 @@ function renderCalibrationDiagnosticsCard(diag, ds) {
   const diagFind = (diag.uncertainty_summary || "Homography projection fidelity, optical ego-motion stability, and metric localization bounds.") +
     (limitText ? ` (${limitText})` : "");
 
-  return `
-    <section class="panel pad-lg calib-diag-panel" style="margin-bottom:20px">
-      ${sectionHead(
-        "Calibration, Uncertainty & Measurement Confidence Diagnostics",
-        diagFind,
-        pill("info", diag.calibration_status || "Calibration not reported")
-      )}
-      <div class="diag-grid">
-        <div class="diag-card">
-          <div class="diag-lbl">Calibration Status</div>
-          <div class="diag-val">${esc(diag.calibration_status || "Calibration not reported")}</div>
-          <div class="diag-sub">Mode: <code>${esc(diag.calibration_mode || "unknown")}</code>${esc(mountMeta)}</div>
-        </div>
-        <div class="diag-card">
-          <div class="diag-lbl">Ego-Motion Confidence</div>
-          <div class="diag-val num">${esc(egoPct)}</div>
-          <div class="diag-sub">${esc(diag.ego_speed_kmh != null ? `Host speed ~${diag.ego_speed_kmh} km/h` : `Odometry: ${diag.ego_motion || "static"}`)}</div>
-        </div>
-        <div class="diag-card">
-          <div class="diag-lbl">Depth Estimation Confidence</div>
-          <div class="diag-val num">${esc(depthPct)}</div>
-          <div class="diag-sub">Baseline localization ${esc(uncM)}</div>
-        </div>
-        <div class="diag-card">
-          <div class="diag-lbl">Camera Stability</div>
-          <div class="diag-val">${esc(diag.camera_stability || "Stability not reported")}</div>
-          <div class="diag-sub">${diag.vfr_detected == null ? "Frame timing not reported" : diag.vfr_detected ? "VFR timestamp compensation active" : "No VFR timing flagged"}</div>
-        </div>
-        <div class="diag-card" ${limitText ? `title="${esc(limitText)}"` : ""}>
-          <div class="diag-lbl">Ground-Plane Validity</div>
-          <div class="diag-val">${esc(diag.ground_plane_validity || "Not measured / not reported")}</div>
-          <div class="diag-sub">${validTracks} valid road-user trajectory tracks${limitText ? ` — ${esc(limitText)}` : ""}</div>
-        </div>
+  const bodyHtml = `
+    <p class="sec-find" style="margin-bottom:14px">${esc(diagFind)}</p>
+    <div class="diag-grid">
+      <div class="diag-card">
+        <div class="diag-lbl">Calibration Status</div>
+        <div class="diag-val">${esc(diag.calibration_status || "Calibration not reported")}</div>
+        <div class="diag-sub">Mode: <code>${esc(diag.calibration_mode || "unknown")}</code>${esc(mountMeta)}</div>
       </div>
-    </section>`;
+      <div class="diag-card">
+        <div class="diag-lbl">Ego-Motion Confidence</div>
+        <div class="diag-val num">${esc(egoPct)}</div>
+        <div class="diag-sub">${esc(diag.ego_speed_kmh != null ? `Host speed ~${diag.ego_speed_kmh} km/h` : `Odometry: ${diag.ego_motion || "static"}`)}</div>
+      </div>
+      <div class="diag-card">
+        <div class="diag-lbl">Depth Estimation Confidence</div>
+        <div class="diag-val num">${esc(depthPct)}</div>
+        <div class="diag-sub">Baseline localization ${esc(uncM)}</div>
+      </div>
+      <div class="diag-card">
+        <div class="diag-lbl">Camera Stability</div>
+        <div class="diag-val">${esc(diag.camera_stability || "Stability not reported")}</div>
+        <div class="diag-sub">${diag.vfr_detected == null ? "Frame timing not reported" : diag.vfr_detected ? "VFR timestamp compensation active" : "No VFR timing flagged"}</div>
+      </div>
+      <div class="diag-card" ${limitText ? `title="${esc(limitText)}"` : ""}>
+        <div class="diag-lbl">Ground-Plane Validity</div>
+        <div class="diag-val">${esc(diag.ground_plane_validity || "Not measured / not reported")}</div>
+        <div class="diag-sub">${validTracks} valid road-user trajectory tracks${limitText ? ` — ${esc(limitText)}` : ""}</div>
+      </div>
+    </div>`;
+
+  return disclosurePanel({
+    id: "calib-diag-panel",
+    title: "Calibration, Uncertainty & Measurement Confidence Diagnostics",
+    subtitle: "Homography projection fidelity, optical ego-motion stability, and metric localization bounds.",
+    badge: `${esc(diag.calibration_status || "Calibration not reported")} · ${esc(uncM)}`,
+    open: false,
+    cls: "calib-diag-panel",
+    bodyHtml,
+  });
 }
 
 export function renderOverview(root) {
@@ -165,8 +169,13 @@ export function renderOverview(root) {
       const confStr = realVideo
         ? `${e.confidence != null ? `${Math.round(Number(e.confidence) * 100)}%` : "Confidence not reported"} (${e.uncertainty_m != null ? `±${Number(e.uncertainty_m).toFixed(2)} m` : "uncertainty not measured"})`
         : "Ground truth (simulation)";
+      const rawModelVal = e.risk_model_peak ?? e.raw_model_score ?? null;
+      const showModelPeak = Boolean(e.kinematic_override) && rawModelVal != null;
+      const modelPeakNote = showModelPeak
+        ? `<div class="num" style="font-size:11px;color:var(--muted);margin-top:3px">Raw ML ${Math.round(Number(rawModelVal))}% (override)</div>`
+        : "";
       return `<tr class="row-click" data-rank="${idx}" title="Inspect event #${idx + 1} in Event Explorer">
-        <td style="width:145px" data-sort="${e.risk}">${meter(e.risk, e.level)}</td>
+        <td style="width:155px" data-sort="${e.risk}">${meter(e.risk, e.level)}${modelPeakNote}</td>
         <td>${pill(e.level, capitalize(e.level))}</td>
         <td class="strong">${esc(e.type)}</td>
         <td class="num">${esc(e.when)}</td>
@@ -178,7 +187,7 @@ export function renderOverview(root) {
     })
     .join("");
 
-  const table = `<section class="panel pad-lg">
+  const table = `<section class="panel pad-lg" style="margin-bottom:20px">
       ${sectionHead(
         "Riskiest Conflict Events",
         "Distinguishes Event Window Min TTC vs Instantaneous Frame TTC and per-event Measurement Confidence / Uncertainty (±m). Click or press Enter on any row to inspect in Event Explorer.",
@@ -196,18 +205,26 @@ export function renderOverview(root) {
       </table></div>
     </section>`;
 
+  const distDisclosure = disclosurePanel({
+    id: "overview-distributions-panel",
+    title: "Risk & TTC Distributions",
+    subtitle: "Peak risk score histogram and event window minimum Time-to-Collision distribution.",
+    badge: `Median ${ov.median_risk == null ? "—" : `${ov.median_risk}%`} · Min TTC ${fmtTtc(ov.closest_ttc)}`,
+    open: false,
+    bodyHtml: `<div class="grid c2" style="margin-bottom:0">${riskPanel.html}${ttcPanel.html}</div>`,
+  });
+
   root.innerHTML =
     pageHead("Overview", sub) +
     kpis(kpiItems, 0) +
-    diagHtml +
     `<div class="grid c21">${whenPanel.html}${typePanel.html}</div>` +
-    `<div class="grid c2">${riskPanel.html}${ttcPanel.html}</div>` +
-    table;
+    table +
+    diagHtml +
+    distDisclosure;
 
   whenPanel.mount(root, render);
   typePanel.mount(root, render);
-  riskPanel.mount(root, render);
-  ttcPanel.mount(root, render);
+  bindDisclosureCharts(root, [riskPanel, ttcPanel], render);
 
   const tbl = root.querySelector("table.data");
   enhanceTable(tbl, { search: root.querySelector('input[type="search"]') });

@@ -16,6 +16,7 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -37,6 +38,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
+
+from traffic_conflict.compute.colab_gpu import detect_gpu_profile, resolve_artifact_dir
 
 PERSISTENT_SUBDIRS = (
     "models/risk",
@@ -214,7 +217,11 @@ def artifact_status(drive_dir: str | None = None) -> dict[str, Any]:
             },
         }
 
+    art_env = os.environ.get("ARTIFACT_DIR", "./artifacts")
     return {
+        "artifact_dir": art_env,
+        "artifact_dir_resolved": str(Path(art_env).expanduser()),
+        "gpu_profile": detect_gpu_profile(),
         "risk_model_exists": gbm_path.is_file(),
         "risk_model_meta": {
             "backend": meta.get("backend"),
@@ -233,13 +240,20 @@ def run_check(drive_dir: str | None = None) -> int:
     g = gpu_info()
     p = package_status()
     a = artifact_status(drive_dir)
+    prof = a["gpu_profile"]
 
     print("=== Traffic Conflict Analysis — Colab / GPU Environment Check ===")
     print(f"Repo Root     : {ROOT}")
+    print(f"ARTIFACT_DIR  : {a['artifact_dir']} ({a['artifact_dir_resolved']})")
     print(f"OS / Python   : {platform.system()} {platform.release()} | Python {sys.version.split()[0]}")
     print(f"Google Colab  : {'yes' if is_colab() else 'no'}")
     print(f"PyTorch       : {g['torch_version'] or 'not installed'} (CUDA build: {g['cuda_version'] or 'none'})")
     print(f"CUDA Active   : {g['cuda_available']} ({g['device_count']} device(s))")
+    print(
+        f"GPU Profile   : tier={prof['tier']}  device={prof['device']}  precision={prof['precision']}  "
+        f"tf32={prof['tf32_enabled']}  grad_scaler={prof['use_grad_scaler']}  "
+        f"batch={prof['recommended_batch_size']}  grad_accum={prof['grad_accum_steps']}"
+    )
     for dev in g["devices"]:
         print(f"  - GPU[{dev['index']}]: {dev['name']} ({dev['vram_gb']} GB VRAM, SM {dev['compute_capability']})")
     if not g["devices"] and g["nvidia_smi"]:
@@ -394,27 +408,45 @@ def install_extras(allow_windows: bool = False, with_tensorrt: bool = False) -> 
     importlib.invalidate_caches()
 
 
-def ensure_detector_weights(names: tuple[str, ...] = ("yolo26n.pt", "yolo26s.pt")) -> list[Path]:
-    """Download YOLO26 detector weights into models/detector/ if missing."""
-    from ultralytics import YOLO
-
+def ensure_detector_weights(
+    names: tuple[str, ...] = ("yolo26n.pt", "yolo26s.pt"),
+    *,
+    allow_download: bool = False,
+) -> list[Path]:
+    """Return local YOLO26 detector weight paths, downloading only when allow_download=True."""
     det_dir = ROOT / "models" / "detector"
-    det_dir.mkdir(parents=True, exist_ok=True)
     paths: list[Path] = []
+    missing: list[Path] = []
     for name in names:
         dest = det_dir / name
-        if not dest.is_file():
-            print(f"[Weights] Downloading {name} into {dest}...")
-            cwd_before = Path.cwd()
-            try:
-                os.chdir(det_dir)
-                YOLO(name)
-            finally:
-                os.chdir(cwd_before)
         if dest.is_file():
             paths.append(dest)
         else:
-            raise FileNotFoundError(f"Failed to download {name} into {det_dir}")
+            missing.append(dest)
+
+    if missing and not allow_download:
+        missing_str = ", ".join(str(p) for p in missing)
+        raise FileNotFoundError(
+            f"Missing detector weight(s): {missing_str}. "
+            "Automatic downloads are disabled; pass --download-weights to explicitly approve downloading."
+        )
+
+    if missing:
+        from ultralytics import YOLO
+
+        det_dir.mkdir(parents=True, exist_ok=True)
+        for dest in missing:
+            print(f"[Weights] Downloading {dest.name} into {dest}...")
+            cwd_before = Path.cwd()
+            try:
+                os.chdir(det_dir)
+                YOLO(dest.name)
+            finally:
+                os.chdir(cwd_before)
+            if dest.is_file():
+                paths.append(dest)
+            else:
+                raise FileNotFoundError(f"Failed to download {dest.name} into {det_dir}")
     return paths
 
 
@@ -424,9 +456,13 @@ def retrain_pipeline(
     real_benchmark: bool = False,
     force_sim: bool = False,
     with_vru: bool = True,
+    holdout_topology: str | None = None,
+    zone_mode: str = "polygon",
 ) -> None:
     """Run base grid + multi-topology mixed-VRU SUMO simulation, dataset build, LightGBM training, and eval."""
     py = sys.executable
+    art_env = os.environ.get("ARTIFACT_DIR", "").strip()
+    art_dir = resolve_artifact_dir() if (art_env or holdout_topology) else None
 
     grid_net = ROOT / "simulation" / "sumo" / "networks" / "grid.net.xml"
     if force_sim or not grid_net.is_file():
@@ -445,7 +481,7 @@ def retrain_pipeline(
     ]
     _run_cmd(extra_cmd, "build and simulate multi-topology mixed-VRU scenarios")
 
-    ds_cmd: list[str | Path] = [py, "scripts/build_dataset.py", "--include-extra"]
+    ds_cmd: list[str | Path] = [py, "scripts/build_dataset.py", "--include-extra", "--zone-mode", str(zone_mode)]
     if force_sim:
         ds_cmd.append("--force")
     if ind_dir:
@@ -453,6 +489,17 @@ def retrain_pipeline(
     if real_benchmark:
         ds_cmd.append("--real-benchmark")
     _run_cmd(ds_cmd, "build feature dataset")
+
+    if holdout_topology:
+        assert art_dir is not None
+        out_primary = str(art_dir / "models" / f"gbm_holdout_{holdout_topology}.joblib")
+        out_ttc = str(art_dir / "models" / f"gbm_ttc_holdout_{holdout_topology}.joblib")
+    elif art_dir is not None:
+        out_primary = str(art_dir / "models" / "gbm.joblib")
+        out_ttc = str(art_dir / "models" / "gbm_ttc.joblib")
+    else:
+        out_primary = "models/risk/gbm.joblib"
+        out_ttc = "models/risk/gbm_ttc.joblib"
 
     train_primary: list[str | Path] = [
         py,
@@ -463,8 +510,10 @@ def retrain_pipeline(
         backend,
         "--include-extra",
         "--out",
-        "models/risk/gbm.joblib",
+        out_primary,
     ]
+    if holdout_topology:
+        train_primary.extend(["--holdout-topology", str(holdout_topology)])
     if ind_dir:
         train_primary.extend(["--ind-dir", ind_dir])
     if real_benchmark:
@@ -480,17 +529,87 @@ def retrain_pipeline(
         backend,
         "--include-extra",
         "--out",
-        "models/risk/gbm_ttc.joblib",
+        out_ttc,
     ]
+    if holdout_topology:
+        train_ttc.extend(["--holdout-topology", str(holdout_topology)])
     if ind_dir:
         train_ttc.extend(["--ind-dir", ind_dir])
     if real_benchmark:
         train_ttc.append("--real-benchmark")
     _run_cmd(train_ttc, "train comparison TTC risk model", check=False)
 
-    _run_cmd([py, "scripts/evaluate.py", "--include-extra"], "evaluate risk models", check=False)
+    eval_cmd: list[str | Path] = [py, "scripts/evaluate.py", "--include-extra"]
+    if art_dir is not None:
+        eval_cmd.extend(["--out-dir", str(art_dir / "evaluation")])
+        primary_path = Path(out_primary)
+        if primary_path.is_file():
+            primary_sha = hashlib.sha256(primary_path.read_bytes()).hexdigest()
+            eval_cmd.extend(["--model", str(primary_path), "--model-sha256", primary_sha])
+            ttc_path = Path(out_ttc)
+            if ttc_path.is_file():
+                ttc_sha = hashlib.sha256(ttc_path.read_bytes()).hexdigest()
+                eval_cmd.extend(["--ttc-model", str(ttc_path), "--ttc-model-sha256", ttc_sha])
+    _run_cmd(eval_cmd, "evaluate risk models", check=False)
     _run_cmd([py, "scripts/evaluate_benchmark.py"], "evaluate synthetic verification suite", check=False)
     _run_cmd([py, "scripts/export_dashboard_data.py"], "export frontend dashboard JSON")
+
+
+def train_gpu_risk_pipeline(
+    *,
+    label_col: str = "label_ssm",
+    epochs: int = 10,
+    resume: bool = True,
+    holdout_topology: str | None = None,
+    include_extra: bool = True,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Train the PyTorch TabularRiskMLP model with GPU precision adaptation and resumable checkpoints."""
+    from traffic_conflict.risk.dataset import FEATURE_DIR, load_features
+    from traffic_conflict.risk.gpu_trainer import train_gpu_risk_model
+    from traffic_conflict.risk.manifest import topology_holdout_split
+    from traffic_conflict.utils.config import cfg, extra_train_scenes, scenes_for
+
+    art_dir = resolve_artifact_dir()
+    train_scenes = list(scenes_for("train"))
+    val_scenes = list(scenes_for("val"))
+    test_scenes = list(scenes_for("test"))
+
+    if include_extra:
+        s_cfg = cfg("splits")
+        extra_sc = s_cfg.get("extra_train_scenarios") or []
+        extra_va_seeds = s_cfg.get("extra_val_seeds") or []
+        extra_te_seeds = s_cfg.get("extra_test_seeds") or []
+        extra_tr = [s for s in extra_train_scenes() if (FEATURE_DIR / f"{s}.parquet").exists()]
+        extra_va = [f"{sc}_s{sd}" for sc in extra_sc for sd in extra_va_seeds if (FEATURE_DIR / f"{sc}_s{sd}.parquet").exists()]
+        extra_te = [f"{sc}_s{sd}" for sc in extra_sc for sd in extra_te_seeds if (FEATURE_DIR / f"{sc}_s{sd}.parquet").exists()]
+    else:
+        extra_tr, extra_va, extra_te = [], [], []
+
+    if holdout_topology:
+        train_scenes, val_scenes, _ = topology_holdout_split(
+            train_scenes + extra_tr,
+            val_scenes + extra_va,
+            test_scenes + extra_te,
+            holdout_topology,
+        )
+    else:
+        train_scenes = train_scenes + extra_tr
+        val_scenes = val_scenes + extra_va
+
+    train_df = load_features(train_scenes)
+    val_df = load_features(val_scenes)
+    result = train_gpu_risk_model(
+        train_df,
+        val_df,
+        label_col=label_col,
+        artifact_dir=art_dir,
+        epochs=epochs,
+        resume=resume,
+        seed=seed,
+    )
+    print(f"[GPU Risk] Metrics: {result['metrics']} -> {result['metrics_path']}")
+    return result
 
 
 def train_traffic_detector(
@@ -499,6 +618,9 @@ def train_traffic_detector(
     epochs: int = 35,
     imgsz: int = 960,
     fraction: float = 1.0,
+    *,
+    offline: bool = False,
+    resume: bool = False,
 ) -> Path:
     """Fine-tune YOLO26 on real road datasets (KITTI + VisDrone + COCO-traffic) -> models/detector/traffic_sota.pt."""
     py = sys.executable
@@ -519,13 +641,25 @@ def train_traffic_detector(
         "--out",
         str(out_pt),
     ]
+    if offline:
+        cmd.append("--offline")
+    else:
+        cmd.append("--allow-download")
+    if resume:
+        cmd.append("--resume")
     _run_cmd(cmd, f"fine-tune traffic YOLO detector ({dataset}, {arch}, {epochs} epochs)")
     return out_pt
 
 
-def export_detectors(fmt: str = "both", imgsz: int = 640, half: bool = True) -> list[Path]:
+def export_detectors(
+    fmt: str = "both",
+    imgsz: int = 640,
+    half: bool = True,
+    *,
+    download_weights: bool = False,
+) -> list[Path]:
     """Export traffic_sota.pt and yolo26n/s/m/l weights to ONNX and/or TensorRT FP16 via scripts/export_detector.py."""
-    ensure_detector_weights(("yolo26n.pt", "yolo26s.pt"))
+    ensure_detector_weights(("yolo26n.pt", "yolo26s.pt"), allow_download=download_weights)
     py = sys.executable
     cuda_ok = gpu_info()["cuda_available"]
     use_half = bool(half and cuda_ok)
@@ -683,13 +817,15 @@ def _try_colab_proxy_url(port: int) -> str | None:
         return None
 
 
-def serve_with_tunnel(port: int = 8000, tunnel: str = "colab") -> int:
+def serve_with_tunnel(
+    port: int = 8000,
+    tunnel: str = "colab",
+    *,
+    download_weights: bool = False,
+) -> int:
     """Launch api_server.py on Colab/local GPU with optional Colab proxy or cloudflared HTTPS tunnel."""
-    try:
-        weights_needed = ("yolo26n.pt", "yolo26s.pt", "yolo26m.pt") if gpu_info()["cuda_available"] else ("yolo26n.pt", "yolo26s.pt")
-        ensure_detector_weights(weights_needed)
-    except Exception as exc:
-        print(f"[Weights] Note: could not pre-fetch YOLO26 weights ({exc}); server will fallback if needed.")
+    weights_needed = ("yolo26n.pt", "yolo26s.pt", "yolo26m.pt") if gpu_info()["cuda_available"] else ("yolo26n.pt", "yolo26s.pt")
+    ensure_detector_weights(weights_needed, allow_download=download_weights)
     server_proc = start_api_server_background(port=port)
     tunnel_proc: subprocess.Popen[str] | None = None
 
@@ -734,15 +870,14 @@ def batch_analyze_videos(
     calib: str | None = None,
     mode: str = "balanced",
     zip_out: str | Path | None = None,
+    *,
+    download_weights: bool = False,
 ) -> Path | None:
     """Batch-analyze all videos in a folder through the full GPU pipeline and optionally zip outputs."""
     from traffic_conflict.server import api_server
 
-    try:
-        weights_needed = ("yolo26n.pt", "yolo26s.pt", "yolo26m.pt") if gpu_info()["cuda_available"] else ("yolo26n.pt", "yolo26s.pt")
-        ensure_detector_weights(weights_needed)
-    except Exception as exc:
-        print(f"[Weights] Note: could not pre-fetch YOLO26 weights ({exc}); using existing/fallback weights.")
+    weights_needed = ("yolo26n.pt", "yolo26s.pt", "yolo26m.pt") if gpu_info()["cuda_available"] else ("yolo26n.pt", "yolo26s.pt")
+    ensure_detector_weights(weights_needed, allow_download=download_weights)
 
     src_dir = Path(video_dir)
     if not src_dir.is_dir():
@@ -803,6 +938,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--ind-dir", default=None, help="Optional directory of inD/highD CSV files to ingest during --retrain")
     ap.add_argument("--real-benchmark", action="store_true", help="Also include canonical benchmark suite features during --retrain")
     ap.add_argument("--force-sim", action="store_true", help="Force regeneration of base SUMO simulations during --retrain")
+    ap.add_argument("--holdout-topology", default=None, help="Hold out one road topology during --retrain / --train-gpu-risk (e.g. highway_cutin)")
+    ap.add_argument("--zone-mode", default="polygon", choices=["polygon", "kinematic_proxy"], help="Zone feature mode forwarded to build_dataset.py (default: polygon)")
+    ap.add_argument("--train-gpu-risk", action="store_true", help="Train PyTorch TabularRiskMLP risk model with GPU precision + resumable checkpoints")
+    ap.add_argument("--gpu-epochs", type=int, default=10, help="Epochs for --train-gpu-risk (default: 10)")
+    ap.add_argument("--gpu-resume", action=argparse.BooleanOptionalAction, default=True, help="Resume --train-gpu-risk from ARTIFACT_DIR/checkpoints/latest.pt")
+    ap.add_argument("--gpu-label", default="label_ssm", choices=["label", "label_ssm"], help="Label column for --train-gpu-risk (default: label_ssm)")
+    ap.add_argument("--download-weights", action="store_true", default=False, help="Explicitly permit downloading missing YOLO detector weights")
     ap.add_argument("--train-detector", action="store_true", help="Fine-tune traffic YOLO detector on KITTI/VisDrone/COCO-traffic -> models/detector/traffic_sota.pt")
     ap.add_argument("--detector-dataset", default="all", choices=["kitti", "visdrone", "coco_traffic", "hybrid", "all"], help="Dataset for --train-detector")
     ap.add_argument("--detector-arch", default="auto", help="Backbone for --train-detector (auto, yolo26m.pt, yolo26l.pt, yolo26x.pt)")
@@ -852,6 +994,7 @@ def main(argv: list[str] | None = None) -> int:
     did_action = any([
         args.install_extras,
         args.retrain,
+        args.train_gpu_risk,
         args.train_detector,
         args.export_detector,
         bool(args.batch_dir),
@@ -875,6 +1018,16 @@ def main(argv: list[str] | None = None) -> int:
             ind_dir=args.ind_dir,
             real_benchmark=args.real_benchmark,
             force_sim=args.force_sim,
+            holdout_topology=args.holdout_topology,
+            zone_mode=args.zone_mode,
+        )
+
+    if args.train_gpu_risk:
+        train_gpu_risk_pipeline(
+            label_col=args.gpu_label,
+            epochs=args.gpu_epochs,
+            resume=args.gpu_resume,
+            holdout_topology=args.holdout_topology,
         )
 
     if args.train_detector:
@@ -884,20 +1037,36 @@ def main(argv: list[str] | None = None) -> int:
             epochs=args.detector_epochs,
             imgsz=args.detector_imgsz,
             fraction=args.detector_fraction,
+            offline=not args.download_weights,
         )
 
     if args.export_detector:
-        exported = export_detectors(fmt=args.export_format, imgsz=args.imgsz, half=True)
+        exported = export_detectors(
+            fmt=args.export_format,
+            imgsz=args.imgsz,
+            half=True,
+            download_weights=args.download_weights,
+        )
         print(f"[Export] Ready: {[p.name for p in exported]}" if exported else "[Export] Completed.")
 
     if args.batch_dir:
-        batch_analyze_videos(args.batch_dir, calib=args.calib, mode=args.mode, zip_out=args.zip_out)
+        batch_analyze_videos(
+            args.batch_dir,
+            calib=args.calib,
+            mode=args.mode,
+            zip_out=args.zip_out,
+            download_weights=args.download_weights,
+        )
 
     if args.drive_dir and did_action and not args.serve:
         sync_to_drive(args.drive_dir)
 
     if args.serve:
-        return serve_with_tunnel(port=args.port, tunnel=args.tunnel)
+        return serve_with_tunnel(
+            port=args.port,
+            tunnel=args.tunnel,
+            download_weights=args.download_weights,
+        )
 
     return 0
 

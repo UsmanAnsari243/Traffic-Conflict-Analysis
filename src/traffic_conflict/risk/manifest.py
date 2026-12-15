@@ -9,6 +9,7 @@ Explicitly distinguishes between:
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -255,6 +256,7 @@ def build_dataset_manifest(
     feature_dir: Path | None = None,
     out_path: Path | None = None,
     persist: bool = True,
+    feature_semantics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Scan cached feature parquets and real evaluation videos to build a Dataset Provenance Manifest.
 
@@ -397,9 +399,54 @@ def build_dataset_manifest(
         },
         "scenes": scene_records,
     }
+    if feature_semantics is not None:
+        manifest["feature_semantics"] = dict(feature_semantics)
 
     if persist:
         target_path = Path(out_path) if out_path is not None else DEFAULT_MANIFEST_PATH
         target_path.parent.mkdir(parents=True, exist_ok=True)
         target_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return manifest
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def hash_evaluation_tables(out_dir: Path | str, *, exclude: tuple[str, ...] = ()) -> dict[str, str]:
+    """Compute deterministic SHA-256 hashes for all evaluation CSV tables in ``out_dir``."""
+    root = Path(out_dir)
+    if not root.is_dir():
+        return {}
+    excluded = set(exclude)
+    hashes: dict[str, str] = {}
+    for csv_path in sorted(root.glob("*.csv"), key=lambda p: p.name):
+        if csv_path.is_file() and csv_path.name not in excluded:
+            hashes[csv_path.name] = _sha256_file(csv_path)
+    return hashes
+
+
+def verify_auxiliary_results(out_dir: Path | str, comp_metrics: dict[str, Any] | None = None) -> str:
+    """Verify present evaluation CSVs against ``auxiliary_results_sha256`` in ``comprehensive_metrics.json``.
+
+    Returns one of ``"verified_matched"``, ``"mismatch"``, or ``"unverified_historical_artifacts"``.
+    """
+    if not isinstance(comp_metrics, dict) or not comp_metrics:
+        return "unverified_historical_artifacts"
+    expected = comp_metrics.get("auxiliary_results_sha256")
+    if not expected:
+        expected = (comp_metrics.get("evaluation_run") or {}).get("auxiliary_results_sha256")
+    if not isinstance(expected, dict) or not expected:
+        return "unverified_historical_artifacts"
+
+    actual = hash_evaluation_tables(out_dir)
+    for name, exp_hash in expected.items():
+        if actual.get(name) != exp_hash:
+            return "mismatch"
+    if any(name not in expected for name in actual):
+        return "unverified_historical_artifacts"
+    return "verified_matched"

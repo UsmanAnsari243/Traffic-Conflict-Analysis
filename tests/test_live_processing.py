@@ -121,3 +121,59 @@ def test_camera_session_reports_null_ego_speed_when_ego_motion_is_unmeasured(tmp
     serialized = json.dumps(snap)
     assert '"ego_speed_kmh": null' in serialized
     assert json.loads(serialized)["ego_speed_kmh"] is None
+
+
+def test_live_odometry_stride_invariance_and_large_gap_with_capture_pairs():
+    from traffic_conflict.trajectory.calibration import default_homography
+
+    rng = np.random.default_rng(11)
+    w, h = 640, 360
+    H = default_homography(w, h)
+    g2p = np.linalg.inv(H)
+    tex = cv2.GaussianBlur(rng.integers(0, 255, (1400, 800), dtype=np.uint8), (0, 0), 1.3)
+    tex = cv2.cvtColor(tex, cv2.COLOR_GRAY2BGR)
+    tex2world = np.array([[1 / 16.0, 0.0, -25.0], [0.0, 1 / 16.0, -5.0], [0.0, 0.0, 1.0]])
+
+    true_v_mps = 12.0  # 43.2 km/h
+    fps = 25.0
+    dt_cap = 1.0 / fps
+
+    def render_at(t_s: float) -> np.ndarray:
+        w2c = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, -(true_v_mps * t_s)], [0.0, 0.0, 1.0]])
+        return cv2.warpPerspective(tex, g2p @ w2c @ tex2world, (w, h))
+
+    for stride in (1, 4, 7):
+        det = LiveConflictDetector.__new__(LiveConflictDetector)
+        det.homography = H.copy()
+        det.ego_speed_kmh = None
+        det.camera_mode = "static"
+        det._last_ego = None
+
+        f0 = render_at(0.0)
+        det._update_live_odometry(f0, 0.0, [])
+        for step in range(1, 7):
+            k = step * stride
+            prev = render_at((k - 1) * dt_cap)
+            curr = render_at(k * dt_cap)
+            est = det._update_live_odometry(curr, k * dt_cap, [], prev_frame=prev, prev_dt=dt_cap)
+            assert est is not None
+        assert det.ego_speed_kmh is not None
+        assert det.ego_speed_kmh == pytest.approx(true_v_mps * 3.6, rel=0.15)
+
+    # Gap tolerance (PERF-3): processed dt = 0.65 s > 0.5 s still succeeds when prev_frame pair is supplied
+    det_gap = LiveConflictDetector.__new__(LiveConflictDetector)
+    det_gap.homography = H.copy()
+    det_gap.ego_speed_kmh = None
+    det_gap.camera_mode = "static"
+    det_gap._last_ego = None
+    det_gap._update_live_odometry(render_at(0.0), 0.0, [])
+    est_gap = det_gap._update_live_odometry(
+        render_at(0.65),
+        0.65,
+        [],
+        prev_frame=render_at(0.65 - dt_cap),
+        prev_dt=dt_cap,
+    )
+    assert est_gap is not None
+    assert det_gap.ego_speed_kmh is not None
+    assert det_gap.ego_speed_kmh == pytest.approx(true_v_mps * 3.6, rel=0.15)

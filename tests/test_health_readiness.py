@@ -28,3 +28,14 @@ def test_health_is_ready_when_both_are_present(tmp_path, monkeypatch):
     monkeypatch.setattr(api_server, "_detector_weights_present", lambda: True)
     body = _health()
     assert body["ready"] is True and body["missing"] == []
+
+
+def test_detector_weights_present_resolves_against_root(tmp_path, monkeypatch):
+    monkeypatch.setattr(api_server, "ROOT", tmp_path)
+    assert api_server._detector_weights_present() is False
+    weights = api_server.resolve_profile_spec("balanced")["weights"]
+    from pathlib import Path
+    det_dir = tmp_path / "models" / "detector"
+    det_dir.mkdir(parents=True)
+    (det_dir / Path(weights).name).write_bytes(b"stub")
+    assert api_server._detector_weights_present() is True

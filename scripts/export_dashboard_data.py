@@ -8,8 +8,9 @@ Out:  frontend/data/dashboard.json
 """
 from __future__ import annotations
 
-import json
+import argparse
 import hashlib
+import json
 import math
 import os
 import sys
@@ -33,6 +34,7 @@ def sha256_file(path: Path) -> str | None:
     return digest.hexdigest()
 
 sys.path.insert(0, str(ROOT / "src"))
+from traffic_conflict.risk.manifest import verify_auxiliary_results  # noqa: E402
 from traffic_conflict.utils.config import get  # noqa: E402
 
 TTC_DANGER = get("risk", "baseline", "ttc_threshold_s", default=1.5)
@@ -75,9 +77,9 @@ def rnd(x, n=2):
     return round(x, n)
 
 
-def build_evidence() -> dict | None:
+def build_evidence(eval_dir: Path | None = None) -> dict | None:
     """Evaluation tables (held-out scenes, SUMO ground truth) so the frontend can show how well the model works."""
-    res = ROOT / "evaluation" / "results"
+    res = Path(eval_dir) if eval_dir is not None else (ROOT / "evaluation" / "results")
     if not (res / "event_level_vs_sumo.csv").exists():
         return None
 
@@ -121,6 +123,7 @@ def build_evidence() -> dict | None:
 
     comp_metrics = {}
     evaluation_run = None
+    cm_raw: dict = {}
     cm_p = res / "comprehensive_metrics.json"
     if cm_p.is_file():
         try:
@@ -170,13 +173,15 @@ def build_evidence() -> dict | None:
         except ValueError:
             pass
 
+    aux_provenance = verify_auxiliary_results(res, cm_raw)
+
     return {
         "model_meta": model_meta,
         "evaluation_run": evaluation_run or {
             "model_artifact_match": "unverified",
             "notice": "Evaluation files predate run-level artifact provenance. Re-run scripts/evaluate.py to bind results to a model and dataset manifest.",
         },
-        "auxiliary_results_provenance": "unverified_historical_artifacts",
+        "auxiliary_results_provenance": aux_provenance,
         "comprehensive": comp_metrics,
         "event_level": table("event_level_vs_sumo.csv", "method"),
         "moment_level": table("risk_vs_baseline_sumo_labels.csv", "method"),
@@ -188,7 +193,17 @@ def build_evidence() -> dict | None:
 
 
 # ---------- orchestration ----------
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--eval-dir", type=str, default=None,
+                    help="Evaluation results directory (default: evaluation/results)")
+    ap.add_argument("--out", type=str, default=None,
+                    help="Output dashboard JSON path (default: frontend/data/dashboard.json)")
+    args = ap.parse_args(argv)
+
+    eval_dir = Path(args.eval_dir) if args.eval_dir else None
+    out_path = Path(args.out) if args.out else DEST
+
     payload = {
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "data_source": {
@@ -207,15 +222,19 @@ def main() -> None:
         "hotspots": {},
         "whatif": {},
         "events": {},
-        "evidence": build_evidence(),
+        "evidence": build_evidence(eval_dir=eval_dir),
     }
 
-    DEST.parent.mkdir(parents=True, exist_ok=True)
-    temp_dest = DEST.with_name(f".{DEST.name}.tmp")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    temp_dest = out_path.with_name(f".{out_path.name}.tmp")
     temp_dest.write_text(json.dumps(payload, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
-    os.replace(temp_dest, DEST)
-    size_kb = DEST.stat().st_size / 1024
-    print(f"Wrote {DEST.relative_to(ROOT)}  ({size_kb:.1f} KB, clean evidence + real-video workspace shell)")
+    os.replace(temp_dest, out_path)
+    size_kb = out_path.stat().st_size / 1024
+    try:
+        disp = out_path.resolve().relative_to(ROOT.resolve())
+    except ValueError:
+        disp = out_path
+    print(f"Wrote {disp}  ({size_kb:.1f} KB, clean evidence + real-video workspace shell)")
 
 
 if __name__ == "__main__":

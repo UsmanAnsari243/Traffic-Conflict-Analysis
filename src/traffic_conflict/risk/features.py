@@ -1,4 +1,6 @@
 """Builds pairwise features: relative speed, distance, trajectory intersection, braking, lane change, road context."""
+from typing import Any
+
 import numpy as np
 import pandas as pd
 from matplotlib.path import Path as Polygon
@@ -152,13 +154,40 @@ def ensure_feature_columns(df: pd.DataFrame, cols: list[str] | None = None, *, c
     return f
 
 
-def add_features(pairs: pd.DataFrame, zone_polygon=None) -> pd.DataFrame:
-    """zone_polygon: polygon (or list of polygons) in metres outlining junctions / merge areas (road context)."""
+def feature_semantics_report(df: pd.DataFrame | None, *, has_zone_polygon: bool) -> dict[str, Any]:
+    """Summarize train-vs-video feature semantics (SCI-1) for manifests and audit reports."""
+    row_count = int(len(df)) if df is not None else 0
+    density_min: float | None = None
+    density_max: float | None = None
+    if df is not None and not df.empty and "density" in df.columns:
+        dens = pd.to_numeric(df["density"], errors="coerce").to_numpy(dtype=float)
+        finite = dens[np.isfinite(dens)]
+        if len(finite):
+            density_min = float(np.min(finite))
+            density_max = float(np.max(finite))
+    return {
+        "in_zone_source": "polygon" if has_zone_polygon else "kinematic_proxy",
+        "density_semantics": "raw_frame_pair_count",
+        "density_min": density_min,
+        "density_max": density_max,
+        "row_count": row_count,
+    }
+
+
+def add_features(pairs: pd.DataFrame, zone_polygon=None, *, zone_mode: str = "polygon") -> pd.DataFrame:
+    """zone_polygon: polygon (or list of polygons) in metres outlining junctions / merge areas (road context).
+
+    zone_mode: ``"polygon"`` (use ``zone_polygon`` when supplied, else kinematic proxy) or ``"kinematic_proxy"``
+    (ignore any polygon and derive ``in_zone`` from crossing-trajectory kinematics).
+    """
+    if zone_mode not in ("polygon", "kinematic_proxy"):
+        raise ValueError(f"Unsupported zone_mode {zone_mode!r}; expected 'polygon' or 'kinematic_proxy'")
     f = pairs.copy()
     f["ttc_capped"] = f["ttc"].clip(upper=10.0)          # inf -> 10 s so models can use it
     f["abs_lat"] = f["lat"].abs()
     f["speed_max"] = np.maximum(f.speed_a, f.speed_b)
-    if zone_polygon is not None and len(zone_polygon) > 0:
+    use_poly = zone_mode == "polygon" and zone_polygon is not None and len(zone_polygon) > 0
+    if use_poly:
         mid = np.c_[(f.x_a + f.x_b) / 2, (f.y_a + f.y_b) / 2]
         f["in_zone"] = _in_zone(mid, zone_polygon).astype(int)
     elif {"heading_diff", "closing_speed"} <= set(f.columns):

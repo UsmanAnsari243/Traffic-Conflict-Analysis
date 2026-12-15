@@ -27,6 +27,12 @@ SRC_DIR = ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from traffic_conflict.compute.colab_gpu import (
+    configure_torch_precision,
+    detect_gpu_profile,
+    resolve_artifact_dir,
+)
+
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 
 
@@ -38,11 +44,21 @@ def load_detector_dataset_cfg() -> dict[str, Any]:
     return yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
 
 
-def resolve_backbone(arch: str, train_cfg: dict[str, Any]) -> str:
+def resolve_backbone(arch: str, train_cfg: dict[str, Any], *, offline: bool = False) -> str:
     """Resolve detector backbone ('auto' picks L/M on GPU, S on CPU)."""
     if arch and arch.lower() != "auto":
+        direct_p = Path(arch)
         local_p = ROOT / "models" / "detector" / arch
-        return str(local_p) if local_p.is_file() else str(arch)
+        if direct_p.is_file():
+            return str(direct_p)
+        if local_p.is_file():
+            return str(local_p)
+        if offline:
+            raise FileNotFoundError(
+                f"Offline mode enabled and local detector backbone was not found: {arch} "
+                f"(checked {direct_p} and {local_p})."
+            )
+        return str(arch)
     if torch.cuda.is_available():
         vram_gb = torch.cuda.get_device_properties(0).total_memory / 1e9
         name = (
@@ -53,7 +69,13 @@ def resolve_backbone(arch: str, train_cfg: dict[str, Any]) -> str:
     else:
         name = str(train_cfg.get("default_arch_cpu", "yolo26s.pt"))
     local_p = ROOT / "models" / "detector" / name
-    return str(local_p) if local_p.is_file() else name
+    if local_p.is_file():
+        return str(local_p)
+    if offline:
+        raise FileNotFoundError(
+            f"Offline mode enabled and local detector backbone was not found: {local_p}."
+        )
+    return name
 
 
 def _link_or_copy(src: Path, dst: Path) -> None:
@@ -130,8 +152,9 @@ def prepare_traffic_dataset(
     *,
     dataset_resolver=None,
     max_per_split: int | None = None,
+    offline: bool = False,
 ) -> Path:
-    """Download (via Ultralytics), remap labels, and write unified 6-class data.yaml."""
+    """Download (via Ultralytics unless offline), remap labels, and write unified 6-class data.yaml."""
     canonical = {int(k): str(v) for k, v in (cfg_data.get("canonical_classes") or {}).items()}
     if not canonical:
         canonical = {0: "person", 1: "bicycle", 2: "car", 3: "motorcycle", 4: "bus", 5: "truck"}
@@ -148,11 +171,19 @@ def prepare_traffic_dataset(
             f"Unsupported dataset preset {preset!r}; expected one of: kitti, visdrone, coco_traffic, hybrid, all, custom"
         )
 
+    out_dir = Path(out_root) if out_root is not None else (ROOT / "data" / "datasets" / f"traffic_{preset}")
+    if offline and dataset_resolver is None:
+        cached_yaml = out_dir / "data.yaml"
+        if cached_yaml.is_file():
+            return cached_yaml
+        raise FileNotFoundError(
+            f"Offline mode enabled and prepared dataset not found at {cached_yaml}. "
+            "Provide --dataset custom --custom-yaml <path> or pre-build the dataset before running offline."
+        )
+
     if dataset_resolver is None:
         from ultralytics.data.utils import check_det_dataset
         dataset_resolver = check_det_dataset
-
-    out_dir = Path(out_root) if out_root is not None else (ROOT / "data" / "datasets" / f"traffic_{preset}")
     for split in ("train", "val"):
         (out_dir / "images" / split).mkdir(parents=True, exist_ok=True)
         (out_dir / "labels" / split).mkdir(parents=True, exist_ok=True)
@@ -225,7 +256,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--fraction", type=float, default=1.0, help="Dataset fraction to train on (0.0..1.0)")
     ap.add_argument("--patience", type=int, default=12)
     ap.add_argument("--max-per-split", type=int, default=None, help="Optional image cap per dataset split")
-    ap.add_argument("--out", default="models/detector/traffic_sota.pt")
+    ap.add_argument("--out", default=None, help="Output .pt path (defaults to ARTIFACT_DIR/models/traffic_sota.pt when ARTIFACT_DIR is set, else models/detector/traffic_sota.pt)")
+    ap.add_argument("--resume", action="store_true", help="Resume detector training from the last saved checkpoint")
+    ap.add_argument("--allow-download", action="store_true", default=False, help="Allow implicit weight or dataset downloads")
+    ap.add_argument("--offline", action="store_true", default=False, help="Disallow implicit weight or dataset downloads")
     ap.add_argument("--prepare-only", action="store_true", help="Only prepare/verify unified dataset YAML and exit")
     ap.add_argument("--export-onnx", action="store_true", help="Also export trained best.pt to FP16 ONNX")
     return ap.parse_args(argv)
@@ -235,6 +269,7 @@ def main(argv: list[str] | None = None) -> int:
     from ultralytics import YOLO
 
     args = parse_args(argv)
+    offline = bool(args.offline) or (not bool(args.allow_download))
     cfg_data = load_detector_dataset_cfg()
     train_cfg = cfg_data.get("training") or {}
 
@@ -247,21 +282,40 @@ def main(argv: list[str] | None = None) -> int:
             args.dataset,
             cfg_data,
             max_per_split=args.max_per_split,
+            offline=offline,
         )
 
     if args.prepare_only:
         return 0
 
-    backbone = resolve_backbone(args.arch, train_cfg)
+    art_dir = resolve_artifact_dir()
+    gpu_profile = detect_gpu_profile()
+    configure_torch_precision(gpu_profile)
+
+    backbone = resolve_backbone(args.arch, train_cfg, offline=offline)
     device = 0 if torch.cuda.is_available() else "cpu"
-    out_pt = Path(args.out)
-    if not out_pt.is_absolute():
-        out_pt = ROOT / out_pt
+    if args.out is not None:
+        out_pt = Path(args.out)
+        if not out_pt.is_absolute():
+            out_pt = ROOT / out_pt
+    elif os.environ.get("ARTIFACT_DIR", "").strip():
+        out_pt = art_dir / "models" / "traffic_sota.pt"
+    else:
+        out_pt = ROOT / "models" / "detector" / "traffic_sota.pt"
     out_pt.parent.mkdir(parents=True, exist_ok=True)
 
+    project_dir = art_dir / "checkpoints" / "detector_training"
+    run_name = f"traffic_{args.dataset}_{Path(backbone).stem}"
+    last_ckpt = project_dir / run_name / "weights" / "last.pt"
+    can_resume = bool(args.resume and last_ckpt.is_file())
+    model_source = str(last_ckpt) if can_resume else backbone
+
     t0 = time.time()
-    print(f"Training {backbone} on {data_yaml} (epochs={args.epochs}, imgsz={args.imgsz}, device={device})...")
-    model = YOLO(backbone)
+    print(
+        f"Training {model_source} on {data_yaml} (epochs={args.epochs}, imgsz={args.imgsz}, "
+        f"device={device}, precision={gpu_profile['precision']}, resume={can_resume})..."
+    )
+    model = YOLO(model_source)
     results = model.train(
         data=str(data_yaml),
         epochs=int(args.epochs),
@@ -271,9 +325,10 @@ def main(argv: list[str] | None = None) -> int:
         fraction=float(args.fraction),
         patience=int(args.patience),
         device=device,
-        project=str(ROOT / "outputs" / "detector_training"),
-        name=f"traffic_{args.dataset}_{Path(backbone).stem}",
+        project=str(project_dir),
+        name=run_name,
         exist_ok=True,
+        resume=can_resume,
         cos_lr=bool(train_cfg.get("cos_lr", True)),
         mosaic=float(train_cfg.get("mosaic", 1.0)),
         mixup=float(train_cfg.get("mixup", 0.10)),
@@ -288,7 +343,7 @@ def main(argv: list[str] | None = None) -> int:
         amp=True,
     )
 
-    save_dir = Path(getattr(results, "save_dir", ROOT / "outputs" / "detector_training"))
+    save_dir = Path(getattr(results, "save_dir", project_dir))
     best_pt = save_dir / "weights" / "best.pt"
     if not best_pt.is_file():
         best_pt = save_dir / "weights" / "last.pt"

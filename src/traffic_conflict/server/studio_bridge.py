@@ -229,6 +229,13 @@ def compute_calibration_diagnostics(report: dict[str, Any]) -> dict[str, Any]:
     if ego_conf is not None:
         uncertainty_summary += f" Ego-motion confidence: {int(round(ego_conf * 100))}%."
 
+    cq = report.get("calibration_quality") if isinstance(report.get("calibration_quality"), dict) else {}
+    reproj_err_m = _rnd(cq.get("reprojection_error_m"), 4)
+    homography_cond = _rnd(cq.get("cond"), 2)
+    camera_mount_type = str(cq.get("camera_mount_type") or report.get("camera_mount_type") or "unknown")
+    raw_lims = cq.get("calibration_limitations")
+    calibration_limitations = [str(x) for x in raw_lims] if isinstance(raw_lims, list) else []
+
     return {
         "diagnostics_schema_version": 2,
         "calibration_status": calib_status,
@@ -244,6 +251,10 @@ def compute_calibration_diagnostics(report: dict[str, Any]) -> dict[str, Any]:
         "valid_tracks": valid_tracks,
         "vfr_detected": is_vfr,
         "uncertainty_summary": uncertainty_summary,
+        "reprojection_error_m": reproj_err_m,
+        "homography_cond": homography_cond,
+        "camera_mount_type": camera_mount_type,
+        "calibration_limitations": calibration_limitations,
     }
 
 
@@ -448,6 +459,7 @@ def convert_video_report_to_studio_dashboard(
             t_end = t_start
 
         peak_risk = _rnd(ev.get("risk_score", csv_row.get("risk_peak", 0.0)), 1) or 0.0
+        risk_model_peak = _rnd(ev.get("risk_model_peak", csv_row.get("risk_model_peak", csv_row.get("risk_model"))), 1)
         raw_lvl = str(ev.get("risk_level") or csv_row.get("risk_level") or ("high" if peak_risk >= 60 else "medium" if peak_risk >= 30 else "low")).lower()
         risk_level = "high" if "high" in raw_lvl or peak_risk >= 60 else ("medium" if "med" in raw_lvl or peak_risk >= 30 else "low")
 
@@ -535,6 +547,7 @@ def convert_video_report_to_studio_dashboard(
             "t_end": t_end,
             "peak_risk": peak_risk,
             "risk_peak": peak_risk,
+            "risk_model_peak": risk_model_peak,
             "risk_level": risk_level,
             "min_ttc": min_ttc,
             "instantaneous_ttc": inst_ttc,
@@ -602,6 +615,8 @@ def convert_video_report_to_studio_dashboard(
         {
             "event_id": e["event_id"],
             "risk": round(e["peak_risk"], 0),
+            "risk_model_peak": e.get("risk_model_peak"),
+            "kinematic_override": e["kinematic_override"],
             "level": e["risk_level"],
             "type": e["type_name"],
             "when": _fmt_time(e["t_peak"]),

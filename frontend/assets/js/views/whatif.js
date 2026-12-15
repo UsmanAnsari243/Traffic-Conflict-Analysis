@@ -1,7 +1,7 @@
 // What-if analysis view — would a small change have defused the conflict?
 import { whatifOf, scene, config, isRealVideoMode, overviewOf, notEvaluatedReason } from "../data.js";
 import { render, dumbbell, barList } from "../charts.js";
-import { pageHead, kpis, chartPanel, sectionHead, callout, esc, pill, meter, searchInput, enhanceTable } from "./ui.js";
+import { pageHead, kpis, chartPanel, sectionHead, callout, esc, pill, meter, searchInput, enhanceTable, disclosurePanel } from "./ui.js";
 
 export function renderWhatif(root) {
   const w = whatifOf();
@@ -96,21 +96,25 @@ export function renderWhatif(root) {
         <td class="num">${r.cut == null ? "no slowdown up to 50% is enough" : "-" + r.cut + "%"}</td>
         <td class="num">${r.before == null ? "—" : r.before + "%"}</td>
         <td class="num">${r.after == null ? "—" : r.after + "%"}</td></tr>`).join("");
-    minCut = `<section class="panel pad-lg">
-      ${sectionHead("Smallest slowdown that defuses each event",
-        `${mc.fixable} of ${mc.n} events can be brought under ${cuts.medium}% risk by slowing one vehicle` +
-        (mc.median != null ? ` — the median cut needed is <b>${mc.median}%</b>.` : "."))}
-      <div class="table-wrap"><table class="data" id="whatif-min-table" aria-label="Minimum speed slowdown required per conflict">
-        <thead><tr><th class="num">At</th><th>Type</th><th>Vehicle slowed</th><th class="num">Speed cut needed</th>
-        <th class="num">Risk before</th><th class="num">Risk after</th></tr></thead><tbody>${mrows}</tbody></table></div>
-      <p class="caption">Slowdown starts 2 s before the conflict, in 5% steps up to 50%. Timing changes (delay) help conflicts between
-      vehicles on crossing or opposing paths, but not a car closing in on a stopped queue; slowing helps both.</p>
-    </section>`;
+    minCut = disclosurePanel({
+      id: "whatif-min-disclosure",
+      title: "Minimum Slowdown Sweep (5% Steps up to 50%)",
+      subtitle: `${mc.fixable} of ${mc.n} events can be brought under ${cuts.medium}% risk by slowing one vehicle` +
+        (mc.median != null ? ` — median cut needed is ${mc.median}%.` : "."),
+      badge: `${mc.fixable} / ${mc.n} fixable`,
+      open: false,
+      bodyHtml: `
+        <div class="table-wrap"><table class="data" id="whatif-min-table" aria-label="Minimum speed slowdown required per conflict">
+          <thead><tr><th class="num">At</th><th>Type</th><th>Vehicle slowed</th><th class="num">Speed cut needed</th>
+          <th class="num">Risk before</th><th class="num">Risk after</th></tr></thead><tbody>${mrows}</tbody></table></div>
+        <p class="caption">Slowdown starts 2 s before the conflict, in 5% steps up to 50%. Timing changes (delay) help conflicts between
+        vehicles on crossing or opposing paths, but not a car closing in on a stopped queue; slowing helps both.</p>`,
+    });
   }
 
   root.innerHTML =
     pageHead("What-If Mitigations", sub) + kpis(kpiItems, 0) +
-    `<div class="grid c32">${dumb.html}${by.html}</div>` + minCut + table;
+    `<div class="grid c32">${dumb.html}${by.html}</div>` + table + minCut;
 
   dumb.mount(root, render);
   by.mount(root, render);

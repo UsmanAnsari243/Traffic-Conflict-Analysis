@@ -1,7 +1,7 @@
 // Hotspots view — where on the road conflicts (or corridor track exposure for 0-conflict SAFE videos) pile up.
 import { hotspotsOf, scene, fmtInt, isRealVideoMode, calibrationDiagnostics, notEvaluatedReason } from "../data.js";
 import { render, barList, hotspotMap } from "../charts.js";
-import { pageHead, kpis, chartPanel, callout, esc } from "./ui.js";
+import { pageHead, kpis, chartPanel, callout, esc, disclosurePanel, bindDisclosureCharts } from "./ui.js";
 
 const pct = (f) => (f == null ? "—" : `${Math.round(f * 100)}%`);
 
@@ -87,13 +87,22 @@ export function renderHotspots(root) {
     option: barList((h.types || []).map((t) => t.name), (h.types || []).map((t) => t.count)),
   });
 
+  const cellBreakdownDisclosure = disclosurePanel({
+    id: "hotspots-cells-disclosure",
+    title: isTrackExposure ? "Top 5 Active Corridor Cells & Road-User Mix" : "Top 5 Hotspots & Conflict Type Breakdown",
+    subtitle: `Ranked ${h.cell} × ${h.cell} m ground grid cells and event taxonomy.`,
+    badge: `Top cell ${pct(h.top_share)}`,
+    open: false,
+    bodyHtml: `<div class="grid c2" style="margin-bottom:0">${topPanel.html}${typePanel.html}</div>`,
+  });
+
   root.innerHTML =
     pageHead("Spatial Hotspots", sub) +
     safeBanner +
     kpis(kpiItems, 1) +
-    `<div class="grid c32">${mapPanel.html}<div class="col">${topPanel.html}${typePanel.html}</div></div>`;
+    mapPanel.html +
+    `<div style="margin-top:20px">${cellBreakdownDisclosure}</div>`;
 
   mapPanel.mount(root, render);
-  topPanel.mount(root, render);
-  typePanel.mount(root, render);
+  bindDisclosureCharts(root, [topPanel, typePanel], render);
 }

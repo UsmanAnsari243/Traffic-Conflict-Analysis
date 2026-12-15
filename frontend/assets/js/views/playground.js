@@ -1,7 +1,7 @@
 // Interactive Risk Calculator — wired strictly to POST /api/predict (no client-side synthetic presets or fake approximations)
 import { render, chartColors as C, chartFont } from "../charts.js";
 import { data, dataSource, isRealVideoMode } from "../data.js";
-import { pageHead, sectionHead, pill, esc } from "./ui.js";
+import { pageHead, sectionHead, pill, esc, disclosurePanel } from "./ui.js";
 
 function seedFromActiveEvent() {
   const rep = data()?.raw_report;
@@ -131,21 +131,24 @@ export function renderPlayground(root) {
             <input type="range" class="studio-range" id="ctrl-decel" min="0" max="8" step="0.5" value="${currentParams.decel}">
           </div>
 
-          <div style="padding-top:12px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
-            <label style="display:inline-flex;align-items:center;gap:8px;font-size:13px;font-weight:500;cursor:pointer;color:var(--ink-2)">
-              <input type="checkbox" id="ctrl-zone" ${currentParams.inZone ? "checked" : ""}>
-              Inside Junction Zone
-            </label>
+          <details class="disclosure-inline" id="calc-context-disclosure">
+            <summary>Junction Context &amp; Traffic Density Presets</summary>
+            <div class="disclosure-inline-body" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+              <label style="display:inline-flex;align-items:center;gap:8px;font-size:13px;font-weight:500;cursor:pointer;color:var(--ink-2)">
+                <input type="checkbox" id="ctrl-zone" ${currentParams.inZone ? "checked" : ""}>
+                Inside Junction Zone
+              </label>
 
-            <div style="display:flex;align-items:center;gap:8px">
-              <span style="font-size:12px;color:var(--muted)" id="density-lbl">Pairs in frame:</span>
-              <div class="seg" id="ctrl-density-seg" role="group" aria-labelledby="density-lbl">
-                <button type="button" data-d="low" class="${currentParams.density === "low" ? "on" : ""}" aria-pressed="${currentParams.density === "low" ? "true" : "false"}" title="Preset: 8 road-user pairs in the frame">Low (8)</button>
-                <button type="button" data-d="med" class="${currentParams.density === "med" ? "on" : ""}" aria-pressed="${currentParams.density === "med" ? "true" : "false"}" title="Preset: 35 road-user pairs in the frame">Med (35)</button>
-                <button type="button" data-d="high" class="${currentParams.density === "high" ? "on" : ""}" aria-pressed="${currentParams.density === "high" ? "true" : "false"}" title="Preset: 75 road-user pairs in the frame">High (75)</button>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <span style="font-size:12px;color:var(--muted)" id="density-lbl">Pairs in frame:</span>
+                <div class="seg" id="ctrl-density-seg" role="group" aria-labelledby="density-lbl">
+                  <button type="button" data-d="low" class="${currentParams.density === "low" ? "on" : ""}" aria-pressed="${currentParams.density === "low" ? "true" : "false"}" title="Preset: 8 road-user pairs in the frame">Low (8)</button>
+                  <button type="button" data-d="med" class="${currentParams.density === "med" ? "on" : ""}" aria-pressed="${currentParams.density === "med" ? "true" : "false"}" title="Preset: 35 road-user pairs in the frame">Med (35)</button>
+                  <button type="button" data-d="high" class="${currentParams.density === "high" ? "on" : ""}" aria-pressed="${currentParams.density === "high" ? "true" : "false"}" title="Preset: 75 road-user pairs in the frame">High (75)</button>
+                </div>
               </div>
             </div>
-          </div>
+          </details>
         </div>
       </section>
 
@@ -159,10 +162,14 @@ export function renderPlayground(root) {
           </div>
         </div>
 
-        <div class="panel pad-lg">
-          ${sectionHead("TreeSHAP Attribution", "Server-computed feature contributions to the surrogate conflict score")}
-          <div id="factor-chart" class="chart" style="height:200px"></div>
-        </div>
+        ${disclosurePanel({
+          id: "calc-shap-disclosure",
+          title: "TreeSHAP Feature Attribution",
+          subtitle: "Server-computed log-odds contributions per kinematic input.",
+          badge: "Live /api/predict",
+          open: false,
+          bodyHtml: `<div id="factor-chart" class="chart" style="height:200px"></div>`,
+        })}
       </div>
     </div>
   `;
@@ -357,7 +364,7 @@ export function renderPlayground(root) {
     animateArenaTo({ ...baseGeom, level: lvlStr });
 
     const entries = Object.entries(res.factors || {}).sort((a, b) => Math.abs(a[1]) - Math.abs(b[1])).slice(-6);
-    render(factorChartEl, {
+    const shapOption = {
       grid: { left: 16, right: 56, top: 6, bottom: 2, containLabel: true },
       tooltip: { trigger: "axis" },
       xAxis: { type: "value", show: false },
@@ -368,7 +375,20 @@ export function renderPlayground(root) {
         barMaxWidth: 16,
         label: { show: true, position: "right", distance: 8, color: C.ink, fontSize: 11.5, fontWeight: 600, fontFamily: chartFont, formatter: (p) => `${p.value >= 0 ? "+" : ""}${p.value}` },
       }],
-    }, 200, "TreeSHAP feature attribution bars");
+    };
+    const shapDisc = root.querySelector("#calc-shap-disclosure");
+    root._lastShapOption = shapOption;
+    if (!shapDisc || shapDisc.open) {
+      render(factorChartEl, shapOption, 200, "TreeSHAP feature attribution bars");
+    }
+    if (shapDisc && !shapDisc.dataset.shapToggleBound) {
+      shapDisc.dataset.shapToggleBound = "1";
+      shapDisc.addEventListener("toggle", () => {
+        if (shapDisc.open && root._lastShapOption) {
+          render(factorChartEl, root._lastShapOption, 200, "TreeSHAP feature attribution bars");
+        }
+      });
+    }
   }
 
   function persistDraft() {

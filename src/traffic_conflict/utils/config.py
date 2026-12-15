@@ -1,6 +1,7 @@
 """Loads YAML configs from configs/."""
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -27,6 +28,20 @@ def get(name: str, *keys, default=None):
             return default
         node = node[k]
     return node
+
+
+def default_path(key: str, fallback: str | Path | None = None) -> Path | None:
+    """Resolve a configured path under configs/default.yaml -> paths.<key> relative to ROOT."""
+    raw = get("default", "paths", key, default=fallback)
+    if raw is None:
+        return None
+    p = Path(raw)
+    return p if p.is_absolute() else (ROOT / p)
+
+
+def default_video_setting(key: str, fallback: Any = None) -> Any:
+    """Read a video setting under configs/default.yaml -> video.<key>."""
+    return get("default", "video", key, default=fallback)
 
 
 def scenes_for(split: str) -> list[str]:

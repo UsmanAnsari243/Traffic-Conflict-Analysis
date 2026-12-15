@@ -52,6 +52,55 @@ export function sectionHead(title, find, rightHtml = "") {
   return `<div class="sec-head">${left}${rightHtml}</div>`;
 }
 
+export function disclosurePanel({ id = "", title, subtitle = "", badge = "", open = false, cls = "", bodyHtml = "" } = {}) {
+  const idAttr = id ? ` id="${esc(id)}"` : "";
+  const openAttr = open ? " open" : "";
+  const extraCls = cls ? ` ${esc(cls)}` : "";
+  return `<details class="disclosure-panel${extraCls}"${idAttr}${openAttr}>
+    <summary class="disclosure-summary">
+      <span class="disclosure-summary-copy">
+        <span class="disclosure-title">${esc(title || "")}</span>
+        ${subtitle ? `<span class="disclosure-sub">${esc(cleanText(subtitle))}</span>` : ""}
+      </span>
+      ${badge ? `<span class="disclosure-badge">${badge}</span>` : ""}
+    </summary>
+    <div class="disclosure-body">${bodyHtml}</div>
+  </details>`;
+}
+
+export function bindDisclosureCharts(root, mounts = [], renderFn) {
+  if (!root || !Array.isArray(mounts) || !mounts.length) return;
+  const active = mounts.filter(Boolean);
+  const mounted = new Set();
+  const tryMountAll = () => {
+    active.forEach((m) => {
+      if (mounted.has(m)) return;
+      if (typeof m.canMount === "function" && !m.canMount(root)) return;
+      const elId = m.id ? root.querySelector(`#${m.id}`) : null;
+      const hostDetails = elId?.closest?.("details");
+      if (hostDetails && !hostDetails.open) return;
+      mounted.add(m);
+      m.mount(root, renderFn);
+    });
+  };
+  tryMountAll();
+  root.querySelectorAll("details.disclosure-panel, details.disclosure-inline").forEach((det) => {
+    if (det.dataset.chartToggleBound === "1") return;
+    det.dataset.chartToggleBound = "1";
+    det.addEventListener("toggle", () => {
+      if (!det.open) return;
+      const run = () => {
+        tryMountAll();
+        if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+          window.dispatchEvent(new Event("resize"));
+        }
+      };
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(run);
+      else run();
+    });
+  });
+}
+
 let _cid = 0;
 export function chartPanel({ title, find, height = 280, option, caption, cls = "" }) {
   const id = `chart-${++_cid}`;
@@ -62,6 +111,7 @@ export function chartPanel({ title, find, height = 280, option, caption, cls = "
       ${caption ? `<p class="caption">${cleanText(caption)}</p>` : ""}
     </section>`;
   return {
+    id,
     html,
     mount(root, render) {
       const el = root.querySelector(`#${id}`);
@@ -99,6 +149,14 @@ export function searchInput(placeholder = "Filter...") {
 
 export function enhanceTable(tableEl, { search } = {}) {
   if (!tableEl || !tableEl.tHead || !tableEl.tBodies[0]) return;
+  const wrap = tableEl.closest?.(".table-wrap");
+  if (wrap) {
+    if (!wrap.hasAttribute("tabindex")) wrap.setAttribute("tabindex", "0");
+    if (!wrap.getAttribute("role")) wrap.setAttribute("role", "region");
+    if (!wrap.getAttribute("aria-label")) {
+      wrap.setAttribute("aria-label", tableEl.getAttribute("aria-label") || "Data table");
+    }
+  }
   const ths = [...tableEl.tHead.rows[0].cells];
   const tbody = tableEl.tBodies[0];
 

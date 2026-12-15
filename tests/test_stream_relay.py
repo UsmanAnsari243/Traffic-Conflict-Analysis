@@ -1,6 +1,8 @@
 """SEC-1: what OpenCV may reach when it opens a network stream. Real sockets and the real decoder."""
 
 import base64
+import datetime
+import os
 import shutil
 import socket
 import ssl
@@ -8,6 +10,7 @@ import struct
 import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -116,14 +119,80 @@ def test_a_system_proxy_does_not_capture_the_relay(owner, clip, monkeypatch):
 
 @pytest.fixture(scope="module")
 def self_signed(tmp_path_factory):
-    openssl = shutil.which("openssl")
-    if not openssl:
-        pytest.skip("openssl is not installed")
     folder = tmp_path_factory.mktemp("tls")
-    subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=camera",
-                    "-keyout", str(folder / "key.pem"), "-out", str(folder / "cert.pem")], check=True, capture_output=True)
+    cert_path = folder / "cert.pem"
+    key_path = folder / "key.pem"
+
+    try:
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.x509.oid import NameOID
+
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        subject = issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "camera")])
+        now = datetime.datetime.now(datetime.timezone.utc)
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(subject)
+            .issuer_name(issuer)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(minutes=5))
+            .not_valid_after(now + datetime.timedelta(days=1))
+            .sign(key, hashes.SHA256())
+        )
+        key_path.write_bytes(
+            key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.TraditionalOpenSSL,
+                serialization.NoEncryption(),
+            )
+        )
+        cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    except ImportError:
+        candidates: list[str] = []
+        which_ssl = shutil.which("openssl")
+        if which_ssl:
+            candidates.append(which_ssl)
+        if os.name == "nt":
+            for extra in (
+                r"C:\Program Files\Git\mingw64\bin\openssl.exe",
+                r"C:\Program Files\Git\usr\bin\openssl.exe",
+                r"C:\msys64\ucrt64\bin\openssl.exe",
+                r"C:\msys64\mingw64\bin\openssl.exe",
+                r"C:\Program Files\OpenSSL-Win64\bin\openssl.exe",
+            ):
+                if Path(extra).is_file() and extra not in candidates:
+                    candidates.append(extra)
+        if not candidates:
+            pytest.skip("openssl is not installed")
+
+        generated = False
+        for exe in candidates:
+            base_env = dict(os.environ)
+            base_env["MSYS_NO_PATHCONV"] = "1"
+            clean_env = {k: v for k, v in base_env.items() if k.upper() != "OPENSSL_CONF"}
+            for env in (clean_env, base_env):
+                proc = subprocess.run(
+                    [
+                        exe, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                        "-subj", "/CN=camera", "-keyout", str(key_path), "-out", str(cert_path),
+                    ],
+                    check=False,
+                    capture_output=True,
+                    env=env,
+                )
+                if proc.returncode == 0 and cert_path.is_file() and key_path.is_file():
+                    generated = True
+                    break
+            if generated:
+                break
+        if not generated:
+            pytest.skip("no working openssl binary available to generate self-signed certificate")
+
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(folder / "cert.pem", folder / "key.pem")
+    context.load_cert_chain(cert_path, key_path)
     return context
 
 

@@ -97,4 +97,30 @@ def test_stop_line_screening_uses_duration_and_counts_a_sample_on_the_line():
                          "x": 0.0, "y": [-1.0, 0.0, 1.0], "speed": 10.0})
     lines = [{"p1": [-5, 0], "p2": [5, 0], "signal_group": "SG1"}]
     red = [{"signal_group": "SG1", "state": "red", "timestamp_s": 0.0, "duration_s": 30.0, "confidence": 0.9}]
-    assert analyze_signal_safety(traj, red, lines)["potential_red_light_entries"] == 1
+    res = analyze_signal_safety(traj, red, lines)
+    assert res["potential_red_light_entries"] == 1
+    assert res["events"][0]["direction_checked"] is False
+
+
+def test_stop_line_directionality_ignores_opposite_direction_exits():
+    traj = pd.DataFrame([
+        # Track 1 enters northbound (+y) across stop line y=0
+        {"track_id": 1, "cls": "car", "t": 1.0, "x": 0.0, "y": -2.0, "speed": 10.0},
+        {"track_id": 1, "cls": "car", "t": 1.2, "x": 0.0, "y": 2.0, "speed": 10.0},
+        # Track 2 exits southbound (-y) across stop line y=0 (opposite direction)
+        {"track_id": 2, "cls": "car", "t": 1.0, "x": 1.0, "y": 2.0, "speed": 10.0},
+        {"track_id": 2, "cls": "car", "t": 1.2, "x": 1.0, "y": -2.0, "speed": 10.0},
+    ])
+    red = [{"signal_group": "SG1", "state": "red", "timestamp_s": 0.0, "duration_s": 10.0, "confidence": 0.95}]
+
+    for spec in (
+        {"normal_xy": [0.0, 1.0]},
+        {"approach_heading_deg": 90.0},
+        {"direction": "a_to_b_left"},
+    ):
+        lines = [{"name": "NB Stop", "signal_group": "SG1", "p1": [-5.0, 0.0], "p2": [5.0, 0.0], **spec}]
+        res = analyze_signal_safety(traj, red, lines)
+        assert res["potential_red_light_entries"] == 1
+        assert len(res["events"]) == 1
+        assert res["events"][0]["track_id"] == 1
+        assert res["events"][0]["direction_checked"] is True

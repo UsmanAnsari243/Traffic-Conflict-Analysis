@@ -1,7 +1,7 @@
 // Intersection & Signalized Diagnostics Studio — Geometry Editor, Movement Matrix, Queues & Recommendations
 import { render, barList, chartColors as C, chartFont } from "../charts.js";
 import { dataSource, isRealVideoMode, signalWindows } from "../data.js";
-import { pageHead, sectionHead, kpis, callout, pill, esc, cleanDisplayName, upgradeAllControls, apiRequest, setButtonBusy, showToast, askInlineConfirm, keyboardPointer } from "./ui.js";
+import { pageHead, sectionHead, kpis, callout, pill, esc, cleanDisplayName, upgradeAllControls, apiRequest, setButtonBusy, showToast, askInlineConfirm, keyboardPointer, disclosurePanel } from "./ui.js";
 
 const GEOM_TOOLS = [
   { id: "approach", label: "Approach Poly", kind: "poly", color: "#C26B00" },
@@ -72,33 +72,34 @@ export function renderIntersection(root) {
       <div id="int-status-note" class="live-note" style="display:none" role="status"></div>
     </section>
 
-    <div class="grid c2" style="align-items:start;margin-bottom:20px">
-      <section class="panel pad-lg">
-        ${sectionHead(
-          "Visual World Geometry Editor",
-          "Click on the metric world plane (metres around junction center) to draw approach polygons, crosswalks, queue zones, or 2-point stop lines without editing JSON."
-        )}
-        <div class="preset-strip" id="int-tool-strip" role="group" aria-label="Intersection geometry drawing tools">
-          ${GEOM_TOOLS.map((t, i) => `
-            <button type="button" class="btn ${i === 0 ? "btn-primary" : "btn-secondary"} btn-sm int-tool-btn" data-tool="${t.id}" aria-pressed="${i === 0 ? "true" : "false"}">
-              ${esc(t.label)}
-            </button>
-          `).join("")}
-          <button type="button" class="btn btn-secondary btn-sm" id="int-finish-shape">Close Shape</button>
-          <button type="button" class="btn btn-ghost btn-sm" id="int-undo-pt">Undo Point</button>
-          <button type="button" class="btn btn-ghost btn-sm" id="int-clear-shapes">Clear Geometry</button>
-        </div>
-        <div style="background:#FAF6F1;border:1px solid var(--border);border-radius:14px;padding:10px">
-          <canvas id="int-geom-canvas" width="520" height="320" role="img" aria-label="Interactive metric world intersection geometry editor canvas (±55 m)" style="width:100%;height:auto;display:block;cursor:crosshair"></canvas>
-        </div>
-        <div id="int-geom-summary" class="caption" style="margin-top:8px"></div>
-      </section>
+    <section class="panel pad-lg" style="margin-bottom:20px">
+      ${sectionHead(
+        "Visual World Geometry Editor",
+        "Click on the metric world plane (metres around junction center) to draw approach polygons, crosswalks, queue zones, or 2-point stop lines without editing JSON."
+      )}
+      <div class="preset-strip" id="int-tool-strip" role="group" aria-label="Intersection geometry drawing tools">
+        ${GEOM_TOOLS.map((t, i) => `
+          <button type="button" class="btn ${i === 0 ? "btn-primary" : "btn-secondary"} btn-sm int-tool-btn" data-tool="${t.id}" aria-pressed="${i === 0 ? "true" : "false"}">
+            ${esc(t.label)}
+          </button>
+        `).join("")}
+        <button type="button" class="btn btn-secondary btn-sm" id="int-finish-shape">Close Shape</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="int-undo-pt">Undo Point</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="int-clear-shapes">Clear Geometry</button>
+      </div>
+      <div style="background:#FAF6F1;border:1px solid var(--border);border-radius:14px;padding:10px">
+        <canvas id="int-geom-canvas" width="520" height="320" role="img" aria-label="Interactive metric world intersection geometry editor canvas (±55 m)" style="width:100%;height:auto;display:block;cursor:crosshair"></canvas>
+      </div>
+      <div id="int-geom-summary" class="caption" style="margin-top:8px"></div>
+    </section>
 
-      <section class="panel pad-lg">
-        ${sectionHead(
-          "Signal Phase Configuration (Optional)",
-          "Supply known controller timings or imported signal logs for stop-line screening. Visual ROI estimates are labeled as inferred, never controller truth."
-        )}
+    ${disclosurePanel({
+      id: "int-signal-disclosure",
+      title: "Signal Phase Configuration (Optional)",
+      subtitle: "Supply known controller timings or imported signal logs for stop-line screening. Visual ROI estimates are labeled as inferred.",
+      badge: "0 windows",
+      open: false,
+      bodyHtml: `
         <div class="live-controls" style="gap:10px;margin-bottom:10px">
           <div class="live-field" style="min-width:110px">
             <label for="sig-group">Signal Group</label>
@@ -126,9 +127,8 @@ export function renderIntersection(root) {
         </div>
         <div id="sig-timeline-list" class="viol-list" style="max-height:240px">
           <p class="caption" style="margin:0">No manual signal phase windows configured yet. Run Intersection Diagnostics alone or add phase intervals above.</p>
-        </div>
-      </section>
-    </div>
+        </div>`,
+    })}
 
     <div id="int-results-root">
       <div class="empty">
@@ -282,11 +282,14 @@ export function renderIntersection(root) {
 
   function renderSignalList() {
     if (!sigListEl) return;
+    const badgeEl = root.querySelector("#int-signal-disclosure .disclosure-badge");
     if (!signalTimeline.length) {
+      if (badgeEl) badgeEl.textContent = "0 windows";
       sigListEl.innerHTML = `<p class="caption" style="margin:0">No manual signal phase windows configured yet.</p>`;
       return;
     }
     const windows = signalWindows(signalTimeline);
+    if (badgeEl) badgeEl.textContent = `${windows.length} window${windows.length === 1 ? "" : "s"}`;
     sigListEl.innerHTML = windows.map((g, n) => `
       <div class="viol-row" style="cursor:default">
         <div class="viol-row-top">
@@ -372,54 +375,63 @@ export function renderIntersection(root) {
       : `<p class="caption">No specific infrastructure or timing review triggered by this footage.</p>`;
 
     const sig = diag.signal_analysis;
-    const sigHtml = sig ? `
-      <section class="panel pad-lg" style="margin-top:20px">
-        ${sectionHead("Signal Intelligence Summary", sig.provenance_note || "Signal evaluation", pill("info", sig.source_mode || "configured"))}
-        <div class="ssm-grid ssm-grid-3">
+    const sigHtml = sig ? disclosurePanel({
+      id: "int-signal-summary-disclosure",
+      title: "Signal Intelligence Summary",
+      subtitle: sig.provenance_note || "Signal evaluation",
+      badge: esc(sig.source_mode || "configured"),
+      open: false,
+      bodyHtml: `
+        <div class="ssm-grid ssm-grid-3" style="margin-bottom:0">
           <div class="ssm-card"><div class="ssm-lbl">Potential Red Crossings</div><div class="ssm-val">${sig.potential_red_light_entries ?? "not judged"}</div><div class="ssm-sub">Verify manually — non-enforcement</div></div>
           <div class="ssm-card"><div class="ssm-lbl">Yellow Phase Entries</div><div class="ssm-val">${sig.yellow_phase_entries ?? "not judged"}</div><div class="ssm-sub">Dilemma-zone indicator</div></div>
           <div class="ssm-card"><div class="ssm-lbl">Anomalies</div><div class="ssm-val">${(sig.anomalies || []).length}</div><div class="ssm-sub">Sequence transitions</div></div>
+        </div>`,
+    }) : "";
+
+    const secondaryDiagDisclosure = disclosurePanel({
+      id: "int-secondary-diag-disclosure",
+      title: "Movement Volumes, Conflict Matrix & Queue Proxies",
+      subtitle: "Turning movement classification, cross-movement hazard density & analytical queue/blockage estimates.",
+      badge: `${(diag.movements || []).length} movements · Max queue ${q.max_queue_vehicles ?? 0}`,
+      open: false,
+      bodyHtml: `
+        <div class="grid c2" style="margin-bottom:20px">
+          <section class="panel pad-lg">
+            ${sectionHead("Movement Classification & Volumes", "Separated turning/VRU movements with geometric vs auto-inferred provenance")}
+            <div class="table-wrap"><table class="data" aria-label="Movement classification and traffic volumes">
+              <thead><tr><th>Corridor</th><th>Movement</th><th class="num">Count</th><th class="num">Speed</th><th>Source</th></tr></thead>
+              <tbody>${mvRows || `<tr><td colspan="5">No multi-frame moving tracks classified.</td></tr>`}</tbody>
+            </table></div>
+          </section>
+
+          <section class="panel pad-lg">
+            ${sectionHead("Movement Conflict Matrix", "Cross-movement hazard density & VRU involvement (Peak Surrogate Conflict Score)")}
+            <div class="table-wrap"><table class="data" aria-label="Cross-movement conflict matrix">
+              <thead><tr><th>Movement A</th><th>Movement B</th><th class="num">Conflicts</th><th class="num">VRU</th><th class="num">Min TTC</th><th title="Surrogate conflict score; not a crash probability">Peak Conflict Risk</th></tr></thead>
+              <tbody>${matRows || `<tr><td colspan="6">Zero cross-movement conflicts recorded.</td></tr>`}</tbody>
+            </table></div>
+          </section>
         </div>
-      </section>
-    ` : "";
+
+        <section class="panel pad-lg" style="margin-bottom:0">
+          ${sectionHead("Queues, Delay Proxies & Blockage", q.measurement_note || "Analytical queue estimates")}
+          <div class="ssm-grid" style="margin-bottom:0">
+            <div class="ssm-card"><div class="ssm-lbl">Max Queue</div><div class="ssm-val">${q.max_queue_vehicles ?? 0} veh</div><div class="ssm-sub">Span ${q.max_queue_length_m ?? 0} m</div></div>
+            <div class="ssm-card"><div class="ssm-lbl">Mean Queue</div><div class="ssm-val">${q.mean_queue_vehicles ?? 0} veh</div><div class="ssm-sub">Stop/Go ${(q.stop_and_go_share ?? 0).toFixed(2)}</div></div>
+            <div class="ssm-card"><div class="ssm-lbl">Delay Proxy</div><div class="ssm-val">${q.mean_delay_proxy_s ?? 0} s</div><div class="ssm-sub">Queued dwell avg</div></div>
+            <div class="ssm-card"><div class="ssm-lbl">Congestion Idx</div><div class="ssm-val">${(q.congestion_index ?? 0).toFixed(2)}</div><div class="ssm-sub">0.00 free – 1.00 jammed</div></div>
+            <div class="ssm-card"><div class="ssm-lbl">Crosswalk Block</div><div class="ssm-val">${q.crosswalk_blockage_events ?? "not set up"}</div><div class="ssm-sub">Dwell >= 1.5s</div></div>
+            <div class="ssm-card"><div class="ssm-lbl">Spillback Events</div><div class="ssm-val">${q.queue_spillback_events ?? "not set up"}</div><div class="ssm-sub">Inside conflict box</div></div>
+          </div>
+        </section>`,
+    });
 
     resultsEl.innerHTML = `
       ${diag.exposure_caution ? callout(`<b>Sample & Exposure Caution:</b> ${esc(diag.exposure_caution)}`) : ""}
       ${kpis(kpiData, 0)}
 
       <div class="grid c2" style="margin-top:16px">
-        <section class="panel pad-lg">
-          ${sectionHead("Movement Classification & Volumes", "Separated turning/VRU movements with geometric vs auto-inferred provenance")}
-          <div class="table-wrap"><table class="data" aria-label="Movement classification and traffic volumes">
-            <thead><tr><th>Corridor</th><th>Movement</th><th class="num">Count</th><th class="num">Speed</th><th>Source</th></tr></thead>
-            <tbody>${mvRows || `<tr><td colspan="5">No multi-frame moving tracks classified.</td></tr>`}</tbody>
-          </table></div>
-        </section>
-
-        <section class="panel pad-lg">
-          ${sectionHead("Movement Conflict Matrix", "Cross-movement hazard density & VRU involvement (Peak Surrogate Conflict Score)")}
-          <div class="table-wrap"><table class="data" aria-label="Cross-movement conflict matrix">
-            <thead><tr><th>Movement A</th><th>Movement B</th><th class="num">Conflicts</th><th class="num">VRU</th><th class="num">Min TTC</th><th title="Surrogate conflict score; not a crash probability">Peak Conflict Risk</th></tr></thead>
-            <tbody>${matRows || `<tr><td colspan="6">Zero cross-movement conflicts recorded.</td></tr>`}</tbody>
-          </table></div>
-        </section>
-      </div>
-
-      <section class="panel pad-lg" style="margin-top:20px">
-        ${sectionHead("Queues, Delay Proxies & Blockage", q.measurement_note || "Analytical queue estimates")}
-        <div class="ssm-grid">
-          <div class="ssm-card"><div class="ssm-lbl">Max Queue</div><div class="ssm-val">${q.max_queue_vehicles ?? 0} veh</div><div class="ssm-sub">Span ${q.max_queue_length_m ?? 0} m</div></div>
-          <div class="ssm-card"><div class="ssm-lbl">Mean Queue</div><div class="ssm-val">${q.mean_queue_vehicles ?? 0} veh</div><div class="ssm-sub">Stop/Go ${(q.stop_and_go_share ?? 0).toFixed(2)}</div></div>
-          <div class="ssm-card"><div class="ssm-lbl">Delay Proxy</div><div class="ssm-val">${q.mean_delay_proxy_s ?? 0} s</div><div class="ssm-sub">Queued dwell avg</div></div>
-          <div class="ssm-card"><div class="ssm-lbl">Congestion Idx</div><div class="ssm-val">${(q.congestion_index ?? 0).toFixed(2)}</div><div class="ssm-sub">0.00 free – 1.00 jammed</div></div>
-          <div class="ssm-card"><div class="ssm-lbl">Crosswalk Block</div><div class="ssm-val">${q.crosswalk_blockage_events ?? "not set up"}</div><div class="ssm-sub">Dwell >= 1.5s</div></div>
-          <div class="ssm-card"><div class="ssm-lbl">Spillback Events</div><div class="ssm-val">${q.queue_spillback_events ?? "not set up"}</div><div class="ssm-sub">Inside conflict box</div></div>
-        </div>
-      </section>
-
-      ${sigHtml}
-
-      <div class="grid c2" style="margin-top:20px">
         <section class="panel pad-lg">
           ${sectionHead("Identified Site Issues", "Distinguishes observed metrics from heuristic inferences")}
           <div class="viol-list">${issueHtml}</div>
@@ -429,6 +441,9 @@ export function renderIntersection(root) {
           <div class="viol-list">${recHtml}</div>
         </section>
       </div>
+
+      ${secondaryDiagDisclosure}
+      ${sigHtml}
     `;
   }
 

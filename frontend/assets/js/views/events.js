@@ -2,7 +2,7 @@
 // and explicit distinction between Event Window Min TTC vs Instantaneous Frame TTC + Measurement Confidence / Uncertainty (±m).
 import { scene, config, fmtTtc, capitalize, eventsOf, isRealVideoMode, calibrationDiagnostics, notEvaluatedReason } from "../data.js";
 import { render, chartColors as C, chartFont } from "../charts.js";
-import { pageHead, kpis, chartPanel, sectionHead, pill, esc, upgradeAllControls } from "./ui.js";
+import { pageHead, kpis, chartPanel, sectionHead, pill, esc, upgradeAllControls, disclosurePanel, bindDisclosureCharts } from "./ui.js";
 
 const FACTOR_NAMES = {
   ttc_capped: "Short time to collision",
@@ -83,7 +83,7 @@ export function renderEvents(root) {
     <div class="panel pad-lg" style="margin-bottom:18px">
       ${sectionHead("Select Conflict Event", "Ranked highest peak risk first — filter by severity or step through events.", filterHtml)}
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-        <div class="select-wrap" style="flex:1 1 320px;max-width:680px">
+        <div class="select-wrap" style="flex:1 1 240px;min-width:0;max-width:100%">
           <select id="event-pick" aria-label="Conflict event selector"></select>
         </div>
         <div style="display:inline-flex;align-items:center;gap:6px">
@@ -155,18 +155,21 @@ export function renderEvents(root) {
     ];
 
     const ssmBadges = [];
+    if (e.kinematic_override) {
+      const rawPeak = e.risk_model_peak ?? e.raw_model_score ?? null;
+      ssmBadges.push(pill("medium", rawPeak != null ? `Override (Raw ML ${Math.round(Number(rawPeak))}% → ${peakRisk}%)` : "Kinematic Override"));
+    }
     if (e.mttc != null) ssmBadges.push(pill("info", `MTTC: ${Number(e.mttc).toFixed(2)} s`));
     if (e.drac != null) ssmBadges.push(pill(Number(e.drac) >= 3.35 ? "high" : "info", `DRAC: ${Number(e.drac).toFixed(2)} m/s²`));
     if (e.psd != null) ssmBadges.push(pill(Number(e.psd) < 1.0 ? "high" : "info", `PSD: ${Number(e.psd).toFixed(2)}`));
     if (e.delta_v_kmh != null) ssmBadges.push(pill("info", `ΔV: ${Number(e.delta_v_kmh).toFixed(1)} km/h`));
-    if (e.kinematic_override) ssmBadges.push(pill("medium", "Kinematic Override"));
 
     const info = `<div class="evt-note" style="margin:0 0 18px;justify-content:space-between;gap:12px">
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
         ${pill(e.risk_level, capitalize(e.risk_level) + " risk")}
         <span>${esc(e.reason)}</span>
       </div>
-      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">${ssmBadges.join("")}</div>
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">${ssmBadges.slice(0, 2).join("")}</div>
     </div>`;
 
     const factors = e.factors || {};
@@ -270,10 +273,35 @@ export function renderEvents(root) {
     const leftCol = pathPanel ? pathPanel.html : "";
     const rightCol = factorPanel ? factorPanel.html : `<section class="panel pad-lg"><h2 class="sec-title">Factor Breakdown</h2><p class="caption">No factor attribution stored.</p></section>`;
 
-    detail.innerHTML = info + kpis(kpiItems, 0) + `<div class="grid c32">${leftCol}${rightCol}</div>` + (speedPanel ? speedPanel.html : "");
+    const rawModelPeak = e.risk_model_peak ?? e.raw_model_score ?? null;
+    const ssmCardsHtml = `
+      <div class="ssm-grid" style="margin-bottom:${speedPanel ? "16px" : "0"}">
+        <div class="ssm-card"><div class="ssm-lbl">MTTC</div><div class="ssm-val num">${e.mttc != null ? `${Number(e.mttc).toFixed(2)} s` : "—"}</div><div class="ssm-sub">Modified TTC</div></div>
+        <div class="ssm-card"><div class="ssm-lbl">DRAC</div><div class="ssm-val num">${e.drac != null ? `${Number(e.drac).toFixed(2)} m/s²` : "—"}</div><div class="ssm-sub">Emergency &ge; 3.35</div></div>
+        <div class="ssm-card"><div class="ssm-lbl">PSD Ratio</div><div class="ssm-val num">${e.psd != null ? Number(e.psd).toFixed(2) : "—"}</div><div class="ssm-sub">&lt; 1.0 unsafe margin</div></div>
+        <div class="ssm-card"><div class="ssm-lbl">Impact &Delta;V</div><div class="ssm-val num">${e.delta_v_kmh != null ? `${Number(e.delta_v_kmh).toFixed(1)} km/h` : "—"}</div><div class="ssm-sub">Relative closing ΔV</div></div>
+        <div class="ssm-card"><div class="ssm-lbl">Raw ML Peak</div><div class="ssm-val num">${rawModelPeak != null ? `${Math.round(Number(rawModelPeak))}%` : "—"}</div><div class="ssm-sub">${e.kinematic_override ? "Before kinematic floor" : "Unmodified ML score"}</div></div>
+        <div class="ssm-card"><div class="ssm-lbl">Adjusted Peak</div><div class="ssm-val num">${peakRisk}%</div><div class="ssm-sub">${e.kinematic_override ? "Kinematic floor active" : "Calibrated score"}</div></div>
+      </div>`;
+
+    const ssmSummaryParts = [];
+    if (e.mttc != null) ssmSummaryParts.push(`MTTC ${Number(e.mttc).toFixed(2)} s`);
+    if (e.drac != null) ssmSummaryParts.push(`DRAC ${Number(e.drac).toFixed(2)} m/s²`);
+    if (e.kinematic_override && rawModelPeak != null) ssmSummaryParts.push(`ML ${Math.round(Number(rawModelPeak))}% → ${peakRisk}%`);
+
+    const extendedDisclosure = disclosurePanel({
+      id: "event-ssm-disclosure",
+      title: "Speed Profile, Braking Window & Extended SSM Telemetry",
+      subtitle: "Time-series speed traces during the conflict window plus MTTC, DRAC, PSD, ΔV, and ML vs kinematic-override peaks.",
+      badge: ssmSummaryParts.length ? ssmSummaryParts.join(" · ") : "Extended SSMs",
+      open: false,
+      bodyHtml: ssmCardsHtml + (speedPanel ? speedPanel.html : ""),
+    });
+
+    detail.innerHTML = info + kpis(kpiItems, 0) + `<div class="grid c32">${leftCol}${rightCol}</div>` + extendedDisclosure;
     if (pathPanel) pathPanel.mount(detail, render);
     if (factorPanel) factorPanel.mount(detail, render);
-    if (speedPanel) speedPanel.mount(detail, render);
+    if (speedPanel) bindDisclosureCharts(detail, [speedPanel], render);
 
     const visibleVals = [...select.options].map((o) => Number(o.value)).filter((n) => !Number.isNaN(n));
     const curPos = visibleVals.indexOf(idx);

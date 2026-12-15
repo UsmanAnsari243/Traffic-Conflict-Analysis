@@ -201,6 +201,42 @@ def _crosses_segment(p0: tuple[float, float], p1: tuple[float, float], s1: tuple
     return ((a1 > 0 and a2 <= 0) or (a1 < 0 and a2 >= 0)) and ((b1 > 0 and b2 < 0) or (b1 < 0 and b2 > 0))
 
 
+def _resolve_stop_line_dir(
+    sl: dict[str, Any],
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+) -> tuple[float, float] | None:
+    """Resolve the valid crossing direction vector for a stop line, or None when undirected."""
+    raw_normal = sl.get("normal_xy")
+    if raw_normal is not None and len(raw_normal) >= 2:
+        try:
+            nx, ny = float(raw_normal[0]), float(raw_normal[1])
+            if math.isfinite(nx) and math.isfinite(ny) and math.hypot(nx, ny) > 1e-9:
+                return nx, ny
+        except (TypeError, ValueError):
+            pass
+
+    raw_hdg = sl.get("approach_heading_deg")
+    if raw_hdg is not None:
+        try:
+            hd_rad = math.radians(float(raw_hdg))
+            if math.isfinite(hd_rad):
+                return math.cos(hd_rad), math.sin(hd_rad)
+        except (TypeError, ValueError):
+            pass
+
+    raw_dir = sl.get("direction")
+    if raw_dir is not None:
+        d_str = str(raw_dir).strip().lower()
+        dx, dy = float(p2[0] - p1[0]), float(p2[1] - p1[1])
+        if math.hypot(dx, dy) > 1e-9:
+            if d_str == "a_to_b_left":
+                return -dy, dx
+            if d_str == "a_to_b_right":
+                return dy, -dx
+    return None
+
+
 def _with_confidence(observations: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """A supplied timing log need not state a confidence; it is then taken as given."""
     return [obs if obs.get("confidence") is not None else {**obs, "confidence": 1.0} for obs in observations or []]
@@ -353,6 +389,8 @@ def analyze_signal_safety(
         for sl in stop_lines:
             p1 = tuple(map(float, sl.get("p1", [0, 0])))
             p2 = tuple(map(float, sl.get("p2", [0, 0])))
+            dir_vec = _resolve_stop_line_dir(sl, p1, p2)
+            direction_checked = dir_vec is not None
             sg = str(sl.get("signal_group") or "SG1")
             sg_rows = sig_df[sig_df["signal_group"].astype(str) == sg] if "signal_group" in sig_df.columns else sig_df
             sg_ts = sg_rows["timestamp_s"].to_numpy(dtype=float)
@@ -365,6 +403,17 @@ def analyze_signal_safety(
                 if float(spds[i]) < 1.5:
                     continue
                 if _crosses_segment((xs[i - 1], ys[i - 1]), (xs[i], ys[i]), p1, p2):
+                    if dir_vec is not None:
+                        step_dx = float(xs[i] - xs[i - 1])
+                        step_dy = float(ys[i] - ys[i - 1])
+                        step_norm = math.hypot(step_dx, step_dy)
+                        dir_norm = math.hypot(dir_vec[0], dir_vec[1])
+                        if (
+                            step_norm <= 1e-9
+                            or dir_norm <= 1e-9
+                            or ((step_dx * dir_vec[0] + step_dy * dir_vec[1]) / (step_norm * dir_norm)) <= 1e-6
+                        ):
+                            continue
                     if sg_rows.empty:
                         not_judged += 1
                         continue
@@ -394,6 +443,7 @@ def analyze_signal_safety(
                             "speed_kmh": round(float(spds[i]) * 3.6, 1),
                             "signal_confidence": round(cf, 3),
                             "source_mode": source_mode,
+                            "direction_checked": direction_checked,
                         })
                     elif st == "yellow":
                         yellow_n += 1
@@ -407,6 +457,7 @@ def analyze_signal_safety(
                             "speed_kmh": round(float(spds[i]) * 3.6, 1),
                             "signal_confidence": round(cf, 3),
                             "source_mode": source_mode,
+                            "direction_checked": direction_checked,
                         })
                     break
 

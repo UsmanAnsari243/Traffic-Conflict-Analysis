@@ -110,6 +110,7 @@ def detect_calibration_drift(
     cur_frame: np.ndarray,
     *,
     shift_px_threshold: float = 12.0,
+    foreground_boxes: Any = None,
 ) -> dict[str, Any]:
     """Compare a frame with the calibration reference and say whether the camera itself moved.
 
@@ -139,6 +140,23 @@ def detect_calibration_drift(
     # Focus on upper static infrastructure band (buildings/poles/lane paint borders)
     mask = np.zeros_like(g0)
     mask[int(0.05 * sh):int(0.55 * sh), int(0.05 * sw):int(0.95 * sw)] = 255
+    if foreground_boxes is not None:
+        for box in foreground_boxes:
+            if isinstance(box, dict):
+                if all(k in box for k in ("x1", "y1", "x2", "y2")):
+                    bx1, by1, bx2, by2 = float(box["x1"]), float(box["y1"]), float(box["x2"]), float(box["y2"])
+                elif "box" in box and len(box["box"]) >= 4:
+                    bx1, by1, bx2, by2 = map(float, box["box"][:4])
+                else:
+                    continue
+            else:
+                bx1, by1, bx2, by2 = map(float, box[:4])
+            x0 = max(0, int(np.floor((bx1 - 6.0) * scale)))
+            y0 = max(0, int(np.floor((by1 - 6.0) * scale)))
+            x1 = min(sw, int(np.ceil((bx2 + 6.0) * scale)))
+            y1 = min(sh, int(np.ceil((by2 + 6.0) * scale)))
+            if x1 > x0 and y1 > y0:
+                mask[y0:y1, x0:x1] = 0
     p0 = cv2.goodFeaturesToTrack(g0, maxCorners=120, qualityLevel=0.01, minDistance=8, mask=mask)
     if p0 is None or len(p0) < 8:
         return unknown("insufficient_static_features")
@@ -153,7 +171,13 @@ def detect_calibration_drift(
     if model is None:
         return unknown("no_consistent_motion")
     inliers = inliers.ravel().astype(bool)
-    if inliers.mean() < 0.5 or np.ptp(src[inliers, 0]) < 0.35 * sw:
+    inlier_pts = src[inliers]
+    n_inl = int(inliers.sum())
+    x_span = float(np.ptp(inlier_pts[:, 0])) if n_inl else 0.0
+    zones = np.clip((inlier_pts[:, 0] / max(sw / 3.0, 1.0)).astype(int), 0, 2) if n_inl else np.empty(0, int)
+    zones_hit = int(sum(int((zones == z).sum()) >= 2 for z in (0, 1, 2)))
+    spread_ok = (zones_hit >= 2 and x_span >= 0.35 * sw) or (n_inl >= 12 and x_span >= 0.35 * sw)
+    if inliers.mean() < 0.5 or n_inl < 8 or not spread_ok:
         return unknown("no_consistent_motion")
     med = float(np.median(np.linalg.norm(dst[inliers] - src[inliers], axis=1))) / max(scale, 1e-3)
     return {
@@ -173,8 +197,12 @@ class DriftMonitor:
         self.flag = False
         self._hits = 0
 
-    def check(self, frame: np.ndarray) -> bool:
-        result = detect_calibration_drift(self.ref_frame, frame)
+    def check(self, frame: np.ndarray, *, boxes: Any = None, camera_mode: str = "static") -> bool:
+        if str(camera_mode).lower() == "moving":
+            self._hits = 0
+            self.flag = False
+            return False
+        result = detect_calibration_drift(self.ref_frame, frame, foreground_boxes=boxes)
         if result["evaluated"]:          # a frame that cannot be judged changes nothing
             self._hits = self._hits + 1 if result["drift_detected"] else 0
             self.flag = self._hits >= 2 or (self.flag and self._hits > 0)
@@ -198,6 +226,34 @@ def reprojection_error_m(H, pixel_pts, world_pts) -> float:
 def save_calibration(path, pixel_pts, world_pts):
     with open(path, "w") as f:
         json.dump({"pixel_pts": pixel_pts, "world_pts": world_pts}, f, indent=2)
+
+
+def load_calibration_metadata(path: str | Any) -> dict[str, Any]:
+    """Load calibration JSON including optional camera intrinsics (``focal_px``, ``fov_deg``, image dims)."""
+    with open(path, encoding="utf-8-sig") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError("Calibration metadata JSON must be an object.")
+    meta: dict[str, Any] = dict(data)
+    raw_f = meta.get("focal_px")
+    if raw_f is not None:
+        try:
+            f_val = float(raw_f)
+            meta["focal_px"] = f_val if (np.isfinite(f_val) and f_val > 0.0) else None
+        except (TypeError, ValueError):
+            meta["focal_px"] = None
+    raw_fov = meta.get("fov_deg")
+    if raw_fov is not None:
+        try:
+            fov_val = float(raw_fov)
+            meta["fov_deg"] = fov_val if (np.isfinite(fov_val) and 1.0 < fov_val < 175.0) else None
+        except (TypeError, ValueError):
+            meta["fov_deg"] = None
+    if meta.get("focal_px") is not None or meta.get("fov_deg") is not None:
+        meta["focal_source"] = "calibration_file"
+    else:
+        meta.setdefault("focal_source", None)
+    return meta
 
 
 def load_homography(path) -> np.ndarray:
@@ -634,7 +690,129 @@ def estimate_frame_roll(gray: np.ndarray, vp_y: float | None = None) -> float:
     return med if abs(med) > 0.022 else 0.0
 
 
-def calibrate_camera_from_tracks(
+def estimate_focal_length_px(
+    tracks: Any,
+    vp_x: float,
+    vp_y: float,
+    img_w: int,
+    img_h: int,
+    *,
+    default_focal_ratio: float = 0.78,
+) -> tuple[float, str]:
+    """Estimate focal length in pixels from orthogonal track-VP cues, or fall back to ``assumed_default``."""
+    w = max(float(img_w), 1.0)
+    h = max(float(img_h), 1.0)
+    default_f = float(default_focal_ratio) * w
+    if tracks is None or len(tracks) == 0 or not {"track_id", "x1", "x2", "y2"}.issubset(tracks.columns):
+        return default_f, "assumed_default"
+
+    cx, cy = 0.5 * w, 0.5 * h
+    min_disp = max(15.0, 0.025 * h)
+    rms_tol = max(8.0, 0.015 * h)
+    lat_lines: list[tuple[np.ndarray, np.ndarray]] = []
+    for _, grp in tracks.groupby("track_id"):
+        if len(grp) < 5:
+            continue
+        if "frame" in grp.columns:
+            grp = grp.sort_values("frame")
+        u = ((grp["x1"] + grp["x2"]) * 0.5).to_numpy(dtype=float)
+        v = grp["y2"].to_numpy(dtype=float)
+        du = float(u[-1] - u[0])
+        dv = float(v[-1] - v[0])
+        disp = float(np.hypot(du, dv))
+        if disp < min_disp or abs(du) < 0.70 * disp:
+            continue
+        pts = np.column_stack([u, v])
+        mean = pts.mean(axis=0)
+        centered = pts - mean
+        _, _, vt = np.linalg.svd(centered, full_matrices=False)
+        d = vt[0] / max(float(np.linalg.norm(vt[0])), 1e-9)
+        if abs(d[0]) < 0.65:
+            continue
+        if d[0] < 0:
+            d = -d
+        perp = np.abs(centered[:, 0] * d[1] - centered[:, 1] * d[0])
+        if float(np.sqrt(np.mean(perp ** 2))) > rms_tol:
+            continue
+        lat_lines.append((mean, d))
+
+    if len(lat_lines) >= 2:
+        vp2_cands: list[tuple[float, float]] = []
+        for i in range(len(lat_lines)):
+            for j in range(i + 1, len(lat_lines)):
+                p1, d1 = lat_lines[i]
+                p2, d2 = lat_lines[j]
+                cross = float(d1[0] * d2[1] - d1[1] * d2[0])
+                if abs(cross) < 0.05:
+                    continue
+                dp = p2 - p1
+                t = float((dp[0] * d2[1] - dp[1] * d2[0]) / cross)
+                pt = p1 + t * d1
+                if not np.isfinite(pt).all():
+                    continue
+                ix, iy = float(pt[0]), float(pt[1])
+                if abs(ix - cx) < 0.35 * w or abs(iy - float(vp_y)) > 0.35 * h:
+                    continue
+                f_sq = -((float(vp_x) - cx) * (ix - cx) + (float(vp_y) - cy) * (iy - cy))
+                if f_sq > (0.30 * w) ** 2:
+                    f_raw = float(np.sqrt(f_sq))
+                    if 0.30 * w <= f_raw <= 2.5 * w:
+                        vp2_cands.append((ix, f_raw))
+        if vp2_cands:
+            f_med = float(np.median([c[1] for c in vp2_cands]))
+            return float(np.clip(f_med, 0.45 * w, 1.8 * w)), "estimated"
+
+    return default_f, "assumed_default"
+
+
+def _resolve_focal_px(
+    tracks: Any,
+    vp_x: float,
+    vp_y: float,
+    img_w: int,
+    img_h: int,
+    *,
+    default_focal_ratio: float = 0.78,
+    calib_meta: dict[str, Any] | None = None,
+    focal_px: float | None = None,
+    fov_deg: float | None = None,
+) -> tuple[float, str]:
+    w = max(float(img_w), 1.0)
+    if focal_px is not None and np.isfinite(focal_px) and float(focal_px) > 0.0:
+        return float(focal_px), "calibration_file"
+    if fov_deg is not None and np.isfinite(fov_deg) and 1.0 < float(fov_deg) < 175.0:
+        return float(0.5 * w / np.tan(np.radians(0.5 * float(fov_deg)))), "calibration_file"
+    if isinstance(calib_meta, dict):
+        meta_f = calib_meta.get("focal_px")
+        if meta_f is not None:
+            try:
+                f_val = float(meta_f)
+                if np.isfinite(f_val) and f_val > 0.0:
+                    w_ref = calib_meta.get("img_w")
+                    if w_ref is not None:
+                        try:
+                            w_ref_f = float(w_ref)
+                            if np.isfinite(w_ref_f) and w_ref_f > 0.0:
+                                f_val = f_val * (w / w_ref_f)
+                        except (TypeError, ValueError):
+                            pass
+                    return f_val, "calibration_file"
+            except (TypeError, ValueError):
+                pass
+        meta_fov = calib_meta.get("fov_deg")
+        if meta_fov is not None:
+            try:
+                fov_val = float(meta_fov)
+                if np.isfinite(fov_val) and 1.0 < fov_val < 175.0:
+                    return float(0.5 * w / np.tan(np.radians(0.5 * fov_val))), "calibration_file"
+            except (TypeError, ValueError):
+                pass
+    return estimate_focal_length_px(
+        tracks, vp_x, vp_y, img_w, img_h, default_focal_ratio=default_focal_ratio,
+    )
+
+
+def calibrate_camera_with_meta(
     tracks: Any,
     vp_x: float,
     vp_y: float,
@@ -642,22 +820,41 @@ def calibrate_camera_from_tracks(
     img_h: int,
     default_focal_ratio: float = 0.78,
     default_h_cam: float = 1.45,
-) -> tuple[float, float, float]:
-    """Infer ``(cam_height_m, vp_y)`` from vehicle heights in the tracks; the focal length is assumed.
-
-    Returns ``(focal_px, cam_height_m, vp_y)`` where ``focal_px`` is always ``default_focal_ratio * img_w``: it
-    cannot be estimated from these tracks, so distances scale with how far the real lens is from that. The
-    identity ``h_px / (v2 - v_h) = H_cls / h_cam`` gives the mounting height independently of it.
-    """
-    focal_px = default_focal_ratio * max(float(img_w), 1.0)
+    *,
+    calib_meta: dict[str, Any] | None = None,
+    focal_px: float | None = None,
+    fov_deg: float | None = None,
+) -> dict[str, Any]:
+    """Infer ``(focal_px, cam_height_m, vp_y, focal_source)`` from calibration metadata and tracks."""
+    resolved_f, focal_source = _resolve_focal_px(
+        tracks,
+        vp_x,
+        vp_y,
+        img_w,
+        img_h,
+        default_focal_ratio=default_focal_ratio,
+        calib_meta=calib_meta,
+        focal_px=focal_px,
+        fov_deg=fov_deg,
+    )
     h_cam = float(default_h_cam)
     refined_vp_y = float(vp_y)
     if tracks is None or len(tracks) == 0 or not {"cls", "x1", "y1", "x2", "y2"}.issubset(tracks.columns):
-        return focal_px, h_cam, refined_vp_y
+        return {
+            "focal_px": resolved_f,
+            "cam_height_m": h_cam,
+            "vp_y": refined_vp_y,
+            "focal_source": focal_source,
+        }
 
     df = tracks[tracks["cls"].isin(VEHICLE_HEIGHT_M)].copy()
     if len(df) < 3:
-        return focal_px, h_cam, refined_vp_y
+        return {
+            "focal_px": resolved_f,
+            "cam_height_m": h_cam,
+            "vp_y": refined_vp_y,
+            "focal_source": focal_source,
+        }
     df = df[
         (df["x1"] > 0.04 * img_w)
         & (df["x2"] < 0.96 * img_w)
@@ -680,7 +877,12 @@ def calibrate_camera_from_tracks(
             keep_ids.append(tid)
         df = df[df["track_id"].isin(keep_ids)]
     if len(df) < 5:
-        return focal_px, h_cam, refined_vp_y
+        return {
+            "focal_px": resolved_f,
+            "cam_height_m": h_cam,
+            "vp_y": refined_vp_y,
+            "focal_source": focal_source,
+        }
 
     bh = (df["y2"] - df["y1"]).to_numpy(dtype=float)
     v2 = df["y2"].to_numpy(dtype=float)
@@ -755,7 +957,44 @@ def calibrate_camera_from_tracks(
                 h_cam = float(np.clip(med_raw, 1.20, 8.0))
             break
 
-    return focal_px, h_cam, refined_vp_y
+    return {
+        "focal_px": resolved_f,
+        "cam_height_m": h_cam,
+        "vp_y": refined_vp_y,
+        "focal_source": focal_source,
+    }
+
+
+def calibrate_camera_from_tracks(
+    tracks: Any,
+    vp_x: float,
+    vp_y: float,
+    img_w: int,
+    img_h: int,
+    default_focal_ratio: float = 0.78,
+    default_h_cam: float = 1.45,
+    *,
+    calib_meta: dict[str, Any] | None = None,
+    focal_px: float | None = None,
+    fov_deg: float | None = None,
+    return_meta: bool = False,
+) -> tuple[float, float, float] | tuple[float, float, float, dict[str, Any]]:
+    """Infer ``(focal_px, cam_height_m, vp_y)`` from calibration metadata and vehicle heights in tracks."""
+    res = calibrate_camera_with_meta(
+        tracks,
+        vp_x,
+        vp_y,
+        img_w,
+        img_h,
+        default_focal_ratio=default_focal_ratio,
+        default_h_cam=default_h_cam,
+        calib_meta=calib_meta,
+        focal_px=focal_px,
+        fov_deg=fov_deg,
+    )
+    if return_meta:
+        return res["focal_px"], res["cam_height_m"], res["vp_y"], {"focal_source": res["focal_source"]}
+    return res["focal_px"], res["cam_height_m"], res["vp_y"]
 
 
 def _trapezoid_homography_from_vp(vp_x: float, vp_y: float, img_w: int, img_h: int) -> np.ndarray:
@@ -843,6 +1082,11 @@ def auto_estimate_homography(
     img_h: int = 720,
     n_samples: int = 8,
     active_area: tuple[int, int, int, int] | None = None,
+    *,
+    calib_meta: dict[str, Any] | None = None,
+    focal_px: float | None = None,
+    fov_deg: float | None = None,
+    info: dict[str, Any] | None = None,
 ) -> np.ndarray:
     """Estimate road perspective homography from lane lines and/or track convergence + vehicle heights.
 
@@ -872,14 +1116,42 @@ def auto_estimate_homography(
         vps.append((float(vp_foe[0]), float(vp_foe[1]), w_foe))
 
     if not vps:
+        if info is not None:
+            meta = calibrate_camera_with_meta(
+                tracks,
+                0.5 * img_w,
+                0.36 * img_h,
+                img_w,
+                img_h,
+                calib_meta=calib_meta,
+                focal_px=focal_px,
+                fov_deg=fov_deg,
+            )
+            info["focal_source"] = meta["focal_source"]
+            info["focal_px"] = meta["focal_px"]
         return default_homography(img_w, img_h)
 
     tot_w = sum(v[2] for v in vps)
     vp_x = sum(v[0] * v[2] for v in vps) / max(tot_w, 1e-6)
     vp_y = sum(v[1] * v[2] for v in vps) / max(tot_w, 1e-6)
 
-    focal_px, h_cam, vp_y = calibrate_camera_from_tracks(tracks, vp_x, vp_y, img_w, img_h)
-    return pinhole_homography(img_w, img_h, vp_x, vp_y, focal_px=focal_px, cam_height_m=h_cam)
+    meta = calibrate_camera_with_meta(
+        tracks,
+        vp_x,
+        vp_y,
+        img_w,
+        img_h,
+        calib_meta=calib_meta,
+        focal_px=focal_px,
+        fov_deg=fov_deg,
+    )
+    focal_resolved = float(meta["focal_px"])
+    h_cam = float(meta["cam_height_m"])
+    vp_y = float(meta["vp_y"])
+    if info is not None:
+        info["focal_source"] = meta["focal_source"]
+        info["focal_px"] = focal_resolved
+    return pinhole_homography(img_w, img_h, vp_x, vp_y, focal_px=focal_resolved, cam_height_m=h_cam)
 
 
 # --------------------------------------------------------------------------- optional monocular depth anchor

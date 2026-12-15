@@ -1,7 +1,7 @@
 // Compare view — compares all real analyzed videos side by side (no synthetic SUMO placeholders).
 import { compare, fmtInt, isRealVideoMode, dataSource, loadVideoIntoStudio } from "../data.js";
 import { render, stackedRisk, barList, chartColors as C } from "../charts.js";
-import { pageHead, kpis, chartPanel, sectionHead, callout, esc, enhanceTable, cleanDisplayName, showToast } from "./ui.js";
+import { pageHead, kpis, chartPanel, sectionHead, callout, esc, enhanceTable, cleanDisplayName, showToast, disclosurePanel, bindDisclosureCharts } from "./ui.js";
 
 export async function renderCompare(root) {
   const seq = root.dataset.renderSeq;
@@ -135,16 +135,28 @@ export async function renderCompare(root) {
       </table></div>
     </section>`;
 
+  const shareDisclosure = shareChart
+    ? disclosurePanel({
+        id: "compare-share-disclosure",
+        title: "High-Risk Share Breakdown",
+        subtitle: "Percentage of flagged events in each video classified as high risk.",
+        badge: share.length ? `Top: ${share[0].name} (${share[0].share}%)` : "Breakdown",
+        open: false,
+        bodyHtml: shareChart.html,
+      })
+    : "";
+
   root.innerHTML =
     pageHead("Video Audit Compare", "Side-by-side surrogate safety comparison across real analyzed traffic videos.") +
     (loadFailed ? `<p class="caption" role="status">Could not load the analysis list; showing the current clip only.</p>` : "") +
     activeBanner +
     kpis(kpiItems, 0) +
-    (shareChart ? `<div class="grid c32">${stacked.html}${shareChart.html}</div>` : stacked.html) +
-    table;
+    stacked.html +
+    table +
+    shareDisclosure;
 
   stacked.mount(root, render);
-  shareChart?.mount(root, render);
+  if (shareChart) bindDisclosureCharts(root, [shareChart], render);
 
   const tbl = root.querySelector("table.data");
   enhanceTable(tbl);

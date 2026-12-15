@@ -108,66 +108,76 @@ function buildNav() {
       .map((v) => `<a href="#/${v.id}" data-id="${v.id}">${v.shortLabel}</a>`)
       .join("");
     const toolLinks = VIEWS.filter((v) => v.inToolsMenu)
-      .map((v) => `<a href="#/${v.id}" data-id="${v.id}" role="menuitem">${icon(v.icon)}<span>${v.label}</span></a>`)
+      .map((v) => `<a href="#/${v.id}" data-id="${v.id}">${icon(v.icon)}<span>${v.label}</span></a>`)
       .join("");
+    const hasPopover = typeof HTMLElement !== "undefined" && Object.hasOwn(HTMLElement.prototype, "popover");
     navTopEl.innerHTML = `${primaryLinks}
       <div class="top-more-wrap" id="top-more-wrap">
-        <button type="button" class="top-more-btn" id="top-more-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="top-more-menu">
+        <button type="button" class="top-more-btn" id="top-more-btn" popovertarget="top-more-menu" aria-expanded="false" aria-controls="top-more-menu">
           <span>More Views</span>
           <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
         </button>
-        <div class="top-more-menu" id="top-more-menu" role="menu" hidden>${toolLinks}</div>
+        <div class="top-more-menu" id="top-more-menu" popover="auto" aria-label="Additional views"${hasPopover ? "" : " hidden"}>${toolLinks}</div>
       </div>`;
 
     const wrap = navTopEl.querySelector("#top-more-wrap");
     const btn = navTopEl.querySelector("#top-more-btn");
     const menu = navTopEl.querySelector("#top-more-menu");
+
+    const positionFallback = () => {
+      if (!btn || !menu) return;
+      if (typeof CSS !== "undefined" && CSS.supports?.("position-area", "block-end")) return;
+      const bRect = btn.getBoundingClientRect();
+      const mRect = menu.getBoundingClientRect();
+      const top = Math.min(window.innerHeight - mRect.height - 8, bRect.bottom + 8);
+      const left = Math.max(8, Math.min(window.innerWidth - mRect.width - 8, bRect.right - mRect.width));
+      menu.style.position = "fixed";
+      menu.style.margin = "0";
+      menu.style.inset = "auto";
+      menu.style.top = `${Math.max(8, top)}px`;
+      menu.style.left = `${left}px`;
+    };
+
     const closeMore = (restoreFocus = false) => {
-      if (!menu || menu.hidden) return;
-      menu.hidden = true;
-      wrap?.classList.remove("open");
-      btn?.setAttribute("aria-expanded", "false");
+      if (!menu) return;
+      if (hasPopover && typeof menu.hidePopover === "function") {
+        try { if (menu.matches(":popover-open")) menu.hidePopover(); } catch { /* ignore */ }
+      } else if (!menu.hidden) {
+        menu.hidden = true;
+        wrap?.classList.remove("open");
+        btn?.setAttribute("aria-expanded", "false");
+      }
       if (restoreFocus) btn?.focus();
     };
-    const openMore = () => {
-      if (!menu) return;
-      menu.hidden = false;
-      wrap?.classList.add("open");
-      btn?.setAttribute("aria-expanded", "true");
-    };
-    btn?.addEventListener("click", (e) => {
-      e.stopPropagation();
-      if (menu.hidden) openMore();
-      else closeMore(false);
-    });
-    btn?.addEventListener("keydown", (e) => {
-      if (e.key === "ArrowDown" || e.key === "Enter" || e.key === " ") {
-        if (menu.hidden) {
-          e.preventDefault();
-          openMore();
-          menu.querySelector("a")?.focus();
-        }
-      }
-    });
+
+    if (hasPopover && menu) {
+      menu.addEventListener("toggle", (e) => {
+        const isOpen = e.newState === "open";
+        wrap?.classList.toggle("open", isOpen);
+        btn?.setAttribute("aria-expanded", String(isOpen));
+        if (isOpen) positionFallback();
+      });
+    } else if (menu) {
+      btn?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const willOpen = menu.hidden;
+        menu.hidden = !willOpen;
+        wrap?.classList.toggle("open", willOpen);
+        btn?.setAttribute("aria-expanded", String(willOpen));
+      });
+      document.addEventListener("click", (e) => {
+        if (wrap && !wrap.contains(e.target)) closeMore(false);
+      });
+    }
+
     menu?.addEventListener("keydown", (e) => {
-      const items = [...menu.querySelectorAll("a")];
-      const idx = items.indexOf(document.activeElement);
-      if (e.key === "ArrowDown") {
-        e.preventDefault();
-        items[(idx + 1) % items.length]?.focus();
-      } else if (e.key === "ArrowUp") {
-        e.preventDefault();
-        items[(idx - 1 + items.length) % items.length]?.focus();
-      } else if (e.key === "Escape") {
+      if (e.key === "Escape") {
         e.preventDefault();
         closeMore(true);
       }
     });
     menu?.addEventListener("click", (e) => {
       if (e.target.closest("a")) closeMore(false);
-    });
-    document.addEventListener("click", (e) => {
-      if (wrap && !wrap.contains(e.target)) closeMore(false);
     });
   }
 
@@ -330,6 +340,7 @@ function renderCurrent() {
     stopLiveStream({ silent: true });
   }
   activeViewId = v.id;
+  document.title = `${v.label} | Traffic Conflict AI`;
   setActiveNav(v.id);
   syncTopbar(v);
   disposeAll(viewEl);

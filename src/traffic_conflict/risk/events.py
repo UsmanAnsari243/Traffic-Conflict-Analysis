@@ -34,6 +34,9 @@ def extract_events(f: pd.DataFrame, risk_col: str = "risk", threshold: float | N
     min_ttc = hot.groupby("event_no")["ttc"].min().rename("min_ttc")
     n_steps = hot.groupby("event_no").size().rename("n_steps")
     ev = ev.join(span, on="event_no").join(min_ttc, on="event_no").join(n_steps, on="event_no")
+    if "risk_model" in hot.columns:
+        risk_model_peak = hot.groupby("event_no")["risk_model"].max().rename("risk_model_peak")
+        ev = ev.join(risk_model_peak, on="event_no")
     keep = ev.n_steps >= min_steps
     if keep_if_peak is not None:
         keep |= ev[risk_col] >= keep_if_peak

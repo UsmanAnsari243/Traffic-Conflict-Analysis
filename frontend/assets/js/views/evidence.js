@@ -2,7 +2,7 @@
 // plus active Real Video Audit calibration, uncertainty, and SHAP driver evidence when loaded into Studio.
 import { evidence, isRealVideoMode, dataSource, calibrationDiagnostics, notEvaluatedReason } from "../data.js";
 import { render, barList } from "../charts.js";
-import { pageHead, callout, kpis, chartPanel, sectionHead, pill, esc, enhanceTable, cleanDisplayName, apiRequest, setButtonBusy, showToast } from "./ui.js";
+import { pageHead, callout, kpis, chartPanel, sectionHead, pill, esc, enhanceTable, cleanDisplayName, apiRequest, setButtonBusy, showToast, disclosurePanel, bindDisclosureCharts } from "./ui.js";
 
 const pct = (v) => (v == null ? "—" : `${Math.round(v * 100)}%`);
 const short = (m) =>
@@ -188,9 +188,31 @@ export function renderEvidence(root) {
       <div class="table-wrap"><table class="data" aria-label="Per-topology model evaluation breakdown"><thead><tr><th>Topology / Scenario</th><th class="num">PR-AUC</th><th class="num">Recall</th><th class="num">F1</th><th>Provenance</th></tr></thead><tbody>${topoRows}</tbody></table></div>
     </section>` : "";
 
+  const diagCharts = [caught, alarms, cal, ablPanel, shap].filter(Boolean);
+  const chartsDisclosure = disclosurePanel({
+    id: "evidence-charts-disclosure",
+    title: "Held-Out Diagnostic Charts (Calibration, Ablation, Global SHAP)",
+    subtitle: "Event recall, false-alarm rate, predicted risk calibration bands, feature ablation & global TreeSHAP.",
+    badge: `${diagCharts.length} diagnostic chart${diagCharts.length === 1 ? "" : "s"}`,
+    open: false,
+    bodyHtml:
+      `<div class="grid c2">${caught.html}${alarms.html}</div>` +
+      `<div class="grid c2">${cal.html}${ablPanel ? ablPanel.html : ""}</div>` +
+      (shap ? shap.html : ""),
+  });
+
+  const provenanceDisclosure = disclosurePanel({
+    id: "evidence-provenance-disclosure",
+    title: "Per-Topology Breakdown & Evaluation Provenance",
+    subtitle: "Disaggregated per-scenario PR-AUC/recall/F1, SHA-256 export provenance & synthetic scope limits.",
+    badge: provenanceMatched ? "MATCHED AT EXPORT" : "UNVERIFIED",
+    open: false,
+    bodyHtml: topoTable + provenancePanel + limits,
+  });
+
   const computePanel = `
     <section class="panel pad-lg" id="compute-registry-panel" style="margin-top:20px">
-      ${sectionHead("Local Hardware, Compute Profiles & Model Registry", "Runtime environment probe, SQLite model registry & Google Colab training bundle generator.")}
+      ${sectionHead("Active Model Registry & Compute Profiles", "SQLite model activation plus expandable local hardware probe & Google Colab GPU bundle generator.")}
       <div id="compute-hw-slot"><p class="caption">Loading hardware &amp; model registry…</p></div>
     </section>
   `;
@@ -199,11 +221,12 @@ export function renderEvidence(root) {
     pageHead("Models, Evidence & Compute", sub) +
     realSectionHtml +
     kpis(kpiItems, 0) +
-    `<div class="grid c2">${caught.html}${alarms.html}</div>` +
-    `<div class="grid c2">${cal.html}${ablPanel ? ablPanel.html : ""}</div>` +
-    modelTable + topoTable + (shap ? shap.html : "") + provenancePanel + computePanel + limits;
+    modelTable +
+    computePanel +
+    chartsDisclosure +
+    provenanceDisclosure;
 
-  [caught, alarms, cal, ablPanel, shap].forEach((c) => c && c.mount(root, render));
+  bindDisclosureCharts(root, diagCharts, render);
   root.querySelectorAll("table.data").forEach((t) => enhanceTable(t));
 
   async function loadComputeAndRegistry() {
@@ -217,16 +240,19 @@ export function renderEvidence(root) {
       const hw = hwR.hardware || {};
       const prof = hwR.active_profile || {};
       const mods = modR.models || [];
-      slot.innerHTML = `
+      const hwBadge = hw.cuda_available ? `${hw.gpu_name || "CUDA GPU"}` : "CPU-Only · Colab Optional";
+      const hwGridHtml = `
         <div class="diag-grid" style="margin-bottom:14px">
           <div class="diag-card"><div class="diag-lbl">CPU / Threads</div><div class="diag-val">${esc(hw.cpu_logical ?? "—")} logical</div><div class="diag-sub">${esc(hw.processor || "CPU")}</div></div>
           <div class="diag-card"><div class="diag-lbl">System Memory</div><div class="diag-val num">${esc(hw.ram_total_gb ?? "—")} GB</div><div class="diag-sub">${esc(hw.ram_available_gb ?? "—")} GB free | Disk ${esc(hw.disk_free_gb ?? "—")} GB</div></div>
           <div class="diag-card"><div class="diag-lbl">CUDA GPU</div><div class="diag-val">${hw.cuda_available ? esc(hw.gpu_name) : "None (CPU-Only)"}</div><div class="diag-sub">${hw.cuda_available ? `${hw.vram_gb} GB VRAM` : "Lightweight/Balanced recommended"}</div></div>
-          <div class="diag-card"><div class="diag-lbl">Active Profile</div><div class="diag-val">${esc(prof.name || "Balanced")}</div><div class="diag-sub">imgsz=${esc(prof.imgsz)} | stride=${esc(prof.frame_stride)}</div></div>
+          <div class="diag-card"><div class="diag-lbl">Active Profile</div><div class="diag-val">${esc(prof.name || "Balanced")}</div><div class="diag-sub">imgsz=${esc(prof.imgsz ?? "—")} | stride=${esc(prof.frame_stride ?? "—")}</div></div>
           <div class="diag-card"><div class="diag-lbl">Colab Offload</div><div class="diag-val">Optional</div><div class="diag-sub"><button type="button" class="btn btn-secondary btn-sm" id="colab-bundle-btn">Prepare Colab Job Spec</button></div></div>
         </div>
-        <div id="colab-bundle-msg" class="caption" role="status" style="margin-bottom:10px"></div>
-        <div class="table-wrap"><table class="data" aria-label="Registered machine learning and detector models">
+        <div id="colab-bundle-msg" class="caption" role="status" style="margin-bottom:4px"></div>`;
+
+      slot.innerHTML = `
+        <div class="table-wrap" style="margin-bottom:16px"><table class="data" aria-label="Registered machine learning and detector models">
           <thead><tr><th>Model ID</th><th>Type</th><th>Version</th><th>Backend</th><th>Provenance</th><th>Status</th><th>SHA-256</th><th>Action</th></tr></thead>
           <tbody>
             ${mods.map((m) => `
@@ -243,6 +269,15 @@ export function renderEvidence(root) {
             `).join("") || `<tr><td colspan="8">No registered models.</td></tr>`}
           </tbody>
         </table></div>
+        ${disclosurePanel({
+          id: "colab-offload-disclosure",
+          title: "Hardware Probe & Colab GPU Offload",
+          subtitle: "Inspect local CPU/RAM/GPU capabilities and prepare a resumable Colab job manifest.",
+          badge: esc(hwBadge),
+          open: false,
+          cls: "colab-offload-panel",
+          bodyHtml: hwGridHtml,
+        })}
       `;
 
       const cbBtn = slot.querySelector("#colab-bundle-btn");
