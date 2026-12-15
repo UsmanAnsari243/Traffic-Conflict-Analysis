@@ -200,9 +200,9 @@ export function renderEvents(root) {
     const tStart = e.t_start ?? Math.max(0, (e.t_peak ?? 0) - 0.5);
     const tEnd = e.t_end ?? ((e.t_peak ?? 0) + 0.5);
     const baseTraj = Array.isArray(e.trajectory_window) && e.trajectory_window.length ? e.trajectory_window : traj;
-    const windowTraj = baseTraj.filter((p) => p.t >= tStart - 3.5 && p.t <= tEnd + 3.5);
+    const windowTraj = baseTraj.filter((p) => p.t != null && p.t >= tStart - 3.5 && p.t <= tEnd + 3.5);
     const pairTraj = windowTraj.filter((p) => p.track_id == a || p.track_id == b);
-    const otherTraj = traj.filter((p) => p.t >= tStart - 3.5 && p.t <= tEnd + 3.5 && p.track_id != a && p.track_id != b);
+    const otherTraj = traj.filter((p) => p.t != null && p.t >= tStart - 3.5 && p.t <= tEnd + 3.5 && p.track_id != a && p.track_id != b);
     const trajA = pairTraj.filter((p) => p.track_id == a).sort((x, y) => x.t - y.t);
     const trajB = pairTraj.filter((p) => p.track_id == b).sort((x, y) => x.t - y.t);
 
@@ -251,7 +251,7 @@ export function renderEvents(root) {
           yAxis: { type: "value", name: "km/h", nameTextStyle: { color: C.muted, fontSize: 11.5, fontFamily: chartFont }, min: 0, axisLine: { show: false }, axisTick: { show: false }, axisLabel: { color: C.muted, fontSize: 11.5, fontFamily: chartFont }, splitLine: { lineStyle: { color: C.grid, type: "dashed" } } },
           series: [
             {
-              name: aLbl, type: "line", data: trajA.map((p) => [p.t, +(p.speed * 3.6).toFixed(1)]), showSymbol: false,
+              name: aLbl, type: "line", data: trajA.filter((p) => p.speed != null).map((p) => [p.t, +(p.speed * 3.6).toFixed(1)]), showSymbol: false,
               lineStyle: { color: C.accent, width: 2.2 }, itemStyle: { color: C.accent }, z: 2,
               ...(tStart != null ? {
                 markArea: {
@@ -261,7 +261,7 @@ export function renderEvents(root) {
                 },
               } : {}),
             },
-            { name: bLbl, type: "line", data: trajB.map((p) => [p.t, +(p.speed * 3.6).toFixed(1)]), showSymbol: false, lineStyle: { color: C.high, width: 2.2 }, itemStyle: { color: C.high }, z: 2 },
+            { name: bLbl, type: "line", data: trajB.filter((p) => p.speed != null).map((p) => [p.t, +(p.speed * 3.6).toFixed(1)]), showSymbol: false, lineStyle: { color: C.high, width: 2.2 }, itemStyle: { color: C.high }, z: 2 },
           ],
         },
       });

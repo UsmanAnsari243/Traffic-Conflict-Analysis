@@ -278,49 +278,30 @@ def _load_disk_artifacts(job_id: str) -> tuple[pd.DataFrame | None, pd.DataFrame
 
 
 def _build_traj_from_report_bev(report: dict[str, Any]) -> list[dict[str, Any]]:
-    """Synthesize time-stamped trajectory points from `report['bev_map']['tracks']` when CSV is unavailable."""
-    bev = report.get("bev_map") or {}
-    tracks = bev.get("tracks") or []
-    dur = _rnd(report.get("video_duration_s"), 2)
-    mean_spd_kmh = _rnd(((report.get("traffic_analytics") or {}).get("speeds_kmh") or {}).get("mean"), 2)
-    default_spd_ms = max(0.0, mean_spd_kmh / 3.6) if mean_spd_kmh is not None else None
-    if dur is None or dur <= 0:
-        return []
+    """Time-stamped points from `report['bev_map']['tracks']` when the trajectory CSV is unavailable.
 
+    A track without recorded point times is left out: spreading its points over the clip would invent them.
+    """
     traj_rows: list[dict[str, Any]] = []
-    for tr in tracks:
+    for tr in (report.get("bev_map") or {}).get("tracks") or []:
         tid = tr.get("id", 0)
         try:
             tid_val: int | str = int(tid)
         except (TypeError, ValueError):
             tid_val = str(tid)
-        pts = tr.get("points") or []
-        n_pts = len(pts)
-        if not n_pts:
-            continue
-        for idx, pt in enumerate(pts):
+        prev = None
+        for pt, t in zip(tr.get("points") or [], tr.get("times") or []):
             if not isinstance(pt, (list, tuple)) or len(pt) < 2:
                 continue
-            t_est = round((idx / max(n_pts - 1, 1)) * dur, 2) if n_pts > 1 else 0.0
-            x_val = _rnd(pt[0], 2)
-            y_val = _rnd(pt[1], 2)
-            if x_val is None or y_val is None:
+            x_val, y_val, t_val = _rnd(pt[0], 2), _rnd(pt[1], 2), _rnd(t, 2)
+            if x_val is None or y_val is None or t_val is None:
                 continue
-            if idx > 0 and n_pts > 1:
-                dt = max(dur / max(n_pts - 1, 1), 0.05)
-                prev_x = _rnd(pts[idx - 1][0], 2)
-                prev_y = _rnd(pts[idx - 1][1], 2)
-                spd = min(45.0, math.hypot(x_val - prev_x, y_val - prev_y) / dt) if prev_x is not None and prev_y is not None else default_spd_ms
-            else:
-                spd = default_spd_ms
-            traj_rows.append({
-                "t": t_est,
-                "track_id": tid_val,
-                "x": x_val,
-                "y": y_val,
-                "speed": round(float(spd), 3) if spd is not None else None,
-                "cls": str(tr.get("cls") or "car"),
-            })
+            spd = None
+            if prev and t_val > prev[2]:
+                spd = round(math.hypot(x_val - prev[0], y_val - prev[1]) / (t_val - prev[2]), 3)
+            prev = (x_val, y_val, t_val)
+            traj_rows.append({"t": t_val, "track_id": tid_val, "x": x_val, "y": y_val, "speed": spd,
+                              "cls": str(tr.get("cls") or "car")})
     return traj_rows
 
 
@@ -520,25 +501,6 @@ def convert_video_report_to_studio_dashboard(
             p for p in traj_samples
             if (p["track_id"] in (track_a, track_b)) and (t_start - 3.5 <= p["t"] <= t_end + 3.5)
         ]
-        if not traj_window:
-            for tr in bev_tracks:
-                if tr.get("id") in (track_a, track_b):
-                    pts = tr.get("points") or []
-                    for p_i, pt in enumerate(pts):
-                        if not isinstance(pt, (list, tuple)) or len(pt) < 2:
-                            continue
-                        px = _rnd(pt[0], 2)
-                        py = _rnd(pt[1], 2)
-                        if px is None or py is None:
-                            continue
-                        traj_window.append({
-                            "t": round(t_start + (p_i / max(len(pts) - 1, 1)) * max(t_end - t_start, 1.0), 2),
-                            "track_id": tr.get("id"),
-                            "x": px,
-                            "y": py,
-                            "speed": closing_speed_ms,
-                        })
-
         # Distance-scaled uncertainty & measurement confidence
         raw_ev_unc = _rnd(ev.get("uncertainty_m", csv_row.get("uncertainty_m", csv_row.get("distance_sigma_m"))), 2)
         ev_unc_m = raw_ev_unc if raw_ev_unc is not None else base_unc_m

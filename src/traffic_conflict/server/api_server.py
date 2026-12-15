@@ -941,8 +941,11 @@ def _build_bev_map(traj: pd.DataFrame, events: pd.DataFrame, pairs: pd.DataFrame
         pts = grp[["x", "y"]].to_numpy(dtype=float)
         step = max(1, len(pts) // 45)
         sampled = [[round(float(x), 2), round(float(y), 2)] for x, y in pts[::step]]
+        ts = grp["t"].to_numpy(dtype=float)
+        times = [round(float(t), 2) for t in ts[::step]]
         if len(pts) > 1 and sampled[-1] != [round(float(pts[-1, 0]), 2), round(float(pts[-1, 1]), 2)]:
             sampled.append([round(float(pts[-1, 0]), 2), round(float(pts[-1, 1]), 2)])
+            times.append(round(float(ts[-1]), 2))
         tracks_out.append({
             "id": tid_i,
             "label": _label(tid_i),
@@ -950,6 +953,7 @@ def _build_bev_map(traj: pd.DataFrame, events: pd.DataFrame, pairs: pd.DataFrame
             "is_ego": tid_i == EGO_TRACK_ID,
             "peak_risk": round(risk_by_tid.get(tid_i, 0.0), 1),
             "points": sampled,
+            "times": times,
         })
 
     pins = []

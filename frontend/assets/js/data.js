@@ -294,35 +294,26 @@ export function convertVideoReportToStudioDashboard(report, baselineDashboard = 
   const calibDiag = computeCalibrationDiagnostics(report);
   const baseUncM = Number(calibDiag.baseline_uncertainty_m);
 
-  // Synthesize time-stamped trajectory points from report.bev_map.tracks
+  // Trajectory points from report.bev_map.tracks. A point without a recorded time keeps t = null and no speed.
   const bevTracks = report.bev_map?.tracks || [];
-  const meanSpdKmh = report.traffic_analytics?.speeds_kmh?.mean;
-  const defaultSpdMs = meanSpdKmh != null && Number.isFinite(Number(meanSpdKmh))
-    ? Math.max(0, Number(meanSpdKmh) / 3.6) : null;
-  const dur = Math.max(durationS, 1.0);
 
   const trajSamples = [];
   const tracksById = new Map();
   bevTracks.forEach((tr) => {
     const tid = tr.id ?? 0;
     const pts = Array.isArray(tr.points) ? tr.points : [];
-    const nPts = pts.length;
-    if (!nPts) return;
+    if (!pts.length) return;
     const list = [];
+    let prev = null;
     pts.forEach((pt, idx) => {
       if (!Array.isArray(pt) || pt.length < 2) return;
-      const tEst = nPts > 1 ? _rnd((idx / (nPts - 1)) * dur, 2) : null;
       const xVal = _rnd(pt[0], 2);
       const yVal = _rnd(pt[1], 2);
       if (xVal == null || yVal == null) return;
-      let spd = defaultSpdMs;
-      if (idx > 0 && nPts > 1 && tEst != null) {
-        const dt = Math.max(dur / (nPts - 1), 0.05);
-        const dx = xVal - (_rnd(pts[idx - 1][0], 2) ?? 0);
-        const dy = yVal - (_rnd(pts[idx - 1][1], 2) ?? 0);
-        spd = Math.min(45, Math.hypot(dx, dy) / dt);
-      }
-      const sample = { t: tEst, track_id: tid, x: xVal, y: yVal, speed: _rnd(spd, 3), cls: tr.cls ? String(tr.cls) : "unknown" };
+      const t = _rnd(tr.times?.[idx], 2);
+      const spd = prev && t != null && t > prev.t ? Math.hypot(xVal - prev.x, yVal - prev.y) / (t - prev.t) : null;
+      if (t != null) prev = { x: xVal, y: yVal, t };
+      const sample = { t, track_id: tid, x: xVal, y: yVal, speed: _rnd(spd, 3), cls: tr.cls ? String(tr.cls) : "unknown" };
       trajSamples.push(sample);
       list.push(sample);
     });
@@ -387,7 +378,7 @@ export function convertVideoReportToStudioDashboard(report, baselineDashboard = 
     const primFac = Object.keys(facDict).sort((a, b) => facDict[b] - facDict[a])[0] || null;
 
     const trajWindow = trajSamples.filter(
-      (p) => (p.track_id === trackA || p.track_id === trackB) && p.t >= tStart - 3.5 && p.t <= tEnd + 3.5
+      (p) => (p.track_id === trackA || p.track_id === trackB) && p.t != null && p.t >= tStart - 3.5 && p.t <= tEnd + 3.5
     );
 
     const evUncM = _rnd(ev.uncertainty_m, 2) ?? (Number.isFinite(baseUncM) && baseUncM > 0 ? baseUncM : null);
