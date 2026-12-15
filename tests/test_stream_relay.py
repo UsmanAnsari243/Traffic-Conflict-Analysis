@@ -157,6 +157,53 @@ def test_a_redirect_is_not_followed(owner, clip):
     assert frames(f"http://127.0.0.1:{front}/go.avi") == 0 and reached == []
 
 
+def test_http_redirect_with_video_signature_is_still_refused(owner, clip):
+    target_hits = []
+    tcp_connections = []
+
+    class _TargetHandler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            target_hits.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Type", "video/x-msvideo")
+            self.send_header("Content-Length", str(len(clip)))
+            self.end_headers()
+            try:
+                self.wfile.write(clip)
+            except OSError:
+                pass
+
+    class _CountingServer(ThreadingHTTPServer):
+        def get_request(self):
+            conn, addr = super().get_request()
+            tcp_connections.append(addr)
+            return conn, addr
+
+    target_srv = _CountingServer(("127.0.0.1", 0), _TargetHandler)
+    threading.Thread(target=target_srv.serve_forever, daemon=True).start()
+    target_port = target_srv.server_address[1]
+
+    video_sig = b"\x00\x00\x00\x18ftypisom" + b"\x00" * 64
+    assert stream_relay._looks_like_video(video_sig)
+    front_port, front_hits = serve(
+        lambda p: (302, {"Location": f"http://127.0.0.1:{target_port}/stream"}, video_sig)
+    )
+
+    cap = stream_relay.open_capture(f"http://127.0.0.1:{front_port}/go.mp4", marked=True)
+    try:
+        assert front_hits
+        assert not cap.isOpened()
+        assert cap.refused == "The camera tried to redirect the stream; redirects are not followed"
+        assert tcp_connections == [] and target_hits == []
+    finally:
+        cap.release()
+        target_srv.shutdown()
+        target_srv.server_close()
+
+
 @pytest.mark.parametrize("content_type", ["application/vnd.apple.mpegurl", "video/mp4", "multipart/x-mixed-replace", "image/jpeg"])
 def test_a_playlist_cannot_send_the_decoder_elsewhere(owner, content_type):
     target, reached = serve(lambda p: (200, {}, b"x"))
@@ -241,6 +288,7 @@ def rtsp_camera(listener, scan):
                         packet = (struct.pack("!BBHII", 0x80, 0x80 | 26, n, n * 9000, 7)
                                   + struct.pack("!BBHBBBB", 0, 0, 0, 1, 75, 8, 6) + scan)
                         conn.sendall(b"$\x00" + struct.pack("!H", len(packet)) + packet)
+                elif method == "TEARDOWN":
                     return
         except OSError:
             return
@@ -262,6 +310,29 @@ def test_an_rtsp_redirect_is_not_followed(owner):
         second.accept()
     first.close()
     second.close()
+
+
+def test_an_rtsp_redirect_method_is_refused(owner):
+    second = socket.create_server(("127.0.0.1", 0))
+    port, first = rtsp_server(
+        f"REDIRECT rtsp://127.0.0.1:{second.getsockname()[1]}/x RTSP/1.0\r\nCSeq: 1\r\n"
+        f"Location: rtsp://127.0.0.1:{second.getsockname()[1]}/x\r\n\r\n".encode()
+    )
+    relay = stream_relay.StreamRelay(f"rtsp://127.0.0.1:{port}/s", ["127.0.0.1"])
+    try:
+        parsed = stream_relay.urllib.parse.urlparse(relay.url)
+        with socket.create_connection((parsed.hostname, parsed.port), timeout=3) as client:
+            client.sendall(f"OPTIONS rtsp://127.0.0.1:{port}/s RTSP/1.0\r\nCSeq: 1\r\n\r\n".encode())
+            try:
+                received = client.recv(4096)
+            except ConnectionResetError:
+                received = b""
+        assert received == b""
+        assert relay.refused == "The camera tried to redirect the stream; redirects are not followed"
+    finally:
+        relay.close()
+        first.close()
+        second.close()
 
 
 def test_a_refused_address_is_never_connected(monkeypatch):

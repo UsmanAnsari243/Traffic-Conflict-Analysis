@@ -437,6 +437,7 @@ class CameraSession:
         stride = max(1, int(compute.get("frame_stride", 1)))
         fps_est = float(self._source_fps if self._source_fps > 1.0 else (getattr(detector, "current_fps", 25.0) or 25.0))
         prev_proc_ts: float | None = None
+        next_drift_frame = 150
 
         while not self._stop_event.is_set() or not self._frame_q.empty():
             try:
@@ -454,8 +455,10 @@ class CameraSession:
                 continue
             if self._drift is None:
                 self._drift = DriftMonitor(frame)
-            elif f_idx % 150 == 0:
+                next_drift_frame = ((f_idx // 150) + 1) * 150
+            elif f_idx >= next_drift_frame:
                 drifted = self._drift.check(frame)
+                next_drift_frame = ((f_idx // 150) + 1) * 150
                 with self._lock:
                     self.status["calibration_drift"] = drifted
 

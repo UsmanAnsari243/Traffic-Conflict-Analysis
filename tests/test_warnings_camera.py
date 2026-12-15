@@ -1,14 +1,23 @@
 """Tests for trajectory prediction, stateful warning lifecycle, and multi-camera isolation."""
+import queue
 import time
 
 import cv2
 import numpy as np
 import pytest
 
-from traffic_conflict.pipeline.camera_manager import CameraLimitError, CameraManager, as_offline
+from traffic_conflict.pipeline import camera_manager as cm
+from traffic_conflict.pipeline.camera_manager import (
+    CameraLimitError,
+    CameraManager,
+    as_offline,
+)
 from traffic_conflict.pipeline.warnings import WarningLifecycleEngine
 from traffic_conflict.trajectory.calibration import detect_calibration_drift
-from traffic_conflict.trajectory.predictor import predict_pair_interaction, predict_single_trajectory
+from traffic_conflict.trajectory.predictor import (
+    predict_pair_interaction,
+    predict_single_trajectory,
+)
 
 
 def test_trajectory_predictor_modes_and_uncertainty():
@@ -56,8 +65,35 @@ def test_warning_lifecycle_dedup_escalation_and_resolution():
     assert any(t["state"] == "resolved" for t in r_res["transitions"])
 
 
-def test_calibration_drift_and_multi_camera_isolation(tmp_path):
+def _pin_balanced_camera_runtime(
+    monkeypatch: pytest.MonkeyPatch, *, frame_stride: int = 1, max_workers: int = 2
+) -> None:
+    profile = {
+        "profile_id": "balanced",
+        "mode_map": "balanced",
+        "imgsz": 832,
+        "target_fps": 15.0,
+        "frame_stride": frame_stride,
+        "multiscale": False,
+        "max_workers": max_workers,
+        "tracker": "botsort",
+        "degraded": False,
+        "degraded_reasons": [],
+    }
+    monkeypatch.setattr(cm, "resolve_compute_profile", lambda mode="balanced": dict(profile))
+    monkeypatch.setattr(
+        cm,
+        "resolve_profile_spec",
+        lambda mode="balanced": {"weights": "yolo26n.pt", "profile": "balanced", "tracker": "botsort.yaml", "conf": 0.16},
+    )
+    monkeypatch.setattr(cm, "get_camera", lambda camera_id: None)
+    monkeypatch.setattr(cm, "update_camera_Runtime_state", lambda *a, **k: None)
+
+
+def test_calibration_drift_and_multi_camera_isolation(tmp_path, monkeypatch):
     import cv2
+
+    _pin_balanced_camera_runtime(monkeypatch)
 
     rng = np.random.default_rng(7)
     base = np.zeros((240, 320, 3), dtype=np.uint8)
@@ -91,7 +127,9 @@ def test_calibration_drift_and_multi_camera_isolation(tmp_path):
     mgr = CameraManager()
     s1 = mgr.start_camera("cam_a", source=str(clip), detector_factory=lambda **kw: DummyDet(), loop_file=False, max_frames=5)
     s2 = mgr.start_camera("cam_b", source=str(clip), detector_factory=lambda **kw: DummyDet(), loop_file=False, max_frames=5)
-    time.sleep(0.4)
+    deadline = time.monotonic() + 5.0
+    while (s1.snapshot()["frame"] < 1 or s2.snapshot()["frame"] < 1) and time.monotonic() < deadline:
+        time.sleep(0.02)
     assert s1.snapshot()["camera_id"] == "cam_a"
     assert s2.snapshot()["camera_id"] == "cam_b"
     assert s1.snapshot()["frame"] >= 1 and s2.snapshot()["frame"] >= 1
@@ -166,7 +204,8 @@ def _clip(path, frames=20, fps=20.0):
     return str(path)
 
 
-def test_file_camera_is_paced_and_restarts_only_after_ending_on_its_own(tmp_path):
+def test_file_camera_is_paced_and_restarts_only_after_ending_on_its_own(tmp_path, monkeypatch):
+    _pin_balanced_camera_runtime(monkeypatch)
     mgr = CameraManager()
     det = _QuietDetector()
     args = {"source": _clip(tmp_path / "c.mp4"), "detector_factory": lambda **kw: det}
@@ -182,7 +221,8 @@ def test_file_camera_is_paced_and_restarts_only_after_ending_on_its_own(tmp_path
     assert mgr.get_or_start("cam_pace", **args) is stopped
 
 
-def test_camera_limit_and_crash_after_detection(tmp_path):
+def test_camera_limit_and_crash_after_detection(tmp_path, monkeypatch):
+    _pin_balanced_camera_runtime(monkeypatch, max_workers=2)
     mgr = CameraManager()
     clip = _clip(tmp_path / "l.mp4", frames=200)
     for cid in ("a", "b"):
@@ -210,3 +250,63 @@ def test_finished_and_vanished_pairs_leave_no_bookkeeping(tmp_path, monkeypatch)
         eng.step(t, [{"id_a": i, "id_b": i + 1000, "risk": 40.0, "confidence": 0.9, "ttc": 2.0}])
     eng.step(1000.0, [])
     assert not eng._active and not eng._pending_hits and not eng._last_db_flush
+
+
+@pytest.mark.parametrize(
+    "stride, frame_indices, expected_init, expected_checks",
+    [
+        (7, list(range(1, 316)), 7, [154, 301]),
+        (4, list(range(1, 311)), 4, [152, 300]),
+        (1, list(range(306)), 0, [150, 300]),
+        (1, [0, 1, 149, 151, 299, 302, 303], 0, [151, 302]),
+        (1, [0, 1, 310, 311, 460], 0, [310, 460]),
+    ],
+)
+def test_drift_check_handles_frame_strides_and_dropped_frames(
+    monkeypatch, stride, frame_indices, expected_init, expected_checks
+):
+    rng = np.random.default_rng(7)
+    base = np.full((240, 320, 3), 90, dtype=np.uint8)
+    for _ in range(120):
+        x, y = int(rng.uniform(0, 300)), int(rng.uniform(0, 220))
+        cv2.rectangle(
+            base,
+            (x, y),
+            (x + int(rng.uniform(6, 18)), y + int(rng.uniform(6, 18))),
+            tuple(int(c) for c in rng.uniform(0, 255, 3)),
+            -1,
+        )
+    shifted = cv2.warpAffine(base, np.float32([[1, 0, 25], [0, 1, 0]]), (320, 240), borderMode=cv2.BORDER_REPLICATE)
+
+    init_frames: list[int] = []
+    checked_frames: list[int] = []
+    idx_by_id: dict[int, int] = {}
+    keep_refs: list[np.ndarray] = []
+
+    class _TrackedDriftMonitor(cm.DriftMonitor):
+        def __init__(self, ref_frame):
+            init_frames.append(idx_by_id[id(ref_frame)])
+            super().__init__(ref_frame)
+
+        def check(self, frame):
+            checked_frames.append(idx_by_id[id(frame)])
+            return super().check(frame)
+
+    _pin_balanced_camera_runtime(monkeypatch, frame_stride=stride)
+    monkeypatch.setattr(cm, "DriftMonitor", _TrackedDriftMonitor)
+
+    sess = cm.CameraSession("cam_drift", source="0", detector_factory=lambda **kw: _QuietDetector(), persist=False)
+    sess._frame_q = queue.Queue()
+    for idx in frame_indices:
+        src = base if idx <= expected_init else shifted
+        frame_view = src.view()
+        keep_refs.append(frame_view)
+        idx_by_id[id(frame_view)] = idx
+        sess._frame_q.put((idx, time.monotonic(), frame_view))
+
+    sess._stop_event.set()
+    sess._process_frames()
+
+    assert init_frames == [expected_init]
+    assert checked_frames == expected_checks
+    assert sess.snapshot()["calibration_drift"] is True

@@ -1,7 +1,12 @@
 """Live camera path: stored calibration (N-L-3), velocity window (N-L-14), unmeasured camera motion (PERF-3)."""
+import json
+import time
+
+import cv2
 import numpy as np
 import pytest
 
+from traffic_conflict.pipeline import camera_manager as cm
 from traffic_conflict.pipeline.camera_manager import CameraSession
 from traffic_conflict.pipeline.stream import LiveConflictDetector, velocity_window
 from traffic_conflict.storage.db import upsert_camera
@@ -13,6 +18,23 @@ SQUARE = {"pixel_pts": [[100, 400], [540, 400], [420, 250], [220, 250]],
 
 def _init(tmp_path, monkeypatch, calibration):
     monkeypatch.setenv("TCA_DB_PATH", str(tmp_path / "t.db"))
+    # P6-6: pin balanced profile settings so low host free RAM (<2.2 GB) does not mark calibration tests degraded.
+    monkeypatch.setattr(
+        cm,
+        "resolve_compute_profile",
+        lambda mode: {
+            "profile_id": "balanced",
+            "mode_map": "balanced",
+            "imgsz": 832,
+            "tracker": "botsort",
+            "frame_stride": 1,
+            "max_workers": 2,
+            "target_fps": 15.0,
+            "multiscale": False,
+            "degraded": False,
+            "degraded_reasons": [],
+        },
+    )
     upsert_camera({"id": "cam", "source_uri": "a.mp4", "calibration": calibration})
     got = {}
     session = CameraSession("cam", source="a.mp4", detector_factory=lambda **kw: got.update(kw))
@@ -55,3 +77,47 @@ def test_camera_motion_that_could_not_be_measured_is_not_reported_as_standing_st
     assert det._ego_velocity(None, 11.5) == (0.0, 0.0, "unmeasured")
     det.camera_mode = "static"
     assert det._ego_velocity(None, 30.0) == (0.0, 0.0, "static")
+
+
+class _UnmeasuredEgoDetector:
+    def __init__(self, **_):
+        self.latest_tracks = []
+        self.ego_motion = "unmeasured"
+        self.ego_speed_kmh = 42.5
+        self.camera_mode = "moving"
+
+    def process_frame(self, frame, timestamp=None):
+        return frame, []
+
+
+def test_camera_session_reports_null_ego_speed_when_ego_motion_is_unmeasured(tmp_path, monkeypatch):
+    monkeypatch.setenv("TCA_DB_PATH", str(tmp_path / "t.db"))
+    video = tmp_path / "tiny.avi"
+    writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"MJPG"), 30.0, (64, 48))
+    assert writer.isOpened()
+    frame = np.zeros((48, 64, 3), np.uint8)
+    for _ in range(10):
+        writer.write(frame)
+    writer.release()
+
+    session = CameraSession("cam-ego", source=str(video), detector_factory=_UnmeasuredEgoDetector)
+    session.start()
+    try:
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            snap = session.snapshot()
+            if snap.get("frame", 0) > 0:
+                break
+            if not session.is_alive() and snap.get("state") in ("failed", "stopped"):
+                break
+            time.sleep(0.05)
+        snap = session.snapshot()
+    finally:
+        session.stop()
+
+    assert snap["frame"] > 0
+    assert snap["ego_motion"] == "unmeasured"
+    assert snap["ego_speed_kmh"] is None
+    serialized = json.dumps(snap)
+    assert '"ego_speed_kmh": null' in serialized
+    assert json.loads(serialized)["ego_speed_kmh"] is None
