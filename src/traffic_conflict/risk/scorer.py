@@ -1,7 +1,7 @@
-"""Combines features into a 0-100 risk score (rule-based first, then LightGBM / HistGBM / GBM)."""
+"""Combines features into a 0-100 risk score (rule-based first, then LightGBM / HistGBM / GBM / PyTorch MLP)."""
 import hashlib
-import io
 import importlib.util
+import io
 import json
 from pathlib import Path
 
@@ -13,8 +13,14 @@ from sklearn.isotonic import IsotonicRegression
 
 from ..utils.config import get
 from .features import EXTENDED_FEATURES, FEATURES, ensure_feature_columns
+from .gpu_trainer import (
+    apply_isotonic_payload,
+    load_pt_risk_model_bytes,
+    save_pt_risk_model,
+)
 
 RULE_WEIGHTS = {"ttc": 0.45, "closing": 0.20, "distance": 0.15, "braking": 0.10, "lateral": 0.10}
+_PYTORCH_BACKENDS = frozenset({"pytorch", "pytorch_mlp", "torch", "torch_mlp", "mlp"})
 
 
 def rule_components(f: pd.DataFrame) -> pd.DataFrame:
@@ -39,10 +45,14 @@ def _resolve_backend(backend: str) -> str:
     b = str(backend or get("risk", "model", "backend", default="auto")).lower()
     if b == "auto":
         return "lightgbm" if importlib.util.find_spec("lightgbm") is not None else "hist_gbm"
+    if b in _PYTORCH_BACKENDS:
+        return "pytorch_mlp"
     return b
 
 
 def _build_estimator(backend: str):
+    if backend == "pytorch_mlp":
+        return None
     m = lambda k, d: get("risk", "model", k, default=d)
     if backend == "lightgbm":
         from lightgbm import LGBMClassifier
@@ -96,10 +106,19 @@ class MLScorer:
 
     def __init__(self, backend: str = "auto", feature_cols: list[str] | None = None):
         self.backend = _resolve_backend(backend)
-        self.model = _build_estimator(self.backend)
         self.feature_cols: list[str] | None = list(feature_cols) if feature_cols is not None else None
         self.neg_keep_rate: float = 1.0
         self.iso = None
+        self.device: str = "cpu"
+        if self.backend == "pytorch_mlp":
+            if self.feature_cols is not None:
+                from .gpu_trainer import TabularRiskMLP
+
+                self.model = TabularRiskMLP(len(self.feature_cols))
+            else:
+                self.model = None
+        else:
+            self.model = _build_estimator(self.backend)
 
     def _resolve_feature_cols(self) -> list[str]:
         cols = getattr(self, "feature_cols", None)
@@ -115,6 +134,87 @@ class MLScorer:
         if cols is not None:
             return [str(c) for c in cols]
         return list(FEATURES)
+
+    def _fit_pytorch_mlp(self, X: pd.DataFrame, y: pd.Series, sample_weight: np.ndarray | None) -> None:
+        import torch
+        from torch import nn
+        from torch.utils.data import DataLoader, TensorDataset
+
+        from ..compute.colab_gpu import configure_torch_precision, detect_gpu_profile
+        from .gpu_trainer import TabularRiskMLP
+
+        cols = self._resolve_feature_cols()
+        x_np = X[cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=np.float32, copy=True)
+        x_np = np.nan_to_num(x_np, nan=0.0, posinf=0.0, neginf=0.0)
+        y_np = (pd.to_numeric(y, errors="coerce").fillna(0.0).to_numpy(dtype=np.float32) > 0.5).astype(np.float32)
+        w_np = (
+            np.asarray(sample_weight, dtype=np.float32)
+            if sample_weight is not None
+            else np.ones(len(y_np), dtype=np.float32)
+        )
+
+        feat_mean = x_np.mean(axis=0).astype(np.float32)
+        feat_std = np.maximum(x_np.std(axis=0).astype(np.float32), 1e-6)
+
+        torch.manual_seed(0)
+        model = TabularRiskMLP(len(cols))
+        model.set_normalization(feat_mean, feat_std)
+
+        profile = detect_gpu_profile(target_effective_batch=64)
+        torch_cfg = configure_torch_precision(profile)
+        target_device = str(torch_cfg["device"])
+
+        def _train_on_device(dev_str: str, use_amp: bool) -> TabularRiskMLP:
+            dev = torch.device(dev_str)
+            m = model.to(dev)
+            pos_count = float(y_np.sum())
+            neg_count = float(len(y_np) - pos_count)
+            pos_w = min(10.0, max(1.0, neg_count / pos_count)) if (pos_count > 0.0 and neg_count > 0.0) else 1.0
+            pos_weight_t = torch.tensor([pos_w], dtype=torch.float32, device=dev)
+            criterion = nn.BCEWithLogitsLoss(reduction="none", pos_weight=pos_weight_t)
+
+            batch_size = max(16, min(len(x_np), max(int(profile["recommended_batch_size"]), 64)))
+            epochs = 35 if len(x_np) <= 4000 else 15
+            lr = 3e-3 if len(x_np) <= 4000 else 1e-3
+            opt = torch.optim.AdamW(m.parameters(), lr=lr, weight_decay=1e-4)
+            ds = TensorDataset(torch.from_numpy(x_np), torch.from_numpy(y_np), torch.from_numpy(w_np))
+            loader = DataLoader(ds, batch_size=batch_size, shuffle=True, drop_last=False)
+
+            scaler = torch_cfg["scaler"]
+            amp_ok = bool(use_amp and dev.type == "cuda" and torch_cfg["autocast_enabled"])
+            m.train()
+            for _ in range(epochs):
+                for xb, yb, wb in loader:
+                    xb, yb, wb = xb.to(dev), yb.to(dev), wb.to(dev)
+                    opt.zero_grad(set_to_none=True)
+                    with torch.amp.autocast(
+                        device_type=dev.type,
+                        dtype=torch_cfg["autocast_dtype"],
+                        enabled=amp_ok,
+                    ):
+                        logits = m(xb)
+                        per_row = criterion(logits, yb) * wb
+                        loss = per_row.mean()
+                    if amp_ok and scaler.is_enabled():
+                        scaler.scale(loss).backward()
+                        scaler.step(opt)
+                        scaler.update()
+                    else:
+                        loss.backward()
+                        opt.step()
+            m.eval()
+            return m
+
+        try:
+            trained = _train_on_device(target_device, use_amp=True)
+        except (RuntimeError, ValueError, TypeError):
+            if target_device == "cpu":
+                raise
+            trained = _train_on_device("cpu", use_amp=False)
+
+        trained._tc_feature_cols = list(cols)
+        self.model = trained
+        self.device = str(next(trained.parameters()).device)
 
     def fit(self, f: pd.DataFrame, neg_frac: float | None = None, max_full_rows: int = 200_000,
             sample_weight: np.ndarray | None = None):
@@ -140,6 +240,13 @@ class MLScorer:
         else:
             self.neg_keep_rate = 1.0
 
+        X = ensure_feature_columns(f, self.feature_cols)[self.feature_cols]
+        y = f["label"]
+        if self.backend == "pytorch_mlp":
+            self._fit_pytorch_mlp(X, y, w)
+            self.iso = None
+            return self
+
         # Ensure small synthetic / unit-test tables still split cleanly
         if len(f) < 2000:
             leaf = min(20, max(2, len(f) // 40))
@@ -148,8 +255,6 @@ class MLScorer:
             elif self.backend == "lightgbm":
                 self.model.set_params(min_child_samples=leaf)
 
-        X = ensure_feature_columns(f, self.feature_cols)[self.feature_cols]
-        y = f["label"]
         if w is not None:
             self.model.fit(X, y, sample_weight=w)
         else:
@@ -161,6 +266,40 @@ class MLScorer:
     def _raw_proba(self, f: pd.DataFrame) -> np.ndarray:
         cols = self._resolve_feature_cols()
         X = ensure_feature_columns(f, cols)[cols]
+        if self.model is not None and not hasattr(self.model, "predict_proba"):
+            import torch
+
+            arr = X.apply(pd.to_numeric, errors="coerce").to_numpy(dtype=np.float32, copy=True)
+            arr = np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0)
+            if not len(arr):
+                return np.zeros(0, dtype=float)
+            batch_size = 4096
+            was_training = bool(getattr(self.model, "training", False))
+            self.model.eval()
+            probs: list[np.ndarray] = []
+            try:
+                with torch.no_grad():
+                    model_device = next(self.model.parameters()).device
+                    try:
+                        for start in range(0, len(arr), batch_size):
+                            xb = torch.from_numpy(arr[start : start + batch_size]).to(model_device)
+                            logits = self.model(xb)
+                            probs.append(torch.sigmoid(logits).detach().cpu().numpy())
+                    except (RuntimeError, ValueError, TypeError):
+                        if model_device.type == "cpu":
+                            raise
+                        self.model = self.model.to("cpu")
+                        self.device = "cpu"
+                        probs.clear()
+                        for start in range(0, len(arr), batch_size):
+                            xb = torch.from_numpy(arr[start : start + batch_size])
+                            logits = self.model(xb)
+                            probs.append(torch.sigmoid(logits).detach().cpu().numpy())
+            finally:
+                self.model.train(was_training)
+            raw = np.concatenate(probs, axis=0).astype(float)
+            return _prior_shift(raw, float(getattr(self, "neg_keep_rate", 1.0)))
+
         raw = self.model.predict_proba(X)[:, 1]
         return _prior_shift(raw, float(getattr(self, "neg_keep_rate", 1.0)))
 
@@ -177,7 +316,10 @@ class MLScorer:
             return np.array([], dtype=float)
         raw = self._raw_proba(f)
         # Blend isotonic calibration with smooth prior-shifted probabilities to avoid staircase score plateaus
-        prob = (0.88 * self.iso.predict(raw) + 0.12 * raw) if self.iso is not None else raw
+        if self.iso is not None:
+            prob = 0.88 * apply_isotonic_payload(self.iso, raw) + 0.12 * raw
+        else:
+            prob = raw
         risk = 100.0 * prob
         if "ttc_2d" in f and "miss_distance" in f:
             t2d = f["ttc_2d"].to_numpy()
@@ -187,14 +329,31 @@ class MLScorer:
             risk = np.where(wide_pass, np.minimum(risk, 25.0), risk)
         return np.clip(risk, 0.0, 100.0)
 
-    def save(self, path):
+    def save(self, path, *, write_metadata: bool = False):
+        out_path = Path(path)
+        cols = self._resolve_feature_cols()
+        if out_path.suffix.lower() in (".pt", ".pth"):
+            if self.model is None or not hasattr(self.model, "state_dict"):
+                raise ValueError("Only PyTorch risk models can be saved as .pt artifacts")
+            save_pt_risk_model(
+                out_path,
+                self.model,
+                cols,
+                iso=self.iso,
+                neg_keep_rate=self.neg_keep_rate,
+                backend=self.backend,
+                write_metadata=write_metadata,
+            )
+            return
+        if self.backend == "pytorch_mlp":
+            raise ValueError("PyTorch risk models must be saved with a .pt extension")
         joblib.dump({
             "model": self.model,
             "iso": self.iso,
-            "feature_cols": self._resolve_feature_cols(),
+            "feature_cols": cols,
             "backend": self.backend,
             "neg_keep_rate": self.neg_keep_rate,
-        }, path)
+        }, out_path)
 
     @classmethod
     def load(cls, path="active", *, expected_sha256: str | None = None):
@@ -203,9 +362,21 @@ class MLScorer:
 
         path, expected_sha256 = resolve_risk_model(path, expected_sha256)
         data = read_verified(path, expected_sha256)
-        obj = joblib.load(io.BytesIO(data))          # the bytes that were hashed, not a second read
         s = cls.__new__(cls)
         s.path, s.sha256 = Path(path), hashlib.sha256(data).hexdigest()
+
+        if s.path.suffix.lower() in (".pt", ".pth"):
+            model, meta = load_pt_risk_model_bytes(data)
+            s.model = model
+            s.iso = meta.get("iso")
+            s.feature_cols = list(meta["feature_cols"])
+            s.backend = str(meta.get("backend") or "pytorch_mlp")
+            s.neg_keep_rate = float(meta.get("neg_keep_rate", 1.0))
+            s.device = str(meta.get("device") or "cpu")
+            return s
+
+        obj = joblib.load(io.BytesIO(data))          # the bytes that were hashed, not a second read
+        s.device = "cpu"
         if isinstance(obj, dict):
             s.model = obj["model"]
             s.iso = obj.get("iso")
@@ -220,10 +391,8 @@ class MLScorer:
             s.neg_keep_rate = 1.0
         if s.feature_cols is None:
             s.feature_cols = s._resolve_feature_cols()
-        try:
+        if hasattr(s.model, "__dict__"):
             s.model._tc_feature_cols = list(s.feature_cols)
-        except Exception:
-            pass
         return s
 
 

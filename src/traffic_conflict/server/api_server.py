@@ -37,16 +37,19 @@ from traffic_conflict.analytics.traffic_stats import compute_traffic_analytics  
 from traffic_conflict.classification.conflict_types import classify
 from traffic_conflict.explainability.explainer import RiskExplainer, full_contributions
 from traffic_conflict.metrics.pairs import build_pairs
-from traffic_conflict.pipeline.camera_manager import GLOBAL_CAMERA_MANAGER, CameraLimitError
+from traffic_conflict.models.trust import UntrustedModel, verify_weights
+from traffic_conflict.pipeline.camera_manager import (
+    GLOBAL_CAMERA_MANAGER,
+    CameraLimitError,
+)
 from traffic_conflict.pipeline.run_pipeline import analyse  # noqa: F401
 from traffic_conflict.risk.evt import enrich_safety_indicators
 from traffic_conflict.risk.features import add_features
-from traffic_conflict.models.trust import UntrustedModel, verify_weights
-from traffic_conflict.risk.scorer import resolve_risk_model
 from traffic_conflict.risk.scorer import (
     MLScorer,
     kinematic_adjust,
     model_metadata_mismatch,  # noqa: F401
+    resolve_risk_model,
     risk_tier,
     rule_components,
     rule_score,
@@ -59,8 +62,8 @@ from traffic_conflict.server.assessment import (
 )
 from traffic_conflict.server.calibration_preview import _compute_calibration_preview
 from traffic_conflict.server.pipeline_worker import (
-    _list_recent_jobs,  # noqa: F401
-    _reanalyze_analytics,  # noqa: F401
+    _list_recent_jobs,
+    _reanalyze_analytics,
     run_pipeline_worker,
 )
 from traffic_conflict.server.report_builder import (
@@ -79,14 +82,18 @@ from traffic_conflict.server.report_builder import (
     _video_duration,  # noqa: F401
 )
 from traffic_conflict.server.report_markdown import generate_markdown_report
-from traffic_conflict.server.routes_platform import handle_v1_delete, handle_v1_get, handle_v1_post
+from traffic_conflict.server.routes_platform import (
+    handle_v1_delete,
+    handle_v1_get,
+    handle_v1_post,
+)
 from traffic_conflict.server.security import (
     SlidingWindowRateLimiter,
     allowed_cors_origin,
-    cross_site_request,
-    host_allowed,
     check_bearer_auth,
+    cross_site_request,
     default_bind_host,
+    host_allowed,
     safe_error_message,
     validate_stream_url,
 )
@@ -97,9 +104,13 @@ from traffic_conflict.server.studio_bridge import (
 from traffic_conflict.storage.db import fail_interrupted_jobs
 from traffic_conflict.storage.db import get_job as db_get_job
 from traffic_conflict.storage.db import get_report as db_get_report
-from traffic_conflict.storage.retention import StillRunning, apply_policy, delete_analysis
 from traffic_conflict.storage.db import save_report as db_save_report
 from traffic_conflict.storage.db import upsert_job as db_upsert_job
+from traffic_conflict.storage.retention import (
+    StillRunning,
+    apply_policy,
+    delete_analysis,
+)
 from traffic_conflict.tracking.tracker import (
     get_device_spec,  # noqa: F401
     require_local_weights,
@@ -166,11 +177,21 @@ def _live_telemetry() -> dict[str, Any]:
     return {**state, "running": session.is_alive() and not failed, "source": _LIVE_VIEW["source"],
             "fps": state.get("processing_fps", 0.0), "error": state.get("error") if failed else None}
 
-UPLOAD_DIR = "data/raw/videos"
+UPLOAD_DIR = str(get("default", "paths", "raw_videos", default="data/raw/videos"))
 WEIGHTS = "models/detector/yolo26n.pt"
 WEIGHTS_PRECISION = "models/detector/yolo26s.pt"
 SERVE_ROOTS = ("outputs", "data")      # the only repo folders served besides frontend/
 VIDEO_SUFFIXES = (".mp4", ".avi", ".mov", ".mkv", ".m4v", ".webm")   # all that data/ may serve
+
+
+def _risk_model_dir() -> Path:
+    rel = Path(str(get("default", "paths", "models_risk", default="models/risk")))
+    return rel if rel.is_absolute() else (ROOT / rel)
+
+
+def _outputs_dir() -> Path:
+    rel = Path(str(get("default", "paths", "outputs", default="outputs")))
+    return rel if rel.is_absolute() else (ROOT / rel)
 
 
 class _UploadTooLargeError(Exception):
@@ -190,8 +211,8 @@ def _store_job(job_id: str, data: dict[str, Any]) -> None:
             JOBS.pop(victim, None)
     try:
         db_upsert_job(job_id, data)
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001
+        _LOG.debug("db_upsert_job failed for %s: %s", job_id, exc)
 
 
 def _update_job(job_id: str, **fields: Any) -> None:
@@ -205,8 +226,8 @@ def _update_job(job_id: str, **fields: Any) -> None:
     try:
         if fields.get("status") in ("completed", "failed") or int(fields.get("progress", 0)) in (5, 14, 58, 70, 76, 100):
             db_upsert_job(job_id, snap)
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001
+        _LOG.debug("db_upsert_job update failed for %s: %s", job_id, exc)
 
 
 def _cache_report(job_id: str, report: dict[str, Any]) -> None:
@@ -223,8 +244,8 @@ def _store_report(job_id: str, report: dict[str, Any]) -> None:
     _cache_report(job_id, report)
     try:
         db_save_report(report)
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001
+        _LOG.debug("db_save_report failed for %s: %s", job_id, exc)
 
 
 def _prune_raw_uploads() -> None:
@@ -259,7 +280,7 @@ def _apply_retention() -> None:
             with _STATE_LOCK:
                 JOBS.clear()
                 REPORTS.clear()
-    except Exception:
+    except Exception:  # noqa: BLE001
         _LOG.exception("retention sweep failed")
 
 
@@ -319,9 +340,9 @@ def _stored_report(job_id: str) -> dict[str, Any] | None:
         if db_rep is not None:
             _cache_report(safe_id, db_rep)
             return db_rep
-    except Exception:
-        pass
-    cand = _safe_child(ROOT / "outputs", f"{safe_id}/report.json")
+    except Exception as exc:  # noqa: BLE001
+        _LOG.debug("db_get_report failed for %s: %s", safe_id, exc)
+    cand = _safe_child(_outputs_dir(), f"{safe_id}/report.json")
     if cand is not None and cand.is_file():
         try:
             rep = json.loads(cand.read_text(encoding="utf-8"))
@@ -334,7 +355,7 @@ def _stored_report(job_id: str) -> dict[str, Any] | None:
 
 def _get_scorer() -> MLScorer | None:
     global _CACHED_SCORER
-    model_p, expected = resolve_risk_model(default=ROOT / "models/risk/gbm.joblib")
+    model_p, expected = resolve_risk_model(default=_risk_model_dir() / "gbm.joblib")
     if not model_p.is_file():
         return None
     key = (str(model_p), expected, model_p.stat().st_mtime_ns)     # changes on activation or a changed file
@@ -501,15 +522,6 @@ def _predict_sandbox(payload: dict[str, Any]) -> dict[str, Any]:
     psd_val = float(row["psd"]) if "psd" in row else 99.0
     dv_val = float(row["delta_v_kmh"]) if "delta_v_kmh" in row else 0.0
 
-    cp_m = float(get("risk", "video_gate", "close_pass_m", default=4.0))
-    cp_s = float(get("risk", "video_gate", "close_pass_s", default=1.5))
-    cp_v = float(get("risk", "video_gate", "close_pass_closing_mps", default=8.0))
-    close_pass_hit = bool(
-        float(row["miss_distance"]) < cp_m
-        and float(row.get("t_closest", np.inf)) < cp_s
-        and float(row["closing_speed"]) > cp_v
-        and risk_val >= th["medium"]
-    )
     kinematic_override = bool(abs(risk_val - raw_model_score) >= 1.5)
 
     return {
@@ -544,7 +556,7 @@ def _guard_route(method):
             return method(self, *args, **kwargs)
         except ConnectionError:
             return None
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             _LOG.exception("unhandled error")
             if self._response_started:        # a second status line would corrupt the open stream
                 self.close_connection = True
@@ -644,7 +656,7 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
             })
 
         # Enforce consistent Bearer auth across all sensitive/data GET routes (/api/* and /outputs/*)
-        if path.startswith("/api/") or path.startswith("/outputs/"):
+        if path.startswith(("/api/", "/outputs/")):
             ok_auth, auth_err = check_bearer_auth(self.headers)
             if not ok_auth:
                 return self._send_json({"error": auth_err or "Unauthorized"}, status=401)
@@ -724,8 +736,8 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
                     db_j = db_get_job(job_id)
                     if db_j is not None:
                         status = db_j
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    _LOG.debug("db_get_job failed for %s: %s", job_id, exc)
             if status is None and _get_report(job_id) is not None:
                 status = {"status": "completed", "progress": 100, "step": "Analysis completed!", "job_id": job_id}
             if status is None:
@@ -792,11 +804,14 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         """Answer 403 to DNS rebinding and to other sites' pages driving this server."""
         headers = self.headers or {}
         server = getattr(self, "server", None)
-        if server is not None and server.server_address[0] in ("127.0.0.1", "localhost", "::1"):
+        if (
+            server is not None
+            and server.server_address[0] in ("127.0.0.1", "localhost", "::1")
+            and not host_allowed(headers.get("Host"))
+        ):
             # a public name that resolves to loopback would otherwise look same-origin to the browser
-            if not host_allowed(headers.get("Host")):
-                self._send_json({"error": "Unrecognised Host header; add it to TCA_ALLOWED_HOSTS"}, status=403)
-                return True
+            self._send_json({"error": "Unrecognised Host header; add it to TCA_ALLOWED_HOSTS"}, status=403)
+            return True
         starts_stream = path == "/api/live-stream" or (path.startswith("/api/v1/cameras/") and path.endswith("/stream"))
         if (changes_state or starts_stream) and cross_site_request(headers, changes_state):
             self._send_json({"error": "Cross-site request refused"}, status=403)
@@ -993,9 +1008,11 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         last_seq = -1
         try:
-            while session.is_alive() or last_seq != session._frame_seq:      # until processing has ended
+            while session.is_alive() or (session._latest_jpeg is not None and last_seq != session._frame_seq):      # until processing has ended
                 seq, jpg_bytes = session.wait_next_jpeg(last_seq, timeout_s=0.5)
                 if jpg_bytes is None or seq == last_seq:
+                    if not session.is_alive():
+                        break
                     continue
                 last_seq = seq
                 part = (
@@ -1291,11 +1308,20 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         calib_path = None
         calib_payload = payload.get("calibration")
         if isinstance(calib_payload, dict) and len(calib_payload.get("pixel_pts", [])) >= 4 and len(calib_payload.get("world_pts", [])) >= 4:
-            calib_dir = ROOT / "outputs" / job_id
+            calib_dir = _outputs_dir() / job_id
             calib_dir.mkdir(parents=True, exist_ok=True)
             calib_file = calib_dir / "calib.json"
             calib_file.write_text(json.dumps(calib_payload, indent=2), encoding="utf-8")
             calib_path = str(calib_file)
+
+        signal_rois = payload.get("signal_rois")
+        signal_stop_lines = payload.get("stop_lines") if isinstance(payload.get("stop_lines"), list) else None
+        try:
+            signal_delay_s = float(payload.get("signal_delay_s", 2.5))
+            if not math.isfinite(signal_delay_s) or signal_delay_s <= 0:
+                signal_delay_s = 2.5
+        except (TypeError, ValueError):
+            signal_delay_s = 2.5
 
         _store_job(
             job_id,
@@ -1310,6 +1336,12 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
                 "intersection_id": intersection_id,
             },
         )
+        worker_kwargs: dict[str, Any] = {}
+        if signal_rois:
+            worker_kwargs["signal_rois"] = signal_rois
+            if signal_stop_lines is not None:
+                worker_kwargs["signal_stop_lines"] = signal_stop_lines
+            worker_kwargs["signal_delay_s"] = signal_delay_s
         _EXECUTOR.submit(
             run_pipeline_worker,
             job_id,
@@ -1320,6 +1352,7 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
             speed_limit_kmh,
             camera_id,
             intersection_id,
+            **worker_kwargs,
         )
         return self._send_json({"started": True, "job_id": job_id})
 
@@ -1334,7 +1367,7 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
             return self._send_json({"error": safe_error_message(exc, "The risk model was not loaded")}, status=409)
         except (TypeError, ValueError):
             return self._send_json({"error": "Inputs must be numbers"}, status=400)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             return self._send_json({"error": safe_error_message(exc, "Prediction failed")}, status=500)
         return self._send_json(res)
 
@@ -1425,7 +1458,7 @@ def _resolve_live_source(source_raw: str) -> tuple[str | int | None, str | None,
     norm = src.replace("\\", "/")
     if norm.startswith("/") or ":" in norm:
         return None, "Forbidden: live stream path must be relative inside data/", 403
-    rel = norm[5:] if norm.startswith("data/") else norm
+    rel = norm.removeprefix("data/")
     cand = _safe_child(ROOT / "data", rel)
     if cand is None:
         return None, "Forbidden: live stream path escapes data/", 403
@@ -1438,21 +1471,35 @@ def _detector_weights_present() -> bool:
     try:
         weights = resolve_profile_spec("balanced")["weights"]
         w_path = Path(weights)
+        det_rel = Path(str(get("default", "paths", "models_detector", default="models/detector")))
+        det_dir = det_rel if det_rel.is_absolute() else (ROOT / det_rel)
         if not w_path.is_absolute():
-            return (ROOT / w_path).exists() or (ROOT / "models/detector" / w_path.name).exists()
+            return (ROOT / w_path).exists() or (det_dir / w_path.name).exists()
         try:
             rel = w_path.resolve().relative_to(_REPO_ROOT.resolve())
-            return (ROOT / rel).exists() or (ROOT / "models/detector" / w_path.name).exists()
+            return (ROOT / rel).exists() or (det_dir / w_path.name).exists()
         except ValueError:
-            return w_path.exists() or (ROOT / "models/detector" / w_path.name).exists()
-    except Exception:
+            return w_path.exists() or (det_dir / w_path.name).exists()
+    except Exception:  # noqa: BLE001
         return False
 
 
 def _missing_for_analysis() -> list[str]:
     """What analysis needs and this installation does not have."""
     missing = []
-    if not (ROOT / "models/risk/gbm.joblib").is_file():
+    risk_dir = _risk_model_dir()
+    active_p, _ = resolve_risk_model(default=risk_dir / "gbm.joblib")
+    if ROOT != _REPO_ROOT:
+        try:
+            active_p = ROOT / active_p.resolve().relative_to(_REPO_ROOT.resolve())
+        except (ValueError, OSError):
+            pass
+    has_risk = (
+        active_p.is_file()
+        or (risk_dir / "gbm.joblib").is_file()
+        or (risk_dir / "mlp_gpu.pt").is_file()
+    )
+    if not has_risk:
         missing.append("risk_model")
     if not _detector_weights_present():
         missing.append("detector_weights")
@@ -1467,8 +1514,8 @@ def _prewarm_models():
         w_path = Path(resolved) if resolved else (ROOT / WEIGHTS)
         if w_path.is_file() or str(resolved).endswith(("_openvino_model", ".onnx")):
             _get_yolo(str(w_path), claim=False)
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001
+        _LOG.debug("prewarm skipped: %s", exc)
 
 
 class _ApiServer(socketserver.ThreadingTCPServer):

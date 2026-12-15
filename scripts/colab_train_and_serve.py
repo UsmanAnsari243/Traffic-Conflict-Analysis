@@ -29,6 +29,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -39,7 +40,21 @@ SRC_DIR = ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from traffic_conflict.compute.colab_gpu import detect_gpu_profile, resolve_artifact_dir
+from traffic_conflict.compute.colab_gpu import (
+    configure_torch_precision,
+    detect_runtime_accelerator,
+    resolve_artifact_dir,
+)
+from traffic_conflict.utils.config import ROOT as CONFIG_ROOT
+from traffic_conflict.utils.config import default_path
+
+
+def _cfg_dir(key: str, fallback: str) -> Path:
+    if ROOT == CONFIG_ROOT:
+        resolved = default_path(key, fallback)
+        if resolved is not None:
+            return resolved
+    return ROOT / fallback
 
 PERSISTENT_SUBDIRS = (
     "models/risk",
@@ -157,15 +172,17 @@ def package_status() -> dict[str, Any]:
             import onnxruntime as ort
 
             ort_providers = list(ort.get_available_providers())
-        except Exception:
+        except (ImportError, RuntimeError, AttributeError, OSError):
             ort_providers = []
     depth_ready = False
     if found["transformers"]:
         try:
-            from traffic_conflict.trajectory.calibration import monocular_depth_available
+            from traffic_conflict.trajectory.calibration import (
+                monocular_depth_available,
+            )
 
             depth_ready = bool(monocular_depth_available())
-        except Exception:
+        except (ImportError, RuntimeError, AttributeError, OSError):
             depth_ready = False
 
     sumo_home = None
@@ -174,7 +191,7 @@ def package_status() -> dict[str, Any]:
             import sumo
 
             sumo_home = str(getattr(sumo, "SUMO_HOME", ""))
-        except Exception:
+        except (ImportError, RuntimeError, AttributeError, OSError):
             sumo_home = None
 
     return {
@@ -188,15 +205,18 @@ def package_status() -> dict[str, Any]:
 
 def artifact_status(drive_dir: str | None = None) -> dict[str, Any]:
     """Inspect trained models, detector weights/exports, and dashboard data."""
-    det_dir = ROOT / "models" / "detector"
-    risk_dir = ROOT / "models" / "risk"
+    det_dir = _cfg_dir("models_detector", "models/detector")
+    risk_dir = _cfg_dir("models_risk", "models/risk")
     gbm_path = risk_dir / "gbm.joblib"
+    mlp_path = risk_dir / "mlp_gpu.pt"
+    alt_mlp_path = risk_dir / "risk_mlp.pt"
+    pt_path = mlp_path if mlp_path.is_file() else (alt_mlp_path if alt_mlp_path.is_file() else mlp_path)
     meta_path = risk_dir / "gbm.json"
     meta: dict[str, Any] | None = None
     if meta_path.is_file():
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        except Exception:
+        except (OSError, ValueError):
             meta = None
 
     det_files = sorted(
@@ -218,11 +238,15 @@ def artifact_status(drive_dir: str | None = None) -> dict[str, Any]:
         }
 
     art_env = os.environ.get("ARTIFACT_DIR", "./artifacts")
+    acc = detect_runtime_accelerator()
     return {
         "artifact_dir": art_env,
         "artifact_dir_resolved": str(Path(art_env).expanduser()),
-        "gpu_profile": detect_gpu_profile(),
+        "runtime_accelerator": acc,
+        "gpu_profile": acc["gpu_profile"],
         "risk_model_exists": gbm_path.is_file(),
+        "pt_risk_model_exists": pt_path.is_file(),
+        "pt_risk_model_path": str(pt_path),
         "risk_model_meta": {
             "backend": meta.get("backend"),
             "label": meta.get("label"),
@@ -230,7 +254,7 @@ def artifact_status(drive_dir: str | None = None) -> dict[str, Any]:
             "val_f1": round(float(meta["val_f1"]), 3) if isinstance(meta.get("val_f1"), (int, float)) else None,
         } if meta else None,
         "detector_files": det_files,
-        "dashboard_json_exists": (ROOT / "frontend" / "data" / "dashboard.json").is_file(),
+        "dashboard_json_exists": _cfg_dir("dashboard_json", "frontend/data/dashboard.json").is_file(),
         "drive": drive_info,
     }
 
@@ -241,6 +265,7 @@ def run_check(drive_dir: str | None = None) -> int:
     p = package_status()
     a = artifact_status(drive_dir)
     prof = a["gpu_profile"]
+    acc = a["runtime_accelerator"]
 
     print("=== Traffic Conflict Analysis — Colab / GPU Environment Check ===")
     print(f"Repo Root     : {ROOT}")
@@ -249,6 +274,10 @@ def run_check(drive_dir: str | None = None) -> int:
     print(f"Google Colab  : {'yes' if is_colab() else 'no'}")
     print(f"PyTorch       : {g['torch_version'] or 'not installed'} (CUDA build: {g['cuda_version'] or 'none'})")
     print(f"CUDA Active   : {g['cuda_available']} ({g['device_count']} device(s))")
+    print(
+        f"Accelerator   : {acc['accelerator']} | ORT={acc['onnxruntime'].get('preferred_provider')} | "
+        f"MPS={acc['mps_available']}"
+    )
     print(
         f"GPU Profile   : tier={prof['tier']}  device={prof['device']}  precision={prof['precision']}  "
         f"tf32={prof['tf32_enabled']}  grad_scaler={prof['use_grad_scaler']}  "
@@ -278,6 +307,7 @@ def run_check(drive_dir: str | None = None) -> int:
 
     print("\n--- Local Project Artifacts ---")
     print(f"Risk Model    : {'present' if a['risk_model_exists'] else 'missing'} (models/risk/gbm.joblib)")
+    print(f"PyTorch Risk  : {'present' if a['pt_risk_model_exists'] else 'missing'} ({a['pt_risk_model_path']})")
     if a["risk_model_meta"]:
         m = a["risk_model_meta"]
         print(f"  - Metadata  : backend={m['backend']}, label={m['label']}, rows={m['train_rows']}, val_f1={m['val_f1']}")
@@ -297,7 +327,7 @@ def run_check(drive_dir: str | None = None) -> int:
 def _run_cmd(cmd: list[str | Path], what: str, check: bool = True) -> int:
     cmd_s = [str(c) for c in cmd]
     print(f"$ {' '.join(cmd_s)}", flush=True)
-    res = subprocess.run(cmd_s, cwd=ROOT)
+    res = subprocess.run(cmd_s, check=False, cwd=ROOT)
     if res.returncode != 0 and check:
         raise SystemExit(f"[FAILED] {what} exited with code {res.returncode}")
     return res.returncode
@@ -396,8 +426,8 @@ def install_extras(allow_windows: bool = False, with_tensorrt: bool = False) -> 
 
             if "CUDAExecutionProvider" not in ort.get_available_providers():
                 _run_cmd([py, "-m", "pip", "uninstall", "-y", "onnxruntime"], "remove CPU onnxruntime", check=False)
-        except Exception:
-            pass
+        except (ImportError, RuntimeError, OSError):
+            print("[Setup] Could not inspect existing onnxruntime providers; proceeding with install.")
 
     pkgs = [*EXTRA_PACKAGES_COMMON, ort_pkg]
     if with_tensorrt:
@@ -450,19 +480,95 @@ def ensure_detector_weights(
     return paths
 
 
+def deploy_pt_risk_model(
+    source_pt: str | Path | None = None,
+    *,
+    activate: bool = True,
+    target_pt: str | Path | None = None,
+) -> Path:
+    """Copy a trained .pt risk model + .json sidecar to models/risk/mlp_gpu.pt and register/activate it."""
+    from traffic_conflict.models import registry
+
+    risk_dir = _cfg_dir("models_risk", "models/risk")
+    dst_pt = Path(target_pt) if target_pt is not None else (risk_dir / "mlp_gpu.pt")
+    dst_pt.parent.mkdir(parents=True, exist_ok=True)
+
+    candidates: list[Path] = []
+    if source_pt is not None:
+        candidates.append(Path(source_pt))
+    art_env = os.environ.get("ARTIFACT_DIR", "").strip()
+    if art_env:
+        art_models = Path(art_env).expanduser() / "models"
+        candidates.extend([art_models / "mlp_gpu.pt", art_models / "risk_mlp.pt"])
+    candidates.extend([risk_dir / "mlp_gpu.pt", risk_dir / "risk_mlp.pt"])
+
+    src_pt = next((p for p in candidates if p.is_file()), None)
+    if src_pt is None:
+        searched = ", ".join(str(p) for p in candidates)
+        raise FileNotFoundError(f"No trained PyTorch .pt risk model found to deploy (checked: {searched})")
+
+    if src_pt.resolve() != dst_pt.resolve():
+        shutil.copy2(src_pt, dst_pt)
+
+    if art_env:
+        art_mlp = Path(art_env).expanduser() / "models" / "mlp_gpu.pt"
+        art_mlp.parent.mkdir(parents=True, exist_ok=True)
+        if dst_pt.resolve() != art_mlp.resolve():
+            shutil.copy2(dst_pt, art_mlp)
+
+    sha = hashlib.sha256(dst_pt.read_bytes()).hexdigest()
+    src_meta = src_pt.with_suffix(".json")
+    meta: dict[str, Any] = {}
+    if src_meta.is_file():
+        try:
+            meta = json.loads(src_meta.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            meta = {}
+    meta["artifact_sha256"] = sha
+    meta.setdefault("backend", "pytorch_mlp")
+    meta.setdefault("license", "AGPL-3.0")
+    dst_meta = dst_pt.with_suffix(".json")
+    dst_meta.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+
+    if art_env:
+        art_meta = Path(art_env).expanduser() / "models" / "mlp_gpu.json"
+        if dst_meta.resolve() != art_meta.resolve():
+            art_meta.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+
+    if dst_pt.resolve().is_relative_to(registry.MODELS_ROOT):
+        reg = registry.register_model(
+            dst_pt,
+            model_type="risk",
+            provenance=str(meta.get("data_provenance") or "local"),
+            metrics=meta.get("metrics") if isinstance(meta.get("metrics"), dict) else None,
+            activate=activate,
+            run_smoke=True,
+            expected_sha256=sha,
+        )
+        print(f"[Deploy .pt] Registered {dst_pt} (model_id={reg['model_id']}, active={reg['is_active']})")
+    else:
+        print(f"[Deploy .pt] Deployed {dst_pt} (outside registry MODELS_ROOT; skipped SQLite registration)")
+    return dst_pt
+
+
 def retrain_pipeline(
     backend: str = "auto",
     ind_dir: str | None = None,
+    ngsim_dir: str | None = None,
+    zenodo_dir: str | None = None,
     real_benchmark: bool = False,
     force_sim: bool = False,
     with_vru: bool = True,
     holdout_topology: str | None = None,
     zone_mode: str = "polygon",
+    deploy_pt: bool = False,
 ) -> None:
-    """Run base grid + multi-topology mixed-VRU SUMO simulation, dataset build, LightGBM training, and eval."""
+    """Run base grid + multi-topology mixed-VRU SUMO simulation, dataset build, risk training, and eval."""
     py = sys.executable
     art_env = os.environ.get("ARTIFACT_DIR", "").strip()
     art_dir = resolve_artifact_dir() if (art_env or holdout_topology) else None
+    is_pt_backend = str(backend).strip().lower() in ("pytorch_mlp", "pytorch", "torch", "torch_mlp", "mlp")
+    risk_dir = _cfg_dir("models_risk", "models/risk")
 
     grid_net = ROOT / "simulation" / "sumo" / "networks" / "grid.net.xml"
     if force_sim or not grid_net.is_file():
@@ -490,7 +596,18 @@ def retrain_pipeline(
         ds_cmd.append("--real-benchmark")
     _run_cmd(ds_cmd, "build feature dataset")
 
-    if holdout_topology:
+    if is_pt_backend:
+        if holdout_topology:
+            assert art_dir is not None
+            out_primary = str(art_dir / "models" / f"mlp_holdout_{holdout_topology}.pt")
+            out_ttc = str(art_dir / "models" / f"mlp_ttc_holdout_{holdout_topology}.pt")
+        elif art_dir is not None:
+            out_primary = str(art_dir / "models" / "mlp_gpu.pt")
+            out_ttc = str(art_dir / "models" / "mlp_ttc_gpu.pt")
+        else:
+            out_primary = str(risk_dir / "mlp_gpu.pt")
+            out_ttc = str(risk_dir / "mlp_ttc_gpu.pt")
+    elif holdout_topology:
         assert art_dir is not None
         out_primary = str(art_dir / "models" / f"gbm_holdout_{holdout_topology}.joblib")
         out_ttc = str(art_dir / "models" / f"gbm_ttc_holdout_{holdout_topology}.joblib")
@@ -516,6 +633,10 @@ def retrain_pipeline(
         train_primary.extend(["--holdout-topology", str(holdout_topology)])
     if ind_dir:
         train_primary.extend(["--ind-dir", ind_dir])
+    if ngsim_dir:
+        train_primary.extend(["--ngsim-dir", ngsim_dir])
+    if zenodo_dir:
+        train_primary.extend(["--zenodo-dir", zenodo_dir])
     if real_benchmark:
         train_primary.append("--real-benchmark")
     _run_cmd(train_primary, "train primary risk model (SUMO label)")
@@ -535,9 +656,16 @@ def retrain_pipeline(
         train_ttc.extend(["--holdout-topology", str(holdout_topology)])
     if ind_dir:
         train_ttc.extend(["--ind-dir", ind_dir])
+    if ngsim_dir:
+        train_ttc.extend(["--ngsim-dir", ngsim_dir])
+    if zenodo_dir:
+        train_ttc.extend(["--zenodo-dir", zenodo_dir])
     if real_benchmark:
         train_ttc.append("--real-benchmark")
     _run_cmd(train_ttc, "train comparison TTC risk model", check=False)
+
+    if deploy_pt and is_pt_backend and not holdout_topology and Path(out_primary).is_file():
+        deploy_pt_risk_model(out_primary, activate=True)
 
     eval_cmd: list[str | Path] = [py, "scripts/evaluate.py", "--include-extra"]
     if art_dir is not None:
@@ -563,12 +691,20 @@ def train_gpu_risk_pipeline(
     holdout_topology: str | None = None,
     include_extra: bool = True,
     seed: int = 42,
+    deploy_pt: bool = False,
 ) -> dict[str, Any]:
     """Train the PyTorch TabularRiskMLP model with GPU precision adaptation and resumable checkpoints."""
     from traffic_conflict.risk.dataset import FEATURE_DIR, load_features
     from traffic_conflict.risk.gpu_trainer import train_gpu_risk_model
     from traffic_conflict.risk.manifest import topology_holdout_split
     from traffic_conflict.utils.config import cfg, extra_train_scenes, scenes_for
+
+    acc = detect_runtime_accelerator()
+    torch_cfg = configure_torch_precision(acc["gpu_profile"])
+    print(
+        f"[GPU Risk] Accelerator={acc['accelerator']} device={torch_cfg['device']} "
+        f"precision={torch_cfg['precision']} ort={acc['onnxruntime'].get('preferred_provider')}"
+    )
 
     art_dir = resolve_artifact_dir()
     train_scenes = list(scenes_for("train"))
@@ -609,6 +745,9 @@ def train_gpu_risk_pipeline(
         seed=seed,
     )
     print(f"[GPU Risk] Metrics: {result['metrics']} -> {result['metrics_path']}")
+    if deploy_pt and not holdout_topology:
+        deployed = deploy_pt_risk_model(result["model_path"], activate=True)
+        result["deployed_path"] = deployed
     return result
 
 
@@ -732,7 +871,7 @@ def _wait_port_ready(port: int, timeout_s: float = 30.0) -> bool:
             with urllib.request.urlopen(url, timeout=2) as resp:
                 if resp.status == 200:
                     return True
-        except Exception:
+        except (OSError, urllib.error.URLError, ValueError):
             time.sleep(0.5)
     return False
 
@@ -746,8 +885,9 @@ def start_api_server_background(port: int = 8000, wait_timeout_s: float = 30.0) 
     """Start src/traffic_conflict/server/api_server.py in the background and wait for /health."""
     if _port_in_use(port):
         raise SystemExit(f"Port {port} is already in use. Stop the existing server or pass --port <other>.")
-    if not (ROOT / "models" / "risk" / "gbm.joblib").is_file():
-        print("[Warning] models/risk/gbm.joblib is missing. Video analysis will fail until --retrain completes.")
+    risk_dir = _cfg_dir("models_risk", "models/risk")
+    if not any((risk_dir / name).is_file() for name in ("gbm.joblib", "mlp_gpu.pt", "risk_mlp.pt")):
+        print("[Warning] No risk model (gbm.joblib / mlp_gpu.pt) found. Video analysis will fail until training completes.")
 
     server_script = ROOT / "src" / "traffic_conflict" / "server" / "api_server.py"
     proc = subprocess.Popen([sys.executable, str(server_script), str(port)], cwd=ROOT, text=True)
@@ -813,7 +953,7 @@ def _try_colab_proxy_url(port: int) -> str | None:
 
         url = output.eval_js(f"google.colab.kernel.proxyPort({int(port)})")
         return str(url) if url else None
-    except Exception:
+    except (ImportError, RuntimeError, AttributeError):
         return None
 
 
@@ -933,14 +1073,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--allow-windows", action="store_true", help="Allow --install-extras on Windows (disabled by default to protect local .venv)")
     ap.add_argument("--with-tensorrt", action="store_true", help="Also install tensorrt during --install-extras")
     ap.add_argument("--drive-dir", default=None, help="Google Drive folder for persistent models/outputs (e.g. /content/drive/MyDrive/traffic_conflict_ai)")
-    ap.add_argument("--retrain", action="store_true", help="Run SUMO multi-topology + mixed-VRU build, LightGBM/auto training, evaluation, and dashboard export")
-    ap.add_argument("--backend", default="auto", choices=["auto", "lightgbm", "hist_gbm", "gbm"], help="Risk model backend for --retrain (default: auto)")
+    ap.add_argument("--retrain", action="store_true", help="Run SUMO multi-topology + mixed-VRU build, risk training, evaluation, and dashboard export")
+    ap.add_argument("--backend", default="auto", choices=["auto", "lightgbm", "hist_gbm", "gbm", "pytorch_mlp"], help="Risk model backend for --retrain (default: auto)")
     ap.add_argument("--ind-dir", default=None, help="Optional directory of inD/highD CSV files to ingest during --retrain")
+    ap.add_argument("--ngsim-dir", default=None, help="Optional directory of NGSIM trajectory CSV/parquet files to ingest during --retrain")
+    ap.add_argument("--zenodo-dir", default=None, help="Optional directory of Zenodo Songdo traffic files to ingest during --retrain")
     ap.add_argument("--real-benchmark", action="store_true", help="Also include canonical benchmark suite features during --retrain")
     ap.add_argument("--force-sim", action="store_true", help="Force regeneration of base SUMO simulations during --retrain")
     ap.add_argument("--holdout-topology", default=None, help="Hold out one road topology during --retrain / --train-gpu-risk (e.g. highway_cutin)")
     ap.add_argument("--zone-mode", default="polygon", choices=["polygon", "kinematic_proxy"], help="Zone feature mode forwarded to build_dataset.py (default: polygon)")
     ap.add_argument("--train-gpu-risk", action="store_true", help="Train PyTorch TabularRiskMLP risk model with GPU precision + resumable checkpoints")
+    ap.add_argument("--deploy-pt", action="store_true", help="Deploy trained PyTorch .pt risk model to models/risk/mlp_gpu.pt and activate it in the registry")
     ap.add_argument("--gpu-epochs", type=int, default=10, help="Epochs for --train-gpu-risk (default: 10)")
     ap.add_argument("--gpu-resume", action=argparse.BooleanOptionalAction, default=True, help="Resume --train-gpu-risk from ARTIFACT_DIR/checkpoints/latest.pt")
     ap.add_argument("--gpu-label", default="label_ssm", choices=["label", "label_ssm"], help="Label column for --train-gpu-risk (default: label_ssm)")
@@ -979,7 +1122,7 @@ def _apply_job_manifest(args: argparse.Namespace) -> None:
         args.train_detector = True
     if "export" in jtype or bool(spec.get("export_detector", False)):
         args.export_detector = True
-    if spec.get("backend") in ("auto", "lightgbm", "hist_gbm", "gbm"):
+    if spec.get("backend") in ("auto", "lightgbm", "hist_gbm", "gbm", "pytorch_mlp"):
         args.backend = str(spec["backend"])
     if spec.get("dataset") in ("kitti", "visdrone", "coco_traffic", "hybrid", "all"):
         args.detector_dataset = str(spec["dataset"])
@@ -995,6 +1138,7 @@ def main(argv: list[str] | None = None) -> int:
         args.install_extras,
         args.retrain,
         args.train_gpu_risk,
+        args.deploy_pt,
         args.train_detector,
         args.export_detector,
         bool(args.batch_dir),
@@ -1012,15 +1156,21 @@ def main(argv: list[str] | None = None) -> int:
     if args.install_extras:
         install_extras(allow_windows=args.allow_windows, with_tensorrt=args.with_tensorrt)
 
+    deployed_pt_done = False
     if args.retrain:
         retrain_pipeline(
             backend=args.backend,
             ind_dir=args.ind_dir,
+            ngsim_dir=args.ngsim_dir,
+            zenodo_dir=args.zenodo_dir,
             real_benchmark=args.real_benchmark,
             force_sim=args.force_sim,
             holdout_topology=args.holdout_topology,
             zone_mode=args.zone_mode,
+            deploy_pt=args.deploy_pt,
         )
+        if args.deploy_pt and str(args.backend).lower() in ("pytorch_mlp", "pytorch", "torch", "torch_mlp", "mlp"):
+            deployed_pt_done = True
 
     if args.train_gpu_risk:
         train_gpu_risk_pipeline(
@@ -1028,7 +1178,13 @@ def main(argv: list[str] | None = None) -> int:
             epochs=args.gpu_epochs,
             resume=args.gpu_resume,
             holdout_topology=args.holdout_topology,
+            deploy_pt=args.deploy_pt,
         )
+        if args.deploy_pt:
+            deployed_pt_done = True
+
+    if args.deploy_pt and not deployed_pt_done:
+        deploy_pt_risk_model(activate=True)
 
     if args.train_detector:
         train_traffic_detector(

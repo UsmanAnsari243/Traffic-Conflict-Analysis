@@ -6,16 +6,20 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from ..utils.config import default_video_setting
 
-def resize_frame(frame: np.ndarray, target_width: int = 1280) -> np.ndarray:
-    """Resize a BGR frame proportionally to `target_width` if wider (keeps aspect ratio)."""
+
+def resize_frame(frame: np.ndarray, target_width: int | None = None) -> np.ndarray:
+    """Resize a BGR frame proportionally to `target_width` (defaults to config video.resize_width) if wider."""
+    if target_width is None:
+        target_width = int(default_video_setting("resize_width", 1280))
     if frame is None or frame.size == 0 or target_width <= 0:
         return frame
     h, w = frame.shape[:2]
     if w <= target_width:
         return frame
     scale = target_width / float(w)
-    new_h = max(1, int(round(h * scale)))
+    new_h = max(1, round(h * scale))
     return cv2.resize(frame, (target_width, new_h), interpolation=cv2.INTER_AREA)
 
 
@@ -91,6 +95,4 @@ def is_ego_mount_box(
         if str(cls_name or "").lower() in ("motorcycle", "bicycle") and bw >= 0.18 * frame_w:
             return True
     # Wide lower-half scooter/motorcycle handlebar + phone-mount + mirror cluster (handles letterboxed bars)
-    if str(cls_name or "").lower() in ("motorcycle", "bicycle") and y2 >= 0.84 * frame_h and y1 >= 0.42 * frame_h and bw >= 0.48 * frame_w:
-        return True
-    return False
+    return bool(str(cls_name or "").lower() in ("motorcycle", "bicycle") and y2 >= 0.84 * frame_h and y1 >= 0.42 * frame_h and bw >= 0.48 * frame_w)

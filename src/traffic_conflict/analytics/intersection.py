@@ -9,16 +9,14 @@ import pandas as pd
 from matplotlib.path import Path as MplPath
 
 from .traffic_stats import (
-    is_high_risk,
-    PARKED_SPEED_MPS,
-    VRU_CLASSES,
     _classify_turn,
+    _parked_track_keys,
     _point_to_quadrant,
     _prepare_trajectories,
-    _parked_track_keys,
     _track_end_vectors,
     _track_mode_classes,
     compute_traffic_analytics,
+    is_high_risk,
 )
 
 
@@ -31,9 +29,7 @@ def _segments_intersect_p(p1: tuple[float, float], p2: tuple[float, float], q1: 
     d2 = ccw(q1, q2, p2)
     d3 = ccw(p1, p2, q1)
     d4 = ccw(p1, p2, q2)
-    if ((d1 > 0 and d2 < 0) or (d1 < 0 and d2 > 0)) and ((d3 > 0 and d4 < 0) or (d3 < 0 and d4 > 0)):
-        return True
-    return False
+    return ((d1 > 0 and d2 < 0) or (d1 < 0 and d2 > 0)) and ((d3 > 0 and d4 < 0) or (d3 < 0 and d4 > 0))
 
 
 def _pts_in_poly(pts: np.ndarray, poly: list | np.ndarray) -> np.ndarray:
@@ -219,7 +215,6 @@ def analyze_queues_and_congestion(
             for x_v, y_v in zip(queued["x"].to_numpy(dtype=float), queued["y"].to_numpy(dtype=float))
         ]
         by_t = queued.groupby("_t_key", sort=False)
-        q_counts = by_t["_key"].nunique()
         longest: list[int] = []          # per instant: the most vehicles standing together on one approach
         for _, grp in by_t:
             longest.append(1)
@@ -248,8 +243,7 @@ def analyze_queues_and_congestion(
                     if len(comp) >= 2:
                         c_pts = pts[comp]
                         span = float(math.hypot(float(c_pts[:, 0].max() - c_pts[:, 0].min()), float(c_pts[:, 1].max() - c_pts[:, 1].min())))
-                        if span > max_span_m:
-                            max_span_m = span
+                        max_span_m = max(max_span_m, span)
 
     if not queued.empty:
         max_q = max(longest)
@@ -330,7 +324,7 @@ def build_movement_conflict_matrix(
 ) -> dict[str, Any]:
     """Cross-tabulate conflicts between road-user movements with TTC, risk, and VRU flags."""
     if events is None or events.empty or not track_movements:
-        return {"pairs": [], "high_risk_pairs": [], "unmapped_events": int(len(events)) if events is not None else 0}
+        return {"pairs": [], "high_risk_pairs": [], "unmapped_events": len(events) if events is not None else 0}
 
     tid_lookup = {tid: info for (_, tid), info in track_movements.items()}
     cell_acc: dict[tuple[str, str], dict[str, Any]] = {}
@@ -528,7 +522,7 @@ def diagnose_intersection(
 ) -> dict[str, Any]:
     """Run complete Intersection Intelligence diagnostics (movements, matrix, queues, separated indicators)."""
     cfg = intersection_cfg or {}
-    all_valid, non_ego, duration_s = _prepare_trajectories(traj)
+    _, non_ego, duration_s = _prepare_trajectories(traj)
     track_cls = _track_mode_classes(non_ego)
     parked_keys = _parked_track_keys(non_ego)
 

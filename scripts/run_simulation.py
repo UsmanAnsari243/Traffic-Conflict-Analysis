@@ -7,8 +7,14 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from traffic_conflict.simulation.sumo_runner import (fcd_to_trajectories, junction_zones, parse_emergency_braking,
-                                                     parse_ground_truth, run_sumo, vtype_lengths)
+from traffic_conflict.simulation.sumo_runner import (
+    fcd_to_trajectories,
+    junction_zones,
+    parse_emergency_braking,
+    parse_ground_truth,
+    run_sumo,
+    vtype_lengths,
+)
 from traffic_conflict.utils.config import get
 
 SCENARIO_NETWORKS = {
@@ -44,7 +50,7 @@ eb.to_csv(gt_dir / f"{scene}.emergency_braking.csv", index=False)
 print(f"{scene}: {len(traj)} rows, {traj.track_id.nunique()} vehicles, "
       f"{len(gt)} SUMO-flagged conflicts, {len(eb)} emergency brakings")
 if not args.no_analyse:
-    from traffic_conflict.pipeline.run_pipeline import analyse   # stages 04-08
+    from traffic_conflict.pipeline.run_pipeline import analyse  # stages 04-08
 
     net_xml = SCENARIO_NETWORKS.get(
         args.scenario,

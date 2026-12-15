@@ -23,19 +23,26 @@ except ImportError:
 
 from ..detection.preprocess import is_ego_mount_box
 from ..metrics.pairs import UNMEASURABLE_PAIR_STATES, build_pairs
+from ..models.trust import UntrustedModel, verify_weights
 from ..risk.evt import enrich_safety_indicators
 from ..risk.features import add_features
-from ..models.trust import UntrustedModel, verify_weights
-from ..risk.scorer import MLScorer, kinematic_adjust, risk_tier, tier_thresholds, rule_score
+from ..risk.scorer import (
+    MLScorer,
+    kinematic_adjust,
+    risk_tier,
+    rule_score,
+    tier_thresholds,
+)
 from ..tracking.tracker import (
-    require_local_weights,
-    MultiScaleTrafficDetector,
     VEHICLE_CLASSES,
     VRU_CLASSES,
+    MultiScaleTrafficDetector,
+    configured_traffic_classes,
     deduplicate_overlapping_tracks,
     fuse_rider_tracks,
     get_device_spec,
     normalize_class_name,
+    require_local_weights,
     resolve_model_class_ids,
     resolve_profile_spec,
     resolve_weights,
@@ -45,7 +52,6 @@ from ..trajectory.calibration import (
     derotate_points,
     estimate_frame_roll,
     homography_horizon_y,
-    pixels_to_metres,
 )
 from ..trajectory.motion import (
     EGO_TRACK_ID,
@@ -55,7 +61,7 @@ from ..trajectory.motion import (
     _grid_road_features,
     is_ego_box,
 )
-from ..utils.config import default_path, get
+from ..utils.config import default_path, default_video_setting, get
 
 _LOG = logging.getLogger(__name__)
 
@@ -90,7 +96,7 @@ class LiveConflictDetector:
         model_path: str | None = "active",
         conf: float | None = None,
         history_len: int = 30,
-        fps_default: float = 25.0,
+        fps_default: float | None = None,
         tracker: str | None = None,
         imgsz: int | None = None,
         prefer_exported: bool | None = None,
@@ -102,7 +108,8 @@ class LiveConflictDetector:
         self.mode = spec["profile"] if spec else "custom"
         self.conf = float(conf if conf is not None else (spec["conf"] if spec else 0.20))
         self.history_len = history_len
-        self.fps = fps_default
+        resolved_fps = float(fps_default if fps_default is not None else default_video_setting("fps", 30.0))
+        self.fps = resolved_fps
         self.homography = homography
         self._user_homography = homography is not None
         self.auto_scale = bool(auto_scale) and (homography is None)
@@ -111,6 +118,7 @@ class LiveConflictDetector:
         self._scale_locked = False
         self.imgsz = int(imgsz if imgsz is not None else (spec["imgsz"] if spec else 640))
         self.multiscale = bool(multiscale if multiscale is not None else (spec["multiscale"] if spec else False))
+        self._filter_ego_mount = bool(get("detection", "filter_ego_mount", default=True))
 
         if tracker is None:
             if spec is not None:
@@ -142,7 +150,7 @@ class LiveConflictDetector:
             self.detector = YOLO(resolved_weights)
         except UntrustedModel:
             raise                                   # never swap in another detector for a tampered one
-        except Exception:
+        except Exception:  # noqa: BLE001
             fallback_w = resolve_weights("yolo26n.pt", prefer_exported=prefer_exported, prefer_finetuned=False)
             require_local_weights(fallback_w)
             self.device_spec = get_device_spec(fallback_w)
@@ -160,8 +168,9 @@ class LiveConflictDetector:
                     imgsz=self.imgsz,
                     multiscale=True,
                     device_spec=self.device_spec,
+                    filter_ego_mount=False,
                 )
-            except Exception:
+            except Exception:  # noqa: BLE001
                 self._ms_detector = None
                 self.multiscale = False
 
@@ -171,7 +180,7 @@ class LiveConflictDetector:
         if model_path and (model_path == "active" or Path(model_path).exists()):
             try:
                 self.ml_scorer = MLScorer.load(model_path)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 self._note_ml_failure(exc)
 
         # Per-track rolling kinematic & category voting state
@@ -181,6 +190,7 @@ class LiveConflictDetector:
         self._cls_votes: dict[int, dict[str, float]] = collections.defaultdict(dict)
         self._recent_frames: collections.deque[list[dict[str, Any]]] = collections.deque(maxlen=5)
         self._ego_masks: collections.deque[tuple[int, int, int, int]] = collections.deque(maxlen=32)
+        self._confirmed_ego_ids: set[int] = set()
 
         # Rolling live optical-flow camera odometry state
         self._prev_gray_small: np.ndarray | None = None
@@ -198,7 +208,7 @@ class LiveConflictDetector:
 
         self.last_time = time.time()
         self.frame_count = 0
-        self.current_fps = fps_default
+        self.current_fps = resolved_fps
 
     def pixel_to_world(self, px: float, py: float) -> tuple[float, float]:
         """Convert image pixel coordinate to ground-plane world coordinate (metres)."""
@@ -280,8 +290,8 @@ class LiveConflictDetector:
             return None
         h, w = frame.shape[:2]
         flow_scale = min(1.0, 480.0 / max(w, 1))
-        fw = max(64, int(round(w * flow_scale)))
-        fh = max(64, int(round(h * flow_scale)))
+        fw = max(64, round(w * flow_scale))
+        fh = max(64, round(h * flow_scale))
         fx, fy = fw / float(w), fh / float(h)
         small = cv2.resize(frame, (fw, fh), interpolation=cv2.INTER_AREA) if (w != fw or h != fh) else frame
         gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
@@ -492,26 +502,21 @@ class LiveConflictDetector:
         # 1. Run SOTA Multi-Scale or Single-Pass YOLO + BoT-SORT/ByteTrack
         frame_dets: list[dict[str, Any]] = []
         raw_boxes_all: list[tuple[float, float, float, float]] = []
-        is_moving_cam = getattr(self, "camera_mode", "static") != "static"
 
         if getattr(self, "_ms_detector", None) is not None and self.multiscale:
             raw_dets = self._ms_detector.detect_and_track(frame)
             for d in raw_dets:
                 x1, y1, x2, y2 = float(d["x1"]), float(d["y1"]), float(d["x2"]), float(d["y2"])
                 raw_boxes_all.append((x1, y1, x2, y2))
-                c_name = str(d.get("cls") or "")
-                if is_moving_cam and (
-                    is_ego_box(x1, y1, x2, y2, w_img, h_img)
-                    or is_ego_mount_box(x1, y1, x2, y2, w_img, h_img, c_name)
-                ):
-                    self._ego_masks.append((x1, y1, x2, y2))
-                    continue
                 frame_dets.append({"scene_id": "live", "frame": self.frame_count, **d})
         else:
             tracker_name = getattr(self, "tracker", "botsort.yaml")
             imgsz_val = int(getattr(self, "imgsz", 640))
             dev_spec = getattr(self, "device_spec", get_device_spec())
-            cls_ids = getattr(self, "_target_cls_ids", list(VEHICLE_CLASSES))
+            default_cls_ids = [
+                cid for cid, cname in VEHICLE_CLASSES.items() if cname in configured_traffic_classes()
+            ] or list(VEHICLE_CLASSES)
+            cls_ids = getattr(self, "_target_cls_ids", default_cls_ids)
             id_to_name = getattr(self, "_id_to_name", VEHICLE_CLASSES)
             results = self.detector.track(
                 source=frame,
@@ -537,14 +542,6 @@ class LiveConflictDetector:
                 for tid, (x1, y1, x2, y2), c, cf in zip(ids, xyxy, classes, confs):
                     raw_boxes_all.append((float(x1), float(y1), float(x2), float(y2)))
                     c_name = id_to_name.get(int(c), normalize_class_name(VEHICLE_CLASSES.get(int(c), "car")) or "car")
-                    if is_moving_cam and (
-                        is_ego_box(x1, y1, x2, y2, w_img, h_img)
-                        or is_ego_mount_box(x1, y1, x2, y2, w_img, h_img, c_name)
-                    ):
-                        if not hasattr(self, "_ego_masks"):
-                            self._ego_masks = collections.deque(maxlen=32)
-                        self._ego_masks.append((float(x1), float(y1), float(x2), float(y2)))
-                        continue
                     frame_dets.append({
                         "scene_id": "live",
                         "frame": self.frame_count,
@@ -605,9 +602,16 @@ class LiveConflictDetector:
 
             cls_stable = self._vote_track_class(tid, str(det["cls"]), float(det.get("conf", 0.5)), (x1, y1, x2, y2))
 
-            if is_moving_now and (
-                is_ego_box(x1, y1, x2, y2, w_img, h_img)
-                or is_ego_mount_box(x1, y1, x2, y2, w_img, h_img, cls_stable)
+            filter_ego = getattr(self, "_filter_ego_mount", True)
+            confirmed_ego_ids = getattr(self, "_confirmed_ego_ids", None)
+            if (
+                filter_ego
+                and confirmed_ego_ids is not None
+                and tid in confirmed_ego_ids
+                and (
+                    is_ego_mount_box(x1, y1, x2, y2, w_img, h_img, cls_stable)
+                    or (is_moving_now and is_ego_box(x1, y1, x2, y2, w_img, h_img))
+                )
             ):
                 if not hasattr(self, "_ego_masks"):
                     self._ego_masks = collections.deque(maxlen=32)
@@ -629,7 +633,7 @@ class LiveConflictDetector:
                 "gy": gy,
                 "heading": prev_heading,
             })
-            if is_moving_now and len(hist) >= 4:
+            if filter_ego and len(hist) >= 4:
                 x1_arr = np.array([p.get("x1", p["px"]) for p in hist], dtype=float)
                 y1_arr = np.array([p.get("y1", p["py"]) for p in hist], dtype=float)
                 x2_arr = np.array([p.get("x2", p["px"]) for p in hist], dtype=float)
@@ -644,9 +648,13 @@ class LiveConflictDetector:
                 cx_iqr = float(np.percentile(cx_arr, 85) - np.percentile(cx_arr, 15))
                 y2_std = float(np.std(y2_arr))
                 is_glued = cx_iqr < 0.14 * w_img and y2_std < 0.06 * h_img
-                ego_mount_match = is_glued and is_ego_mount_box(med_x1, med_y1, med_x2, med_y2, w_img, h_img, cls_stable)
+                ego_mount_match = is_glued and (
+                    is_ego_mount_box(med_x1, med_y1, med_x2, med_y2, w_img, h_img, cls_stable)
+                    or (is_moving_now and is_ego_box(med_x1, med_y1, med_x2, med_y2, w_img, h_img))
+                )
                 cockpit_match = (
-                    y2_std < 0.025 * h_img
+                    is_moving_now
+                    and y2_std < 0.025 * h_img
                     and med_y2 >= 0.84 * h_img
                     and (med_x2 - med_x1) >= 0.25 * w_img
                     and (
@@ -657,6 +665,9 @@ class LiveConflictDetector:
                 if ego_mount_match or cockpit_match:
                     if not hasattr(self, "_ego_masks"):
                         self._ego_masks = collections.deque(maxlen=32)
+                    if not hasattr(self, "_confirmed_ego_ids"):
+                        self._confirmed_ego_ids = set()
+                    self._confirmed_ego_ids.add(tid)
                     self._ego_masks.append((med_x1, med_y1, med_x2, med_y2))
                     self.tracks_history.pop(tid, None)
                     continue
@@ -807,7 +818,7 @@ class LiveConflictDetector:
             if self.ml_scorer is not None:
                 try:
                     risk = self.ml_scorer.score(pairs)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     self._note_ml_failure(exc)
             pairs["risk"] = kinematic_adjust(pairs, risk)
             invalid_gate_vals = {
@@ -884,7 +895,7 @@ class LiveConflictDetector:
         conflicts: list[dict[str, Any]],
     ) -> np.ndarray:
         """Render trajectory tails, boxes with category/speed/distance, and telemetry bar."""
-        h, w = img.shape[:2]
+        _h, w = img.shape[:2]
 
         # Draw trajectory tails
         for tid, v in vehicles.items():

@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from traffic_conflict.models.registry import register_model  # noqa: E402
+from traffic_conflict.models.registry import register_model
 
 
 def main(argv=None):

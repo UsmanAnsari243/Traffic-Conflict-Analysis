@@ -12,11 +12,11 @@ Usage:
 """
 from __future__ import annotations
 
-from fractions import Fraction
 import argparse
 import json
 import sys
 import time
+from fractions import Fraction
 from pathlib import Path
 
 import cv2
@@ -26,7 +26,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from traffic_conflict.pipeline.stream import LiveConflictDetector
-from traffic_conflict.trajectory.calibration import auto_estimate_homography, fit_homography, load_homography
+from traffic_conflict.trajectory.calibration import (
+    auto_estimate_homography,
+    fit_homography,
+)
 from traffic_conflict.trajectory.motion import detect_active_area
 
 
@@ -144,7 +147,7 @@ def main(argv: list[str] | None = None):
             av_stream.height = h
             av_stream.pix_fmt = "yuv420p"
             av_stream.options = {"crf": "22", "preset": "fast"}
-        except Exception:
+        except Exception:  # noqa: BLE001
             fourcc = cv2.VideoWriter_fourcc(*"mp4v")
             writer = cv2.VideoWriter(str(out_p), fourcc, fps, (w, h))
         print(f"Recording output to: {args.out}")

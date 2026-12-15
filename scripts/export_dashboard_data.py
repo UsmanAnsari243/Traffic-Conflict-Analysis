@@ -14,14 +14,13 @@ import json
 import math
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
-DEST = ROOT / "frontend" / "data" / "dashboard.json"
 
 
 def sha256_file(path: Path) -> str | None:
@@ -34,8 +33,10 @@ def sha256_file(path: Path) -> str | None:
     return digest.hexdigest()
 
 sys.path.insert(0, str(ROOT / "src"))
-from traffic_conflict.risk.manifest import verify_auxiliary_results  # noqa: E402
-from traffic_conflict.utils.config import get  # noqa: E402
+from traffic_conflict.risk.manifest import verify_auxiliary_results
+from traffic_conflict.utils.config import default_path, get
+
+DEST = default_path("dashboard_json", "frontend/data/dashboard.json") or (ROOT / "frontend" / "data" / "dashboard.json")
 
 TTC_DANGER = get("risk", "baseline", "ttc_threshold_s", default=1.5)
 _levels = get("risk", "risk_levels", default={"low": 0.10, "medium": 0.30, "high": 0.60})
@@ -79,7 +80,8 @@ def rnd(x, n=2):
 
 def build_evidence(eval_dir: Path | None = None) -> dict | None:
     """Evaluation tables (held-out scenes, SUMO ground truth) so the frontend can show how well the model works."""
-    res = Path(eval_dir) if eval_dir is not None else (ROOT / "evaluation" / "results")
+    res = Path(eval_dir) if eval_dir is not None else (default_path("evaluation_results", "evaluation/results") or (ROOT / "evaluation" / "results"))
+    models_risk_dir = default_path("models_risk", "models/risk") or (ROOT / "models" / "risk")
     if not (res / "event_level_vs_sumo.csv").exists():
         return None
 
@@ -96,12 +98,13 @@ def build_evidence(eval_dir: Path | None = None) -> dict | None:
     for r in shap_rows:
         r["name"] = FACTOR_NAMES.get(r["feature"], r["feature"])
 
-    model_meta = {}
-    meta_p = ROOT / "models" / "risk" / "gbm.json"
-    if meta_p.is_file():
+    def _read_model_meta(meta_path: Path) -> dict:
+        if not meta_path.is_file():
+            return {}
         try:
-            raw_m = json.loads(meta_p.read_text(encoding="utf-8"))
-            model_meta = {
+            raw_m = json.loads(meta_path.read_text(encoding="utf-8"))
+            return {
+                "license": raw_m.get("license"),
                 "backend": raw_m.get("backend"),
                 "label": raw_m.get("label"),
                 "features": len(raw_m.get("feature_cols") or []),
@@ -119,7 +122,10 @@ def build_evidence(eval_dir: Path | None = None) -> dict | None:
                 "metrics": raw_m.get("metrics"),
             }
         except ValueError:
-            pass
+            return {}
+
+    model_meta = _read_model_meta(models_risk_dir / "gbm.json")
+    pt_model_meta = _read_model_meta(models_risk_dir / "mlp_gpu.json")
 
     comp_metrics = {}
     evaluation_run = None
@@ -134,7 +140,7 @@ def build_evidence(eval_dir: Path | None = None) -> dict | None:
                 sha256_file(res / name) == expected_hash
                 for name, expected_hash in expected_results.items()
             )
-            model_path = ROOT / "models" / "risk" / "gbm.joblib"
+            model_path = models_risk_dir / "gbm.joblib"
             actual_model_sha = sha256_file(model_path)
             metadata_model_sha = model_meta.get("artifact_sha256")
             evaluation_model_sha = evaluation_run.get("model_sha256")
@@ -170,6 +176,18 @@ def build_evidence(eval_dir: Path | None = None) -> dict | None:
                     k: sumo_m["vru_subset_ssm_eval"].get(k)
                     for k in ("precision", "recall", "f1", "pr_auc", "roc_auc")
                 }
+            pt_m = (cm_raw.get("models") or {}).get("PyTorch MLP risk score (.pt)", {})
+            if "sumo_ssm_label_eval" in pt_m:
+                comp_metrics["pt_mlp_ssm"] = {
+                    k: pt_m["sumo_ssm_label_eval"].get(k)
+                    for k in ("precision", "recall", "f1", "pr_auc", "roc_auc", "ece", "brier_score")
+                }
+            leg_m = (cm_raw.get("models") or {}).get("Legacy synthetic baseline (archived)", {})
+            if "sumo_ssm_label_eval" in leg_m:
+                comp_metrics["legacy_baseline_ssm"] = {
+                    k: leg_m["sumo_ssm_label_eval"].get(k)
+                    for k in ("precision", "recall", "f1", "pr_auc", "roc_auc", "ece", "brier_score")
+                }
         except ValueError:
             pass
 
@@ -177,6 +195,7 @@ def build_evidence(eval_dir: Path | None = None) -> dict | None:
 
     return {
         "model_meta": model_meta,
+        "pt_model_meta": pt_model_meta,
         "evaluation_run": evaluation_run or {
             "model_artifact_match": "unverified",
             "notice": "Evaluation files predate run-level artifact provenance. Re-run scripts/evaluate.py to bind results to a model and dataset manifest.",
@@ -205,7 +224,7 @@ def main(argv: list[str] | None = None) -> None:
     out_path = Path(args.out) if args.out else DEST
 
     payload = {
-        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "data_source": {
             "source_type": "real_video_workspace",
             "label": "NO REAL VIDEO LOADED — Analyze or Select a Traffic Video",

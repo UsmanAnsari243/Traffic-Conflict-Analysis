@@ -6,7 +6,11 @@ from typing import Any
 
 import numpy as np
 
-from traffic_conflict.trajectory.calibration import fit_homography, pixels_to_metres, reprojection_error_m
+from traffic_conflict.trajectory.calibration import (
+    fit_homography,
+    pixels_to_metres,
+    reprojection_error_m,
+)
 
 
 def _compute_calibration_preview(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
@@ -130,13 +134,13 @@ def _compute_calibration_preview(payload: dict[str, Any]) -> tuple[dict[str, Any
         ]
 
     grid_lines: list[dict[str, Any]] = []
-    n_x = int(round((gx_hi - gx_lo) / step)) + 1
+    n_x = round((gx_hi - gx_lo) / step) + 1
     for ix in range(n_x):
         gx = gx_lo + ix * step
         seg = _project_world_segment(gx, gy_lo, gx, gy_hi)
         if seg is not None:
             grid_lines.append({"axis": "x", "value_m": round(gx, 2), "p1": seg[0], "p2": seg[1]})
-    n_y = int(round((gy_hi - gy_lo) / step)) + 1
+    n_y = round((gy_hi - gy_lo) / step) + 1
     for iy in range(n_y):
         gy = gy_lo + iy * step
         seg = _project_world_segment(gx_lo, gy, gx_hi, gy)

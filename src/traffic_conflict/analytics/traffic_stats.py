@@ -72,7 +72,7 @@ def _sanitize_json(obj: Any) -> Any:
     return str(obj)
 
 
-def _round_finite(val: float | int | None, dp: int = 2, default: float | None = 0.0) -> float | None:
+def _round_finite(val: float | None, dp: int = 2, default: float | None = 0.0) -> float | None:
     if val is None:
         return default
     v = float(val)
@@ -987,7 +987,7 @@ def _compute_compliance_violations(
         "rolling_stops": len(rs),
     }
     return {
-        "total_violations": int(len(all_events)),
+        "total_violations": len(all_events),
         "counts": counts,
         "events": all_events[:25],
     }
@@ -1005,7 +1005,7 @@ def _compute_time_series(
     t_max = float(all_valid["t"].max())
     span = max(0.0, t_max - t_min)
     bin_s = float(max(1.0, round(span / 20.0))) if span > 0.0 else 5.0
-    n_bins = max(1, int(math.ceil(span / bin_s))) if span > 0.0 else 1
+    n_bins = max(1, math.ceil(span / bin_s)) if span > 0.0 else 1
 
     if non_ego.empty:
         return [

@@ -1,4 +1,8 @@
-"""Produces contributing factors (SHAP feature attribution + physical override parity) and human-readable summary."""
+"""Produces contributing factors (TreeSHAP or PyTorch Integrated Gradients + physical override parity) and summary."""
+from __future__ import annotations
+
+from typing import Any
+
 import numpy as np
 import pandas as pd
 import shap
@@ -29,7 +33,7 @@ PHRASES = {
 }
 
 
-def _model_feature_cols(model, feature_cols: list[str] | None = None) -> list[str]:
+def _model_feature_cols(model: Any, feature_cols: list[str] | None = None) -> list[str]:
     if feature_cols is not None:
         return [str(c) for c in feature_cols]
     for attr in ("_tc_feature_cols", "feature_names_in_", "feature_name_"):
@@ -39,7 +43,113 @@ def _model_feature_cols(model, feature_cols: list[str] | None = None) -> list[st
     return list(FEATURES)
 
 
-def _normalize_shap_values(sv) -> np.ndarray:
+def _is_torch_module(model: Any) -> bool:
+    try:
+        import torch
+    except ImportError:
+        return False
+    return isinstance(model, torch.nn.Module)
+
+
+def _module_device(model: Any):
+    import torch
+
+    for param in model.parameters():
+        return param.device
+    for buf in model.buffers():
+        return buf.device
+    return torch.device("cpu")
+
+
+def _extract_logits(out: Any, batch_size: int):
+    if out.ndim == 0:
+        return out.reshape(1)
+    if out.ndim == 1:
+        return out
+    if out.shape[-1] == 1:
+        return out.squeeze(-1)
+    if out.shape[-1] == 2:
+        return out[:, 1] - out[:, 0]
+    return out.reshape(batch_size, -1)[:, -1]
+
+
+class _TorchIntegratedGradientsExplainer:
+    """Deterministic 16-step Integrated Gradients explainer in log-odds space for torch.nn.Module."""
+
+    def __init__(self, model: Any, feature_cols: list[str], *, steps: int = 16) -> None:
+        self.model = model
+        self.feature_cols = list(feature_cols)
+        self.steps = max(1, int(steps))
+        self.expected_value = self._compute_base_value()
+
+    def _baseline_tensor(self, device):
+        import torch
+
+        n_feat = len(self.feature_cols)
+        feat_mean = getattr(self.model, "feature_mean", None)
+        if isinstance(feat_mean, torch.Tensor) and feat_mean.numel() == n_feat:
+            return feat_mean.detach().to(device=device, dtype=torch.float32).reshape(1, n_feat)
+        return torch.zeros((1, n_feat), device=device, dtype=torch.float32)
+
+    def _compute_base_value(self) -> float:
+        import torch
+
+        dev = _module_device(self.model)
+        was_training = bool(self.model.training)
+        self.model.eval()
+        try:
+            with torch.no_grad():
+                base = self._baseline_tensor(dev)
+                base_logit = _extract_logits(self.model(base), 1)
+                return float(base_logit[0].detach().cpu().item())
+        finally:
+            self.model.train(was_training)
+
+    def shap_values(self, X: pd.DataFrame) -> np.ndarray:
+        import torch
+
+        if X.empty:
+            return np.zeros((0, len(self.feature_cols)), dtype=float)
+
+        x_np = X[self.feature_cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=np.float32, copy=True)
+        x_np = np.nan_to_num(x_np, nan=0.0, posinf=0.0, neginf=0.0)
+
+        dev = _module_device(self.model)
+        was_training = bool(self.model.training)
+        self.model.eval()
+        try:
+            x_t = torch.from_numpy(x_np).to(device=dev, dtype=torch.float32)
+            base = self._baseline_tensor(dev).expand_as(x_t)
+            diff = x_t - base
+            alphas = (torch.arange(self.steps, device=dev, dtype=torch.float32) + 0.5) / float(self.steps)
+            grad_sum = torch.zeros_like(x_t)
+
+            with torch.enable_grad():
+                for alpha in alphas:
+                    x_step = (base + alpha * diff).detach().requires_grad_(True)
+                    logits = _extract_logits(self.model(x_step), x_step.shape[0])
+                    (grads,) = torch.autograd.grad(
+                        logits.sum(),
+                        x_step,
+                        retain_graph=False,
+                        create_graph=False,
+                    )
+                    grad_sum = grad_sum + grads.detach()
+
+            mean_grad_logit = grad_sum / float(self.steps)
+            attributions = (diff * mean_grad_logit).detach().cpu().numpy().astype(float)
+            return np.nan_to_num(attributions, nan=0.0, posinf=0.0, neginf=0.0)
+        finally:
+            self.model.train(was_training)
+
+
+def _build_explainer(model: Any, feature_cols: list[str]):
+    if _is_torch_module(model):
+        return _TorchIntegratedGradientsExplainer(model, feature_cols, steps=16)
+    return shap.TreeExplainer(model)
+
+
+def _normalize_shap_values(sv: Any) -> np.ndarray:
     if isinstance(sv, list):
         sv = sv[-1]
     arr = np.asarray(sv, dtype=float)
@@ -76,9 +186,11 @@ def _kinematic_override_reason(ev: pd.Series, boost: float, risk_model: float) -
 
 
 class RiskExplainer:
-    def __init__(self, model, feature_cols: list[str] | None = None):
+    def __init__(self, model: Any, feature_cols: list[str] | None = None):
+        self.model = model
         self.feature_cols = _model_feature_cols(model, feature_cols)
-        self.explainer = shap.TreeExplainer(model)
+        self.is_torch = _is_torch_module(model)
+        self.explainer = _build_explainer(model, self.feature_cols)
 
     def explain(self, events: pd.DataFrame, top_k: int = 3) -> pd.DataFrame:
         if events.empty:
@@ -107,10 +219,10 @@ class RiskExplainer:
 
             level = ev.get("risk_level")
             level = level if isinstance(level, str) and level else risk_tier(risk_val)
-            summary = (f"{level.capitalize()} risk {risk_val:.0f}% "
-                       f"({ev.conflict_type.replace('_', ' ')}): " + ", ".join(reasons))
+            ctype = str(ev.get("conflict_type") or "conflict").replace("_", " ")
+            summary = f"{level.capitalize()} risk {risk_val:.0f}% ({ctype}): " + ", ".join(reasons)
             out.append({
-                "event_id": ev.event_id,
+                "event_id": ev.get("event_id", i),
                 "primary_factor": primary,
                 "factors": dict(top.round(3)),
                 "summary": summary,
@@ -118,16 +230,29 @@ class RiskExplainer:
             })
         return pd.DataFrame(out)
 
+    def explain_event(self, event: pd.Series | dict[str, Any], top_k: int = 3) -> dict[str, Any]:
+        """Explain a single conflict event row and return the attribution dictionary."""
+        df = pd.DataFrame([event])
+        return self.explain(df, top_k=top_k).iloc[0].to_dict()
 
-def full_contributions(model, rows: pd.DataFrame, explainer: RiskExplainer | None = None):
-    """Every feature's SHAP contribution (positive AND negative) for each row, plus the model's base value.
+
+def full_contributions(
+    model: Any,
+    rows: pd.DataFrame,
+    explainer: RiskExplainer | None = None,
+) -> tuple[pd.DataFrame, float]:
+    """Every feature's log-odds contribution (positive AND negative) for each row, plus the model's base value.
 
     Returns (contributions DataFrame with one column per feature, base_value). Contributions are in log-odds;
     base + sum(contributions) is the classifier's raw log-odds. The displayed score is calibrated and may be
     capped or raised by kinematic rules, so a waterfall chart does not end at it.
     """
     cols = explainer.feature_cols if explainer is not None else _model_feature_cols(model)
-    ex = explainer.explainer if explainer is not None else shap.TreeExplainer(model)
+    ex = explainer.explainer if explainer is not None else _build_explainer(model, cols)
+    if rows.empty:
+        ev = np.ravel(ex.expected_value)
+        base = float(ev[-1] if len(ev) > 1 else ev[0])
+        return pd.DataFrame(columns=cols, index=rows.index, dtype=float), base
     X = ensure_feature_columns(rows, cols)[cols]
     sv = _normalize_shap_values(ex.shap_values(X))
     ev = np.ravel(ex.expected_value)
@@ -135,7 +260,7 @@ def full_contributions(model, rows: pd.DataFrame, explainer: RiskExplainer | Non
     return pd.DataFrame(sv, columns=cols, index=rows.index), base
 
 
-def global_importance(model, rows: pd.DataFrame) -> pd.Series:
-    """Mean |SHAP| per feature over `rows`: which inputs drive the risk score overall."""
+def global_importance(model: Any, rows: pd.DataFrame) -> pd.Series:
+    """Mean |attribution| per feature over `rows`: which inputs drive the risk score overall."""
     contrib, _ = full_contributions(model, rows)
     return contrib.abs().mean().sort_values(ascending=False)

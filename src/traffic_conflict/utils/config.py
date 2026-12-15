@@ -1,5 +1,5 @@
 """Loads YAML configs from configs/."""
-from functools import lru_cache
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +13,7 @@ def load_config(path: str | Path) -> dict:
         return yaml.safe_load(f)
 
 
-@lru_cache(maxsize=None)
+@cache
 def cfg(name: str) -> dict:
     """configs/<name>.yaml, cached. A missing file gives {} so callers fall back to their defaults."""
     p = ROOT / "configs" / f"{name}.yaml"

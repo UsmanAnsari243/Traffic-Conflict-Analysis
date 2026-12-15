@@ -1,6 +1,9 @@
 """Modifies trajectories (slow down, delay), models follower waves, and re-scores counterfactual risk."""
 from __future__ import annotations
 
+from types import SimpleNamespace
+from typing import Any
+
 import numpy as np
 import pandas as pd
 
@@ -29,7 +32,7 @@ def _replay(traj, track_id, t0, tau_of_t, rate_of_t, change_of_rate_of_t):
     With tau the original time shown at time t: velocity = v(tau) * tau', acceleration = a(tau) * tau'^2 + v(tau) * tau''.
     """
     original = traj[traj.track_id == track_id].sort_values("t")
-    traj, m, tr, after = _retime(traj, track_id, t0, tau_of_t)
+    traj, _m, tr, after = _retime(traj, track_id, t0, tau_of_t)
     t = tr.t[after].to_numpy(dtype=float)
     tau, rate, change = tau_of_t(t), rate_of_t(t), change_of_rate_of_t(t)
     speed_then = np.interp(tau, original.t, original.speed)
@@ -273,6 +276,52 @@ def minimum_slowdown(traj, event, score_fn, target: float, max_cut: float = 0.5,
     }
 
 
+def _coerce_signal_event(row: Any, traj: pd.DataFrame) -> SimpleNamespace | None:
+    """Normalize an event row or object so ``compare()`` has track IDs, scene, bounds, and speeds."""
+    a_raw = getattr(row, "track_id_a", None)
+    b_raw = getattr(row, "track_id_b", None)
+    if a_raw is None or b_raw is None or pd.isna(a_raw) or pd.isna(b_raw):
+        return None
+    a = int(a_raw)
+    b = int(b_raw)
+    default_scene = str(traj["scene_id"].iloc[0]) if "scene_id" in traj.columns and not traj.empty else "scene_0"
+    scene_id = str(getattr(row, "scene_id", default_scene) or default_scene)
+    pair_id = getattr(row, "pair_id", None)
+    if not pair_id:
+        pair_id = f"{min(a, b)}_{max(a, b)}"
+    t_min = float(traj["t"].min()) if "t" in traj.columns and not traj.empty else 0.0
+    t_max = float(traj["t"].max()) if "t" in traj.columns and not traj.empty else 0.0
+    t_anchor = getattr(row, "timestamp_s", None)
+    t_start = getattr(row, "t_start", None)
+    t_end = getattr(row, "t_end", None)
+    if t_start is None or pd.isna(t_start):
+        t_start = float(t_anchor) if t_anchor is not None and not pd.isna(t_anchor) else t_min
+    if t_end is None or pd.isna(t_end):
+        t_end = float(t_start) + 1.0 if t_anchor is not None and not pd.isna(t_anchor) else t_max
+
+    def _track_speed(tid: int, attr: str) -> float:
+        val = getattr(row, attr, None)
+        if val is not None and not pd.isna(val):
+            return float(val)
+        if "track_id" in traj.columns and "speed" in traj.columns:
+            sub = traj.loc[traj["track_id"] == tid, "speed"]
+            if not sub.empty:
+                return float(np.nanmean(sub.to_numpy(dtype=float)))
+        return 0.0
+
+    return SimpleNamespace(
+        event_id=getattr(row, "event_id", f"sig_{pair_id}"),
+        scene_id=scene_id,
+        pair_id=str(pair_id),
+        track_id_a=a,
+        track_id_b=b,
+        speed_a=_track_speed(a, "speed_a"),
+        speed_b=_track_speed(b, "speed_b"),
+        t_start=float(t_start),
+        t_end=float(t_end),
+    )
+
+
 def evaluate_signal_intervention(
     traj: pd.DataFrame,
     events: pd.DataFrame,
@@ -280,12 +329,22 @@ def evaluate_signal_intervention(
     *,
     affected_track_ids: list[int] | None = None,
     delay_s: float = 2.5,
+    signal_source: str | None = None,
 ) -> dict:
     """Counterfactual estimate for adding a Leading Pedestrian Interval / All-Red clearance delay."""
-    if events is None or events.empty:
-        return {"events_tested": 0, "mean_risk_reduction_pts": 0.0, "simulation_fidelity": "signal_phase_offset_proxy", "assumptions": "Applies uniform phase delay to crossing conflicting vehicles; real signal queue dynamics require SUMO."}
+    if traj is None or traj.empty or events is None or events.empty:
+        out = {
+            "intervention": f"all_red_or_lpi_delay_{delay_s}s",
+            "events_tested": 0,
+            "mean_risk_reduction_pts": 0.0,
+            "simulation_fidelity": "signal_phase_offset_proxy",
+            "assumptions": "Applies uniform phase delay to crossing conflicting vehicles; real signal queue dynamics require SUMO.",
+        }
+        if signal_source is not None:
+            out["signal_source"] = str(signal_source)
+        return out
     sub = events.copy()
-    if affected_track_ids:
+    if affected_track_ids and {"track_id_a", "track_id_b"} <= set(sub.columns):
         tset = set(map(int, affected_track_ids))
         sub = sub[sub["track_id_a"].isin(tset) | sub["track_id_b"].isin(tset)]
     if sub.empty:
@@ -293,12 +352,18 @@ def evaluate_signal_intervention(
 
     deltas = []
     for row in sub.head(5).itertuples():
-        res = compare(traj, row, delay, score_fn, seconds=float(delay_s))
+        ev = _coerce_signal_event(row, traj)
+        if ev is None:
+            continue
+        res = compare(traj, ev, delay, score_fn, seconds=float(delay_s))
         deltas.append(res["reduction_pts"])
-    return {
+    out = {
         "intervention": f"all_red_or_lpi_delay_{delay_s}s",
         "events_tested": len(deltas),
         "mean_risk_reduction_pts": round(float(np.mean(deltas)), 1) if deltas else 0.0,
         "simulation_fidelity": "signal_phase_offset_proxy",
         "assumptions": "Applies arrival phase offset to active conflict pairs; does not re-simulate multi-cycle platoon progression.",
     }
+    if signal_source is not None:
+        out["signal_source"] = str(signal_source)
+    return out

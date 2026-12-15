@@ -41,7 +41,6 @@ def classify_signal_roi_hsv(
     H, S, V = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
 
     # Split ROI into 3 housing zones
-    lamps: list[np.ndarray] = []
     rh, rw = roi.shape[:2]
     if str(orientation).lower() == "horizontal":
         t = rw // 3
@@ -155,7 +154,7 @@ def extract_signal_timeline_from_video_rois(
     fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
     if not math.isfinite(fps) or fps <= 1.0:
         fps = 30.0
-    step = max(1, int(round(fps / max(float(sample_hz), 0.2))))
+    step = max(1, round(fps / max(float(sample_hz), 0.2)))
     dt_s = step / fps
 
     observations: list[dict[str, Any]] = []
@@ -333,7 +332,7 @@ def summarize_signal_timeline(
 
     note = (
         "Observed visually from configured camera ROI — timings are visual estimates, NOT authoritative controller logs."
-        if source_mode == "visual_roi_detector"
+        if source_mode in ("visual_roi_detector", "visual_roi_heuristic")
         else f"Signal state timeline sourced from {source_mode}."
     )
     return {

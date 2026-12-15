@@ -29,7 +29,7 @@ if str(SRC_DIR) not in sys.path:
 
 from traffic_conflict.compute.colab_gpu import (
     configure_torch_precision,
-    detect_gpu_profile,
+    detect_runtime_accelerator,
     resolve_artifact_dir,
 )
 
@@ -59,8 +59,9 @@ def resolve_backbone(arch: str, train_cfg: dict[str, Any], *, offline: bool = Fa
                 f"(checked {direct_p} and {local_p})."
             )
         return str(arch)
-    if torch.cuda.is_available():
-        vram_gb = torch.cuda.get_device_properties(0).total_memory / 1e9
+    acc = detect_runtime_accelerator()
+    if acc["cuda_available"]:
+        vram_gb = float(acc.get("vram_gb", 0.0) or 0.0)
         name = (
             str(train_cfg.get("default_arch_gpu_large", "yolo26l.pt"))
             if vram_gb >= 20.0
@@ -289,11 +290,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     art_dir = resolve_artifact_dir()
-    gpu_profile = detect_gpu_profile()
+    acc = detect_runtime_accelerator()
+    gpu_profile = acc["gpu_profile"]
     configure_torch_precision(gpu_profile)
 
     backbone = resolve_backbone(args.arch, train_cfg, offline=offline)
-    device = 0 if torch.cuda.is_available() else "cpu"
+    device = acc["ultralytics"]["device"]
     if args.out is not None:
         out_pt = Path(args.out)
         if not out_pt.is_absolute():

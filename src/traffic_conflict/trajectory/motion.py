@@ -12,6 +12,7 @@ speeds, which still give correct TTC) and a warning is reported.
 from __future__ import annotations
 
 from collections import defaultdict
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
@@ -26,17 +27,17 @@ from .calibration import (
 )
 from .odometry import (
     MAX_SPEED_MPS,
-    ODOMETRY_HZ,
-    ROAD_ROI,
+    ODOMETRY_HZ,  # noqa: F401
+    ROAD_ROI,  # noqa: F401
     _chain_poses,
-    _check_planar_consistency,
-    _detect_frame_times,
-    _grid_road_features,
+    _check_planar_consistency,  # noqa: F401
+    _detect_frame_times,  # noqa: F401
+    _grid_road_features,  # noqa: F401
     _interval_dt,
     _reject_outlier_motions,
     _retime,
-    _rigid_2d,
-    frame_times,
+    _rigid_2d,  # noqa: F401
+    frame_times,  # noqa: F401
     scan_video_motion,
 )
 from .uncertainty import (
@@ -680,7 +681,7 @@ def _debounce_static(static: np.ndarray, fps: float, max_gap_s: float = 0.7, max
     s = static.copy()
     n = len(s)
     edges = np.flatnonzero(np.r_[True, s[1:] != s[:-1], True])
-    for a, b in zip(edges[:-1], edges[1:]):
+    for a, b in pairwise(edges):
         if s[a]:
             continue
         length = b - a
@@ -702,7 +703,7 @@ def _debounce_static(static: np.ndarray, fps: float, max_gap_s: float = 0.7, max
         fin_all = imi[np.isfinite(imi)]
         if len(fin_all) and float(np.percentile(fin_all, 90)) >= max(4.5, 5.5 * float(imi_thr)):
             run_edges = np.flatnonzero(np.r_[True, s[1:] != s[:-1], True])
-            for a, b in zip(run_edges[:-1], run_edges[1:]):
+            for a, b in pairwise(run_edges):
                 if not s[a] or b >= n:
                     continue
                 tail_imi = imi[b:]
@@ -1049,7 +1050,7 @@ def tracks_to_trajectories(tracks: pd.DataFrame, H: np.ndarray, fps: float,
                 video_path, tracks, H, fps, w, h, ego_tids,
                 active_area=active_area, ego_tracks=ego_raw,
             )
-        except Exception as exc:   # odometry is an enhancement: never lose the analysis over it
+        except Exception as exc:   # noqa: BLE001 — odometry is an enhancement: never lose the analysis over it
             info["warnings"].append(f"Video motion scan failed ({exc}); speeds are camera-relative.")
     t_eff = scan.get("t_eff") if scan else None
     rolls = scan.get("rolls") if scan else None
@@ -1076,7 +1077,7 @@ def tracks_to_trajectories(tracks: pd.DataFrame, H: np.ndarray, fps: float,
             and med_bw >= max(24.0, 0.06 * w)
             and n_unclipped >= 3
         )
-        eff_min_s = min(min_seconds, 0.25) if (len(tr) >= max(5, int(round(0.25 * eff_fps))) and med_conf >= 0.35 and near_foreground) else min_seconds
+        eff_min_s = min(min_seconds, 0.25) if (len(tr) >= max(5, round(0.25 * eff_fps)) and med_conf >= 0.35 and near_foreground) else min_seconds
         if span_s < eff_min_s or len(tr) < MIN_COVERAGE * span_s * eff_fps:
             continue
         med_u = float(tr["u"].median())
@@ -1101,7 +1102,6 @@ def tracks_to_trajectories(tracks: pd.DataFrame, H: np.ndarray, fps: float,
     if scan and scan["samples"]:
         p, fail_frac = _chain_poses(scan["samples"], eff_fps, scan["n_frames"], t_eff)
         rejected = _reject_outlier_motions(scan["samples"], eff_fps, t_eff=t_eff)
-        eff_fail_frac = sum(e is None for *_, e in rejected) / len(rejected)
         measured_sp = np.array([
             np.hypot(*e[1]) / _interval_dt(f0, f1, eff_fps, t_eff)
             for f0, f1, e in rejected if e is not None
@@ -1178,7 +1178,7 @@ def tracks_to_trajectories(tracks: pd.DataFrame, H: np.ndarray, fps: float,
             for tid, tr_cand in list(prepared.items()):
                 if tid == EGO_TRACK_ID:
                     continue
-                _, y2_m, u_m, u_sp, v_sp, net_uv = track_box_stats.get(tid, (0.0, 0.0, 0.0, 999.0, 999.0, 999.0))
+                _, y2_m, _, u_sp, v_sp, net_uv = track_box_stats.get(tid, (0.0, 0.0, 0.0, 999.0, 999.0, 999.0))
                 dur_s = float(tr_cand["frame"].max() - tr_cand["frame"].min()) / max(eff_fps, 1.0)
                 st_arr = imi_static.get(tid)
                 st_frac = float(np.nanmean(st_arr)) if st_arr is not None and len(st_arr) else 0.0
@@ -1243,7 +1243,7 @@ def tracks_to_trajectories(tracks: pd.DataFrame, H: np.ndarray, fps: float,
         calib_status = "metric_scaled"
     info["calibration_status"] = calib_status
     est_method = (
-        f"kalman_rts_vo_fused"
+        "kalman_rts_vo_fused"
         if info["ego_motion"] == "visual_odometry"
         else (f"kalman_rts_{info['ego_motion']}" if info["ego_motion"] != "none" else "kalman_rts_homography")
     )

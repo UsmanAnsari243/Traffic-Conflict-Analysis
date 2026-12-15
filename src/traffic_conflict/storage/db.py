@@ -4,14 +4,14 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import shutil
 import sqlite3
 import threading
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_DB_PATH = ROOT / "data" / "app_state.sqlite"
@@ -35,7 +35,7 @@ def get_db_path() -> Path:
 
 
 def _utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def _json_dumps(obj: Any) -> str:
@@ -496,7 +496,7 @@ def upsert_camera(cam: dict[str, Any], db_path: Path | None = None) -> dict[str,
                 return cam[key]
             if existing is not None:
                 col = existing_col or key
-                if col in existing.keys() and existing[col] is not None:
+                if col in set(existing.keys()) and existing[col] is not None:
                     return existing[col]
             return default
 
@@ -843,7 +843,7 @@ def list_warnings(
 def update_warning_state(warning_id: str, new_state: str, db_path: Path | None = None) -> dict[str, Any] | None:
     now = _utc_now()
     with transaction(db_path) as conn:
-        cur = conn.execute(
+        conn.execute(
             # a finished warning stays finished: acknowledging it must not reopen it
             "UPDATE warning_events SET state = ?, updated_at = ? WHERE warning_id = ?"
             " AND NOT (state IN ('resolved', 'expired') AND ? != 'resolved')",

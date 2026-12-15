@@ -37,15 +37,154 @@ class GpuProfile:
         return asdict(self)
 
 
-def _classify_gpu_tier(gpu_name: str) -> str:
-    upper = gpu_name.upper()
+def _mps_is_available() -> bool:
+    """Return True when Apple Silicon MPS backend is available in PyTorch."""
+    try:
+        mps_backend = getattr(torch.backends, "mps", None)
+        return bool(mps_backend is not None and mps_backend.is_available())
+    except (RuntimeError, AttributeError):
+        return False
+
+
+def cuda_device_index(device: str | int | None) -> int | None:
+    """Extract numeric CUDA device index from strings like 'cuda:1' or integer indices."""
+    if isinstance(device, bool):
+        return None
+    if isinstance(device, int):
+        return device if device >= 0 else None
+    raw = str(device or "").strip().lower()
+    if raw == "cuda":
+        return 0
+    if raw.startswith("cuda:"):
+        tail = raw.split(":", 1)[1].strip()
+        if tail.isdigit():
+            return int(tail)
+    if raw.isdigit():
+        return int(raw)
+    return None
+
+
+def _cuda_device_memory_bytes(idx: int) -> tuple[float, float]:
+    """Return (free_bytes, total_bytes) for CUDA device idx, falling back to total_memory."""
+    total_bytes = 0.0
+    try:
+        props = torch.cuda.get_device_properties(idx)
+        total_bytes = float(getattr(props, "total_memory", 0) or 0)
+    except (RuntimeError, AssertionError, AttributeError, TypeError, ValueError):
+        total_bytes = 0.0
+
+    try:
+        free_b, mem_total_b = torch.cuda.mem_get_info(idx)
+        free_bytes = float(free_b or 0)
+        if float(mem_total_b or 0) > 0.0:
+            total_bytes = float(mem_total_b)
+        return free_bytes, total_bytes
+    except (RuntimeError, AssertionError, AttributeError, TypeError, ValueError):
+        return total_bytes, total_bytes
+
+
+def select_best_cuda_device() -> str:
+    """Select the CUDA device with the most free VRAM ('cuda:<best_idx>'), or 'cpu' if CUDA is unavailable."""
+    if not torch.cuda.is_available():
+        return "cpu"
+
+    try:
+        count = int(torch.cuda.device_count())
+    except (RuntimeError, AssertionError, TypeError, ValueError):
+        count = 0
+
+    if count <= 0:
+        return "cuda:0"
+    if count == 1:
+        return "cuda:0"
+
+    best_idx = 0
+    best_score: tuple[float, float, int] = (-1.0, -1.0, 0)
+    for idx in range(count):
+        free_bytes, total_bytes = _cuda_device_memory_bytes(idx)
+        score = (free_bytes, total_bytes, -idx)
+        if score > best_score:
+            best_score = score
+            best_idx = idx
+    return f"cuda:{best_idx}"
+
+
+def _classify_gpu_tier(
+    gpu_name: str,
+    compute_capability: tuple[int, int] | None = None,
+) -> str:
+    upper = str(gpu_name or "").upper()
+    if not upper.strip():
+        return "cpu"
+    if upper.strip() == "CPU":
+        return "cpu"
+    if upper.strip() == "MPS" or "APPLE" in upper:
+        return "mps"
+    if "RTX PRO" in upper or "RTX_PRO" in upper:
+        return "rtx_pro"
+    if re.search(r"\b(?:H100|H200|GH200)\b", upper) or "H100" in upper or "H200" in upper:
+        return "h100"
+    if "BLACKWELL" in upper or re.search(r"\b(?:B100|B200|GB200)\b", upper):
+        return "blackwell"
+    if re.search(r"\bL40S?\b", upper) or "L40" in upper:
+        return "l40"
     if re.search(r"\bA100\b", upper) or "A100" in upper:
         return "a100"
     if re.search(r"\bL4\b", upper):
         return "l4"
     if re.search(r"\bT4\b", upper):
         return "t4"
+    if re.search(r"\bV100\b", upper) or "V100" in upper:
+        return "v100"
+    if re.search(r"\bP100\b", upper) or "P100" in upper:
+        return "p100"
+    if re.search(r"\bRTX\b", upper) or "RTX" in upper:
+        return "rtx"
+    if compute_capability is not None:
+        major, _ = compute_capability
+        if major >= 10:
+            return "blackwell"
+        if major >= 9:
+            return "h100"
     return "cuda_other"
+
+
+def _resolve_cuda_precision(
+    tier: str,
+    compute_capability: tuple[int, int] | None,
+) -> tuple[str, bool, bool]:
+    """Determine (precision, tf32_enabled, use_grad_scaler) for a CUDA GPU."""
+    if compute_capability is not None and compute_capability[0] > 0:
+        major, _ = compute_capability
+        if major >= 8 and tier not in ("t4", "v100", "p100"):
+            return "bfloat16", True, False
+        if major >= 7 and tier != "p100":
+            return "float16", False, True
+        return "float32", False, False
+
+    if tier in ("h100", "blackwell", "rtx_pro", "l40", "a100", "l4"):
+        return "bfloat16", True, False
+    if tier in ("t4", "v100", "rtx"):
+        return "float16", False, True
+    if tier == "p100":
+        return "float32", False, False
+    return "float16", False, True
+
+
+def resolve_torch_dtype(dtype_name: str | torch.dtype | None) -> torch.dtype:
+    """Map a precision string ('bfloat16', 'float16', 'float32') or torch.dtype to a torch.dtype."""
+    if isinstance(dtype_name, torch.dtype):
+        return dtype_name
+    key = str(dtype_name or "float32").strip().lower()
+    return {
+        "bfloat16": torch.bfloat16,
+        "bf16": torch.bfloat16,
+        "float16": torch.float16,
+        "fp16": torch.float16,
+        "half": torch.float16,
+        "float32": torch.float32,
+        "fp32": torch.float32,
+    }.get(key, torch.float32)
 
 
 def _scale_batch_and_accum(
@@ -78,8 +217,17 @@ def detect_gpu_profile(
     target_effective_batch: int = 32,
     base_batch_16gb: int = 16,
 ) -> dict[str, Any]:
-    """Inspect CUDA availability and return precision, TF32, GradScaler, and VRAM-scaled batch settings."""
+    """Inspect CUDA/MPS availability and return precision, TF32, GradScaler, and VRAM-scaled batch settings."""
     if not torch.cuda.is_available():
+        mps_ok = _mps_is_available()
+        mps_mem_gb = 0.0
+        if mps_ok:
+            mps_mod = getattr(torch, "mps", None)
+            if mps_mod is not None and hasattr(mps_mod, "recommended_max_memory"):
+                try:
+                    mps_mem_gb = round(float(mps_mod.recommended_max_memory()) / (1024**3), 2)
+                except (RuntimeError, AttributeError, TypeError, ValueError):
+                    mps_mem_gb = 0.0
         batch, accum = _scale_batch_and_accum(
             0.0,
             False,
@@ -88,11 +236,11 @@ def detect_gpu_profile(
         )
         profile = GpuProfile(
             cuda_available=False,
-            device="cpu",
-            gpu_name=None,
-            total_memory_gb=0.0,
+            device="mps" if mps_ok else "cpu",
+            gpu_name="Apple Silicon MPS" if mps_ok else None,
+            total_memory_gb=mps_mem_gb if mps_ok else 0.0,
             compute_capability=None,
-            tier="cpu",
+            tier="mps" if mps_ok else "cpu",
             precision="float32",
             tf32_enabled=False,
             use_grad_scaler=False,
@@ -101,26 +249,36 @@ def detect_gpu_profile(
         )
         return profile.to_dict()
 
-    gpu_name = str(torch.cuda.get_device_name(0))
-    props = torch.cuda.get_device_properties(0)
-    total_bytes = float(getattr(props, "total_memory", 0))
+    device_str = select_best_cuda_device()
+    dev_idx = cuda_device_index(device_str)
+    if dev_idx is None:
+        dev_idx = 0
+        device_str = "cuda:0"
+
+    try:
+        gpu_name = str(torch.cuda.get_device_name(dev_idx))
+    except (RuntimeError, AssertionError, TypeError, ValueError):
+        gpu_name = "NVIDIA CUDA GPU"
+
+    compute_capability: tuple[int, int] | None = None
+    total_bytes = 0.0
+    try:
+        props = torch.cuda.get_device_properties(dev_idx)
+        total_bytes = float(getattr(props, "total_memory", 0) or 0)
+        major = int(getattr(props, "major", 0) or 0)
+        minor = int(getattr(props, "minor", 0) or 0)
+        if major > 0:
+            compute_capability = (major, minor)
+    except (RuntimeError, AssertionError, AttributeError, TypeError, ValueError):
+        compute_capability = None
+
+    if total_bytes <= 0.0:
+        _, mem_total_bytes = _cuda_device_memory_bytes(dev_idx)
+        total_bytes = mem_total_bytes
+
     total_memory_gb = round(total_bytes / (1024**3), 2)
-    major = int(getattr(props, "major", 0))
-    minor = int(getattr(props, "minor", 0))
-    compute_capability = (major, minor)
-
-    tier = _classify_gpu_tier(gpu_name)
-    upper = gpu_name.upper()
-    ampere_or_newer = tier in ("a100", "l4") or "H100" in upper or major >= 8
-
-    if ampere_or_newer and tier != "t4":
-        precision = "bfloat16"
-        tf32_enabled = True
-        use_grad_scaler = False
-    else:
-        precision = "float16"
-        tf32_enabled = False
-        use_grad_scaler = True
+    tier = _classify_gpu_tier(gpu_name, compute_capability=compute_capability)
+    precision, tf32_enabled, use_grad_scaler = _resolve_cuda_precision(tier, compute_capability)
 
     batch, accum = _scale_batch_and_accum(
         total_memory_gb,
@@ -131,7 +289,7 @@ def detect_gpu_profile(
 
     profile = GpuProfile(
         cuda_available=True,
-        device="cuda:0",
+        device=device_str,
         gpu_name=gpu_name,
         total_memory_gb=total_memory_gb,
         compute_capability=compute_capability,
@@ -143,6 +301,133 @@ def detect_gpu_profile(
         grad_accum_steps=accum,
     )
     return profile.to_dict()
+
+
+def _probe_onnxruntime_providers(cuda_available: bool, mps_available: bool) -> dict[str, Any]:
+    """Probe installed onnxruntime execution providers safely without failing when ORT is absent."""
+    installed = False
+    available_providers: list[str] = []
+    try:
+        import onnxruntime as ort
+
+        installed = True
+        available_providers = [str(p) for p in (ort.get_available_providers() or [])]
+    except (ImportError, RuntimeError, AttributeError, OSError):
+        installed = importlib.util.find_spec("onnxruntime") is not None
+        available_providers = []
+
+    cuda_ep = "CUDAExecutionProvider" in available_providers and cuda_available
+    dml_ep = "DmlExecutionProvider" in available_providers
+    coreml_ep = "CoreMLExecutionProvider" in available_providers and mps_available
+
+    ordered: list[str] = []
+    if cuda_ep:
+        ordered.append("CUDAExecutionProvider")
+    if dml_ep:
+        ordered.append("DmlExecutionProvider")
+    if coreml_ep:
+        ordered.append("CoreMLExecutionProvider")
+    if "CPUExecutionProvider" in available_providers or installed:
+        ordered.append("CPUExecutionProvider")
+
+    preferred = ordered[0] if ordered else (available_providers[0] if available_providers else None)
+    return {
+        "installed": installed,
+        "available_providers": available_providers,
+        "providers": ordered,
+        "preferred_provider": preferred,
+        "cuda_provider": cuda_ep,
+        "dml_provider": dml_ep,
+        "coreml_provider": coreml_ep,
+    }
+
+
+def detect_runtime_accelerator(
+    *,
+    target_effective_batch: int = 32,
+    base_batch_16gb: int = 16,
+) -> dict[str, Any]:
+    """Return unified runtime accelerator specs for PyTorch, Ultralytics, ONNX Runtime, and Hugging Face."""
+    gpu_profile = detect_gpu_profile(
+        target_effective_batch=target_effective_batch,
+        base_batch_16gb=base_batch_16gb,
+    )
+    cuda_available = bool(gpu_profile["cuda_available"])
+    tier = str(gpu_profile["tier"])
+    mps_available = bool((not cuda_available) and tier == "mps")
+    device_str = str(gpu_profile["device"])
+    dev_idx = cuda_device_index(device_str) if cuda_available else None
+    cc = gpu_profile["compute_capability"]
+    precision = str(gpu_profile["precision"])
+
+    free_memory_gb = float(gpu_profile["total_memory_gb"])
+    if cuda_available and dev_idx is not None:
+        free_bytes, _ = _cuda_device_memory_bytes(dev_idx)
+        if free_bytes > 0.0:
+            free_memory_gb = round(free_bytes / (1024**3), 2)
+
+    if cuda_available:
+        accelerator = "cuda"
+        ultra_device: int | str = dev_idx if dev_idx is not None else 0
+        ultra_half = True if cc is None else (tuple(cc) >= (7, 0))
+        hf_device: int | str = dev_idx if dev_idx is not None else 0
+        hf_dtype = precision if precision in ("bfloat16", "float16", "float32") else "float32"
+    elif mps_available:
+        accelerator = "mps"
+        ultra_device = "mps"
+        ultra_half = False
+        hf_device = "mps"
+        hf_dtype = "float32"
+    else:
+        accelerator = "cpu"
+        ultra_device = "cpu"
+        ultra_half = False
+        hf_device = -1
+        hf_dtype = "float32"
+
+    ort_info = _probe_onnxruntime_providers(cuda_available=cuda_available, mps_available=mps_available)
+    if cuda_available and dev_idx is not None and ort_info["cuda_provider"]:
+        ort_info["device_id"] = dev_idx
+    else:
+        ort_info["device_id"] = 0
+
+    return {
+        "accelerator": accelerator,
+        "cuda_available": cuda_available,
+        "mps_available": mps_available,
+        "device": device_str,
+        "device_index": dev_idx,
+        "gpu_name": gpu_profile["gpu_name"],
+        "vram_gb": float(gpu_profile["total_memory_gb"]),
+        "total_memory_gb": float(gpu_profile["total_memory_gb"]),
+        "free_memory_gb": free_memory_gb,
+        "compute_capability": cc,
+        "tier": tier,
+        "precision": precision,
+        "tf32_enabled": bool(gpu_profile["tf32_enabled"]),
+        "use_grad_scaler": bool(gpu_profile["use_grad_scaler"]),
+        "gpu_profile": gpu_profile,
+        "pytorch": {
+            "device": device_str,
+            "device_type": accelerator,
+            "device_index": dev_idx,
+            "precision": precision,
+            "amp_dtype": precision,
+            "autocast_enabled": bool(cuda_available and precision in ("bfloat16", "float16")),
+            "tf32_enabled": bool(gpu_profile["tf32_enabled"]),
+            "use_grad_scaler": bool(gpu_profile["use_grad_scaler"]),
+        },
+        "ultralytics": {
+            "device": ultra_device,
+            "half": ultra_half,
+            "amp_dtype": precision if ultra_half else "float32",
+        },
+        "onnxruntime": ort_info,
+        "huggingface": {
+            "pipeline_device": hf_device,
+            "torch_dtype": hf_dtype,
+        },
+    }
 
 
 def _profile_get(profile: GpuProfile | dict[str, Any], key: str, default: Any = None) -> Any:
@@ -162,12 +447,7 @@ def configure_torch_precision(
     use_grad_scaler = bool(_profile_get(prof, "use_grad_scaler", False))
     device = str(_profile_get(prof, "device", "cuda:0" if cuda_available else "cpu"))
 
-    dtype_map = {
-        "bfloat16": torch.bfloat16,
-        "float16": torch.float16,
-        "float32": torch.float32,
-    }
-    autocast_dtype = dtype_map.get(precision, torch.float32)
+    autocast_dtype = resolve_torch_dtype(precision)
 
     if cuda_available:
         if hasattr(torch.backends, "cuda") and hasattr(torch.backends.cuda, "matmul"):
@@ -177,7 +457,7 @@ def configure_torch_precision(
 
     scaler_enabled = bool(cuda_available and use_grad_scaler)
     scaler = torch.amp.GradScaler("cuda", enabled=scaler_enabled)
-    device_type = "cuda" if cuda_available else "cpu"
+    device_type = "cuda" if cuda_available else ("mps" if device == "mps" else "cpu")
 
     return {
         "device": device,

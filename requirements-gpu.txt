@@ -1,0 +1,25 @@
+# Optional GPU and Cloud Accelerator Dependencies for Traffic Conflict Analysis
+# Install base dependencies first:  pip install -r requirements.txt
+#
+# Linux / Google Colab Pro (NVIDIA CUDA T4 / V100 / P100 / L4 / A100 / H100):
+#   pip install -r requirements-gpu.txt
+#
+# Windows with NVIDIA CUDA GPU:
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
+#   pip install -r requirements-gpu.txt
+#
+# Windows without NVIDIA GPU (AMD / Intel GPU via DirectML):
+#   pip install onnxruntime-directml>=1.19
+#
+# Apple Silicon macOS (Metal MPS + CoreML):
+#   PyTorch MPS is included in standard macOS torch wheels; onnxruntime already includes CoreML EP on macOS.
+
+lightgbm>=4.5.0
+onnx>=1.16.0
+onnxslim>=0.1.34
+onnxruntime-gpu>=1.19.0; platform_system == "Linux"
+onnxruntime>=1.19.0; platform_system != "Linux"
+transformers>=4.45.0
+timm>=1.0.9
+lap>=0.5.12
+pyarrow>=17.0.0

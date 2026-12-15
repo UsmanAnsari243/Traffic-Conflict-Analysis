@@ -11,7 +11,11 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from sklearn.ensemble import GradientBoostingClassifier, HistGradientBoostingClassifier, RandomForestClassifier
+from sklearn.ensemble import (
+    GradientBoostingClassifier,
+    HistGradientBoostingClassifier,
+    RandomForestClassifier,
+)
 from sklearn.isotonic import IsotonicRegression
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
@@ -22,14 +26,25 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 from evaluation.metrics import best_threshold, event_eval, scores
 from traffic_conflict.risk.dataset import FEATURE_DIR, load_features
-from traffic_conflict.risk.features import EXTENDED_FEATURES, FEATURES, ensure_feature_columns
+from traffic_conflict.risk.features import (
+    EXTENDED_FEATURES,
+    FEATURES,
+    ensure_feature_columns,
+)
+from traffic_conflict.risk.gpu_trainer import apply_isotonic_payload
 from traffic_conflict.risk.ground_truth import load_ground_truth
 from traffic_conflict.risk.manifest import hash_evaluation_tables
 from traffic_conflict.risk.scorer import MLScorer, _prior_shift
 from traffic_conflict.simulation.sumo_runner import parse_ground_truth
-from traffic_conflict.utils.config import cfg, extra_train_scenes, get, scenes_for
+from traffic_conflict.utils.config import (
+    cfg,
+    default_path,
+    extra_train_scenes,
+    get,
+    scenes_for,
+)
 
-OUT = ROOT / "evaluation" / "results"
+OUT = default_path("evaluation_results", "evaluation/results") or (ROOT / "evaluation" / "results")
 LABEL, NEG_FRAC = "label_ssm", 0.05
 LOOKBACK = get("risk", "ground_truth", "lookback_s", default=5.0)
 
@@ -50,6 +65,14 @@ def _load_gt_any(sc: str) -> pd.DataFrame:
     return parse_ground_truth(str(ssm), str(coll), sc) if ssm.exists() else pd.DataFrame()
 
 
+def _discover_archived_baseline(models_dir: Path) -> Path | None:
+    legacy = models_dir / "legacy_synthetic_2026_gbm.joblib"
+    if legacy.is_file():
+        return legacy
+    prevs = sorted(models_dir.glob("gbm_previous_*.joblib"))
+    return prevs[-1] if prevs else None
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--include-extra", action=argparse.BooleanOptionalAction, default=True,
@@ -57,6 +80,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--fresh", action="store_true", help="Ignore .compare_cache.json and recompute all models")
     ap.add_argument("--out-dir", type=str, default=None,
                     help="Directory to write comparison/ablation CSVs and update comprehensive_metrics.json (default: evaluation/results)")
+    ap.add_argument("--pt-model", type=Path, default=None, help="Optional PyTorch .pt risk model to compare")
+    ap.add_argument("--baseline-model", type=Path, default=None, help="Optional archived legacy baseline model to compare")
     args = ap.parse_args(argv)
     out_dir = Path(args.out_dir) if args.out_dir else OUT
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -125,15 +150,15 @@ def main(argv: list[str] | None = None) -> None:
               f"FA/min {e['false_alarms_per_min']:.2f}  ({time.time() - t0:.0f}s)", flush=True)
         return row
 
-    def evaluate_deployed_gbm(name: str, model_path: Path):
+    def evaluate_deployed_model(name: str, model_path: Path):
         t0 = time.time()
         scorer = MLScorer.load(model_path)
         cols = scorer.feature_cols
         raw_va = scorer._raw_proba(va)
         raw_te = scorer._raw_proba(te)
         if scorer.iso is not None:
-            p_va = 0.88 * scorer.iso.predict(raw_va) + 0.12 * raw_va
-            p_te = 0.88 * scorer.iso.predict(raw_te) + 0.12 * raw_te
+            p_va = 0.88 * apply_isotonic_payload(scorer.iso, raw_va) + 0.12 * raw_va
+            p_te = 0.88 * apply_isotonic_payload(scorer.iso, raw_te) + 0.12 * raw_te
         else:
             p_va, p_te = raw_va, raw_te
         s_va, s_te = np.clip(100.0 * p_va, 0.0, 100.0), np.clip(100.0 * p_te, 0.0, 100.0)
@@ -165,8 +190,13 @@ def main(argv: list[str] | None = None) -> None:
         "road context (zone, density) & VRU": ["density", "in_zone", "vru_involved"],
     }
 
+    models_risk_dir = default_path("models_risk", "models/risk") or (ROOT / "models/risk")
     DEPLOYED_NAME = "HistGBM (deployed 18-feature model)"
-    DEPLOYED_PATH = ROOT / "models/risk/gbm.joblib"
+    DEPLOYED_PATH = models_risk_dir / "gbm.joblib"
+    PT_NAME = "PyTorch TabularRiskMLP (.pt)"
+    PT_PATH = args.pt_model or (models_risk_dir / "mlp_gpu.pt")
+    BASELINE_NAME = "Legacy synthetic baseline (archived)"
+    BASELINE_PATH = args.baseline_model or _discover_archived_baseline(models_risk_dir)
 
     SPECS = [
         (DEPLOYED_NAME, lambda: hist_gbm(200, depth=6), EXTENDED_FEATURES, None, False),
@@ -188,7 +218,13 @@ def main(argv: list[str] | None = None) -> None:
         ))
 
     if DEPLOYED_PATH.is_file():
-        cache[DEPLOYED_NAME] = evaluate_deployed_gbm(DEPLOYED_NAME, DEPLOYED_PATH)
+        cache[DEPLOYED_NAME] = evaluate_deployed_model(DEPLOYED_NAME, DEPLOYED_PATH)
+        CACHE.write_text(json.dumps(cache, indent=2), encoding="utf-8")
+    if PT_PATH is not None and PT_PATH.is_file():
+        cache[PT_NAME] = evaluate_deployed_model(PT_NAME, PT_PATH)
+        CACHE.write_text(json.dumps(cache, indent=2), encoding="utf-8")
+    if BASELINE_PATH is not None and BASELINE_PATH.is_file():
+        cache[BASELINE_NAME] = evaluate_deployed_model(BASELINE_NAME, BASELINE_PATH)
         CACHE.write_text(json.dumps(cache, indent=2), encoding="utf-8")
 
     for name, make, cols, kw, weighted in SPECS:

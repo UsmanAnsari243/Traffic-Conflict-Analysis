@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.path import Path as Polygon
 
+from ..metrics.ttc import COMFORTABLE_DECEL_MPS2, psd_2d_array
 from ..utils.config import get
 
 FEATURES = ["distance", "rel_speed", "closing_speed", "ttc_capped", "heading_diff",
@@ -116,10 +117,12 @@ def ensure_feature_columns(df: pd.DataFrame, cols: list[str] | None = None, *, c
 
     if "psd" not in f.columns and "psd" in target:
         if {"closing_speed", "distance"} <= set(f.columns) and len(f):
-            closing = np.maximum(f["closing_speed"].to_numpy(dtype=float), 0.0)
-            dist = np.maximum(f["distance"].to_numpy(dtype=float) - rad, 0.1)
-            stopping_dist = (closing ** 2) / (2.0 * 3.4)
-            f["psd"] = np.round(np.clip(np.where(closing > 0.5, dist / np.maximum(stopping_dist, 0.2), 99.0), 0.0, 99.0), 3)
+            f["psd"] = psd_2d_array(
+                f["distance"].to_numpy(dtype=float),
+                f["closing_speed"].to_numpy(dtype=float),
+                radius=rad,
+                decel_mps2=COMFORTABLE_DECEL_MPS2,
+            )
         else:
             f["psd"] = 99.0
 
@@ -156,7 +159,7 @@ def ensure_feature_columns(df: pd.DataFrame, cols: list[str] | None = None, *, c
 
 def feature_semantics_report(df: pd.DataFrame | None, *, has_zone_polygon: bool) -> dict[str, Any]:
     """Summarize train-vs-video feature semantics (SCI-1) for manifests and audit reports."""
-    row_count = int(len(df)) if df is not None else 0
+    row_count = len(df) if df is not None else 0
     density_min: float | None = None
     density_max: float | None = None
     if df is not None and not df.empty and "density" in df.columns:

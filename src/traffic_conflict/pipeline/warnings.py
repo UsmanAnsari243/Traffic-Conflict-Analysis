@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import functools
+import logging
 import math
 import threading
 import time
@@ -98,8 +99,8 @@ class WarningLifecycleEngine:
         try:
             upsert_warning(rec)
             self._last_db_flush[wid] = now
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logging.getLogger(__name__).debug("warning DB flush skipped: %s", exc)
 
     @_locked
     def step(
@@ -145,13 +146,16 @@ class WarningLifecycleEngine:
             target_state, sev = _classify_warning_state(risk, tier_conf, ttc, vru, esc_rate)
             if target_state == "normal":
                 self._pending_hits.pop(key, None)
-                if cur is not None and cur["state"] in ("developing_risk", "warning", "critical", "acknowledged"):
-                    if (ts - float(cur.get("last_hot_t", ts))) >= self.resolve_grace_s:
-                        cur["state"] = "resolved"
-                        cur["last_seen_t"] = ts
-                        transitions.append({"warning_id": cur["warning_id"], "state": "resolved", "reason": "risk_cleared"})
-                        self._flush_db(cur, force=True)
-                        self._retire(key)
+                if (
+                    cur is not None
+                    and cur["state"] in ("developing_risk", "warning", "critical", "acknowledged")
+                    and (ts - float(cur.get("last_hot_t", ts))) >= self.resolve_grace_s
+                ):
+                    cur["state"] = "resolved"
+                    cur["last_seen_t"] = ts
+                    transitions.append({"warning_id": cur["warning_id"], "state": "resolved", "reason": "risk_cleared"})
+                    self._flush_db(cur, force=True)
+                    self._retire(key)
                 continue
 
             hits, last_hit, last_step = self._pending_hits.get(key, (0, ts, self._step_no))

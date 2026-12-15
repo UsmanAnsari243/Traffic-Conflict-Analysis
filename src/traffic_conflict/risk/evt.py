@@ -14,6 +14,8 @@ import numpy as np
 import pandas as pd
 from scipy.stats import genpareto, kstest
 
+from ..metrics.ttc import COMFORTABLE_DECEL_MPS2, EMERGENCY_DECEL_MPS2, psd_2d_array
+
 # Nominal vehicle / VRU mass (kg) for kinetic collision impulse (Delta-V) estimation
 CLASS_MASS_KG: dict[str, float] = {
     "person": 75.0,
@@ -25,8 +27,7 @@ CLASS_MASS_KG: dict[str, float] = {
     "ego_vehicle": 1500.0,
 }
 VRU_CLASSES = frozenset({"person", "bicycle", "motorcycle"})
-COMFORTABLE_DECEL_MPS2 = 3.4  # AASHTO standard comfortable design braking threshold (Allen et al., 1978)
-EMERGENCY_DECEL_MPS2 = 6.0    # Dry-pavement emergency crash-avoidance braking threshold
+# AASHTO comfortable (3.4 m/s^2) and emergency (6.0 m/s^2) thresholds live canonically in metrics/ttc.py.
 
 
 def _mass_of(cls_name: Any) -> float:
@@ -43,15 +44,21 @@ def enrich_safety_indicators(pairs: pd.DataFrame) -> pd.DataFrame:
     # - psd: remaining gap vs AASHTO comfortable design stopping distance (3.4 m/s^2, preserved for 18-feature schema)
     # - psd_emergency: remaining gap vs dry-pavement emergency stopping distance (6.0 m/s^2)
     if {"closing_speed", "distance"} <= set(out.columns):
-        closing = np.maximum(out["closing_speed"].to_numpy(dtype=float), 0.0)
         rad = out["collision_radius"].to_numpy(dtype=float) if "collision_radius" in out.columns else 2.5
-        dist = np.maximum(out["distance"].to_numpy(dtype=float) - rad, 0.1)
-        stopping_dist_comf = (closing ** 2) / (2.0 * COMFORTABLE_DECEL_MPS2)
-        stopping_dist_emerg = (closing ** 2) / (2.0 * EMERGENCY_DECEL_MPS2)
-        psd = np.where(closing > 0.5, dist / np.maximum(stopping_dist_comf, 0.2), 99.0)
-        psd_emerg = np.where(closing > 0.5, dist / np.maximum(stopping_dist_emerg, 0.2), 99.0)
-        out["psd"] = np.round(np.clip(psd, 0.0, 99.0), 3)
-        out["psd_emergency"] = np.round(np.clip(psd_emerg, 0.0, 99.0), 3)
+        dist_arr = out["distance"].to_numpy(dtype=float)
+        closing_arr = out["closing_speed"].to_numpy(dtype=float)
+        out["psd"] = psd_2d_array(
+            dist_arr,
+            closing_arr,
+            radius=rad,
+            decel_mps2=COMFORTABLE_DECEL_MPS2,
+        )
+        out["psd_emergency"] = psd_2d_array(
+            dist_arr,
+            closing_arr,
+            radius=rad,
+            decel_mps2=EMERGENCY_DECEL_MPS2,
+        )
     else:
         out["psd"] = 99.0
         out["psd_emergency"] = 99.0
@@ -140,7 +147,7 @@ def fit_tail(exceedances: np.ndarray, *, bootstrap: int = 200, seed: int = 0) ->
     assumes the parameters were not estimated from the same sample, and then almost never rejects.
     """
     x = np.asarray(exceedances, dtype=float)
-    out: dict[str, Any] = {"exceedances": int(len(x)), "shape": None, "scale": None, "gof_p_value": None, "reason": None}
+    out: dict[str, Any] = {"exceedances": len(x), "shape": None, "scale": None, "gof_p_value": None, "reason": None}
     if len(x) < MIN_EXCEEDANCES:
         out["reason"] = f"fewer than {MIN_EXCEEDANCES} independent exceedances ({len(x)})"
         return out

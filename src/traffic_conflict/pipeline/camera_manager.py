@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import inspect
+import logging
 import queue
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import cv2
 import numpy as np
@@ -16,12 +18,9 @@ from ..compute.hardware import resolve_compute_profile
 from ..server.security import validate_stream_url
 from ..server.stream_relay import open_capture
 from ..storage.db import (
-    delete_camera,
     get_camera,
     list_cameras,
     update_camera_Runtime_state,
-    update_camera_state,
-    upsert_camera,
 )
 from ..tracking.tracker import resolve_profile_spec
 from ..trajectory.calibration import DriftMonitor, fit_homography
@@ -30,6 +29,8 @@ from ..trajectory.predictor import predict_pair_interaction
 from ..utils.config import default_video_setting
 from .stream import LiveConflictDetector
 from .warnings import WarningLifecycleEngine
+
+_LOG = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -101,7 +102,8 @@ class CameraSession:
             try:
                 db_cam = get_camera(self.camera_id)
                 self.allow_private_network = bool(db_cam and db_cam.get("allow_private_network"))
-            except Exception:
+            except Exception as exc:  # noqa: BLE001
+                _LOG.debug("get_camera failed for %s: %s", self.camera_id, exc)
                 self.allow_private_network = False
         else:
             self.allow_private_network = bool(allow_private_network)
@@ -113,6 +115,7 @@ class CameraSession:
         self._source_fps: float = 0.0
 
         self._stop_event = threading.Event()
+        self._detector_ready = threading.Event()
         self._lost: str | None = None     # why the source stopped, if it did not simply end
         self._pause_event = threading.Event()
         self._frame_q: queue.Queue[tuple[Any, ...]] = queue.Queue(maxsize=2)
@@ -165,6 +168,7 @@ class CameraSession:
         if self._proc_thread is not None and self._proc_thread.is_alive():
             return
         self._stop_event.clear()
+        self._detector_ready.clear()
         self._pause_event.clear()
         self._set_state("connecting")
         self._cap_thread = threading.Thread(target=self._capture_loop, name=f"cam-cap-{self.camera_id}", daemon=True)
@@ -181,10 +185,12 @@ class CameraSession:
 
     def resume(self) -> None:
         self._pause_event.clear()
-        self._set_state("running")
+        if not self._stop_event.is_set():
+            self._set_state("running")
 
     def stop(self) -> None:
         self._stop_event.set()
+        self._detector_ready.set()
         self._pause_event.clear()
         with self._frame_cond:
             self._frame_cond.notify_all()
@@ -196,6 +202,8 @@ class CameraSession:
 
     def _set_state(self, state: str, error: str | None = None) -> None:
         with self._lock:
+            if state == "running" and self.status.get("state") == "failed":
+                return
             self.status["state"] = state
             if error is not None:
                 self.status["error"] = error
@@ -224,8 +232,8 @@ class CameraSession:
                     "allow_private_network": self.allow_private_network,
                 },
             )
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            _LOG.debug("camera state persistence failed for %s: %s", self.camera_id, exc)
 
     def _enqueue_latest(
         self,
@@ -313,6 +321,9 @@ class CameraSession:
                 self._source_fps = raw_fps
             self._set_state("connected")
             frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            if is_file and self._proc_thread is not None and self._proc_thread.is_alive():
+                while not self._stop_event.is_set() and not self._detector_ready.wait(timeout=0.05):
+                    pass
             try:
                 while not self._stop_event.is_set() and under_cap():
                     if self._pause_event.is_set():
@@ -459,7 +470,7 @@ class CameraSession:
     def _process_loop(self) -> None:
         try:
             self._process_frames()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             self._set_state("failed", f"Processing stopped: {type(exc).__name__}: {exc}")
         finally:
             self._stop_event.set()
@@ -472,15 +483,22 @@ class CameraSession:
     def _process_frames(self) -> None:
         try:
             detector = self._init_detector()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             self._set_state("failed", f"Detector initialization failed: {exc}")
             self._stop_event.set()
             return
+        finally:
+            self._detector_ready.set()
 
-        self._set_state("running")
+        if not self._stop_event.is_set():
+            self._set_state("running")
         compute = resolve_compute_profile(self.mode)
         stride = max(1, int(compute.get("frame_stride", 1)))
-        fps_est = float(self._source_fps if self._source_fps > 1.0 else (getattr(detector, "current_fps", 25.0) or float(default_video_setting("fps", 30.0))))
+        fps_est = float(
+            self._source_fps
+            if self._source_fps > 1.0
+            else (getattr(detector, "current_fps", None) or float(default_video_setting("fps", 30.0)))
+        )
         prev_proc_ts: float | None = None
         next_drift_frame = 150
 
@@ -539,8 +557,8 @@ class CameraSession:
             try:
                 if hasattr(detector, "fps"):
                     detector.fps = fps_est
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001
+                _LOG.debug("updating detector.fps failed: %s", exc)
             try:
                 if accepts_prev_pair and prev_frame is not None and prev_dt is not None:
                     annotated, conflicts = detector.process_frame(
@@ -548,7 +566,7 @@ class CameraSession:
                     )
                 else:
                     annotated, conflicts = detector.process_frame(frame, timestamp=ts)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 if self.status["error"] != f"Frame error: {exc}":      # not once per frame
                     self._set_state("degraded", f"Frame error: {exc}")
                 continue
@@ -678,8 +696,11 @@ class CameraSession:
                     for c in conflicts[:10]
                 ]
                 prev_recent = self.status.get("recent_conflicts", [])
+                next_state = self.status["state"]
+                if next_state != "failed":
+                    next_state = "degraded" if (compute["degraded"] or frame_age_ms > 500.0) else "running"
                 self.status.update({
-                    "state": "degraded" if (compute["degraded"] or frame_age_ms > 500.0) else "running",
+                    "state": next_state,
                     "processing_fps": round(proc_fps, 1),
                     "frame": f_idx,
                     "frame_age_ms": round(frame_age_ms, 1),

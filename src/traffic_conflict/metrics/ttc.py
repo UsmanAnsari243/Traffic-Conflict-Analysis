@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import numpy as np
 
-from ..risk.evt import CLASS_MASS_KG, COMFORTABLE_DECEL_MPS2, EMERGENCY_DECEL_MPS2
+COMFORTABLE_DECEL_MPS2 = 3.4  # AASHTO standard comfortable design braking threshold (Allen et al., 1978)
+EMERGENCY_DECEL_MPS2 = 6.0  # Dry-pavement emergency crash-avoidance braking threshold
 
 
 def time_to_collision(rel_distance: float, closing_speed: float) -> float:
@@ -308,6 +309,21 @@ def drac_2d(distance, closing_speed, ttc_2d_val, miss_distance, radius=2.5):
     return np.where(on_corridor & (v_close > 0.2), raw, 0.0)
 
 
+def psd_2d_array(
+    distance: np.ndarray | float,
+    closing_speed: np.ndarray | float,
+    radius: np.ndarray | float = 2.5,
+    decel_mps2: float = COMFORTABLE_DECEL_MPS2,
+) -> np.ndarray:
+    """Vectorized 2D Proportion of Stopping Distance (PSD) for arrays or scalars."""
+    dist, v_close, rad = map(np.asarray, (distance, closing_speed, radius))
+    closing = np.maximum(v_close.astype(float), 0.0)
+    d_avail = np.maximum(dist.astype(float) - rad, 0.1)
+    d_stop = (closing**2) / (2.0 * max(float(decel_mps2), 0.5))
+    raw = np.where(closing > 0.5, d_avail / np.maximum(d_stop, 0.2), 99.0)
+    return np.round(np.clip(raw, 0.0, 99.0), 3)
+
+
 def psd_2d(distance, closing_speed, radius=2.5, acceptable_decel: float = COMFORTABLE_DECEL_MPS2):
     """Proportion of Stopping Distance (PSD, Allen et al. 1978).
 
@@ -324,12 +340,7 @@ def psd_2d(distance, closing_speed, radius=2.5, acceptable_decel: float = COMFOR
 
     Values :math:`\\text{PSD} < 1.0` indicate that braking at :math:`a_{\\text{acc}}` cannot prevent encroachment.
     """
-    dist, v_close, rad = map(np.asarray, (distance, closing_speed, radius))
-    closing = np.maximum(v_close.astype(float), 0.0)
-    d_avail = np.maximum(dist.astype(float) - rad, 0.1)
-    d_stop = (closing**2) / (2.0 * max(float(acceptable_decel), 0.5))
-    raw = np.where(closing > 0.5, d_avail / np.maximum(d_stop, 0.2), 99.0)
-    return np.round(np.clip(raw, 0.0, 99.0), 3)
+    return psd_2d_array(distance, closing_speed, radius=radius, decel_mps2=acceptable_decel)
 
 
 def psd_emergency_2d(distance, closing_speed, radius=2.5, emergency_decel: float = EMERGENCY_DECEL_MPS2):

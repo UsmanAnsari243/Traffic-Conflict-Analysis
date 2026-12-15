@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from fractions import Fraction
+
 import cv2
 import numpy as np
 import pandas as pd
@@ -42,13 +43,13 @@ def render_video(video_path: str, tracks: pd.DataFrame, events: pd.DataFrame, ou
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 0
 
     # Cap annotated encode rate at ~25 fps for 50/60 fps inputs (2x+ faster render, true real-time duration)
-    render_step = max(1, int(round(fps / 25.0))) if fps > 32.0 else 1
+    render_step = max(1, round(fps / 25.0)) if fps > 32.0 else 1
     out_fps = float(fps) / render_step
 
     # Downscale oversized 1080p/4K inputs cleanly to <= max_width (even dimensions for yuv420p)
     out_scale = min(1.0, float(max_width) / max(src_w, 1)) if max_width else 1.0
-    w = max(2, int(round(src_w * out_scale)) & ~1)
-    h = max(2, int(round(src_h * out_scale)) & ~1)
+    w = max(2, round(src_w * out_scale) & ~1)
+    h = max(2, round(src_h * out_scale) & ~1)
     sx = w / float(src_w)
     sy = h / float(src_h)
 
@@ -68,7 +69,7 @@ def render_video(video_path: str, tracks: pd.DataFrame, events: pd.DataFrame, ou
         stream.pix_fmt = "yuv420p"
         stream.options = {"crf": "23", "preset": "ultrafast", "threads": "0"}
         use_av = True
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         print(f"[Warning] PyAV H.264 writer init failed: {exc}. Falling back to OpenCV mp4v.")
         out = cv2.VideoWriter(out_path, cv2.VideoWriter_fourcc(*"mp4v"), out_fps, (w, h))
         use_av = False
@@ -153,7 +154,7 @@ def render_video(video_path: str, tracks: pd.DataFrame, events: pd.DataFrame, ou
             )[0][0]
             if np.isfinite(ox) and np.isfinite(oy):
                 cam_origin = (float(ox), float(oy))
-        except Exception:
+        except Exception:  # noqa: BLE001
             cam_origin = None
 
     pair_risk_map: dict[tuple[int, int], dict] = {}

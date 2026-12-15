@@ -4,9 +4,9 @@ Supports --include-extra (multi-topology SUMO scenes from FCD/trajectories), --i
 --roco-dir (ROCO roundabout ingestion), and --real-benchmark.
 """
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import gc
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pandas as pd
@@ -17,9 +17,18 @@ from traffic_conflict.risk.dataset import FEATURE_DIR, build_scene_features, sav
 from traffic_conflict.risk.features import feature_semantics_report
 from traffic_conflict.risk.ground_truth import load_ground_truth
 from traffic_conflict.risk.manifest import DEFAULT_MANIFEST_PATH, build_dataset_manifest
-from traffic_conflict.simulation.sumo_runner import (fcd_to_trajectories, junction_zones, parse_ground_truth,
-                                                renumber_vehicle_zero, vtype_lengths)
-from traffic_conflict.trajectory.benchmark_adapter import adapt_ind_highd, adapt_roco, generate_benchmark_suite
+from traffic_conflict.simulation.sumo_runner import (
+    fcd_to_trajectories,
+    junction_zones,
+    parse_ground_truth,
+    renumber_vehicle_zero,
+    vtype_lengths,
+)
+from traffic_conflict.trajectory.benchmark_adapter import (
+    adapt_ind_highd,
+    adapt_roco,
+    generate_benchmark_suite,
+)
 from traffic_conflict.utils.config import cfg, scenes_for
 
 

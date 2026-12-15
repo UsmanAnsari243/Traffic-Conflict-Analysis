@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-import shutil
+import pickle
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -17,13 +17,13 @@ ROOT = Path(__file__).resolve().parents[3]
 MODELS_ROOT = (ROOT / "models").resolve()
 MAX_MODEL_BYTES = 500 * 1024 * 1024
 ALLOWED_MODEL_EXTENSIONS: dict[str, frozenset[str]] = {
-    "risk": frozenset({".joblib"}),
+    "risk": frozenset({".joblib", ".pt"}),
     "detector": frozenset({".pt", ".onnx", ".engine"}),
 }
 
 
 def validate_model_artifact_path(model_path: str | Path, model_type: str = "risk") -> Path:
-    """Confine registered model paths strictly inside ROOT / 'models' and validate extension & size."""
+    """Confine registered model paths strictly inside ROOT / 'models/<type>/' and validate extension & size."""
     raw = str(model_path or "").strip()
     if not raw:
         raise ValueError("Model path must reside inside the repository models/ directory")
@@ -48,6 +48,13 @@ def validate_model_artifact_path(model_path: str | Path, model_type: str = "risk
     allowed_exts = ALLOWED_MODEL_EXTENSIONS.get(model_type)
     if allowed_exts is None:
         raise ValueError(f"Unsupported model_type: {model_type!r}")
+
+    type_root = (MODELS_ROOT / model_type).resolve(strict=False)
+    if not resolved.is_relative_to(type_root) or resolved == type_root:
+        raise ValueError(
+            f"Model path for model_type={model_type!r} must reside inside the repository models/{model_type}/ directory"
+        )
+
     if resolved.suffix.lower() not in allowed_exts:
         raise ValueError(
             f"Unsupported model extension {resolved.suffix!r} for model_type={model_type!r}; "
@@ -59,10 +66,13 @@ def validate_model_artifact_path(model_path: str | Path, model_type: str = "risk
     if not resolved.is_file():
         raise ValueError(f"Model artifact must be a regular file: {resolved}")
 
-    # Re-check resolved path with strict=True to ensure symlink target does not escape MODELS_ROOT
+    # Re-check resolved path with strict=True to ensure symlink target does not escape type_root
     real_target = resolved.resolve(strict=True)
-    if not real_target.is_relative_to(MODELS_ROOT) or not real_target.is_file():
-        raise ValueError("Model path must reside inside the repository models/ directory")
+    real_type_root = type_root.resolve(strict=False)
+    if not real_target.is_relative_to(MODELS_ROOT) or not real_target.is_relative_to(real_type_root) or not real_target.is_file():
+        raise ValueError(
+            f"Model path for model_type={model_type!r} must reside inside the repository models/{model_type}/ directory"
+        )
 
     size_bytes = real_target.stat().st_size
     if size_bytes <= 0 or size_bytes > MAX_MODEL_BYTES:
@@ -82,7 +92,7 @@ def _sha256_file(path: Path) -> str:
 
 
 def _utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+    return datetime.now(UTC).isoformat(timespec="microseconds")
 
 
 def shown_path(path: str | Path) -> str:
@@ -94,7 +104,23 @@ def shown_path(path: str | Path) -> str:
 
 
 def _model_type(path: Path) -> str:
-    return "risk" if path.suffix.lower() in (".joblib", ".pkl") else "detector"
+    suffix = path.suffix.lower()
+    if suffix in (".joblib", ".pkl"):
+        return "risk"
+    if suffix in (".onnx", ".engine"):
+        return "detector"
+    if suffix in (".pt", ".pth"):
+        try:
+            resolved = path.resolve(strict=False)
+            risk_root = (MODELS_ROOT / "risk").resolve(strict=False)
+            if resolved.is_relative_to(risk_root):
+                return "risk"
+        except OSError:
+            pass
+        parts = [p.lower() for p in path.parts]
+        if "risk" in parts and "detector" not in parts:
+            return "risk"
+    return "detector"
 
 
 def _rows(db_path: Path | None) -> list[dict[str, Any]]:
@@ -170,7 +196,7 @@ def smoke_test_risk_model(path: Path, sha256: str | None = None) -> tuple[bool, 
             "safe_score": round(float(preds[1]), 2),
             "load_and_infer_ms": dt_ms,
         }
-    except Exception as exc:
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, AttributeError, ImportError, EOFError, pickle.UnpicklingError) as exc:
         return False, {"error": str(exc)}
 
 
@@ -184,7 +210,7 @@ def smoke_test_detector_model(path: Path) -> tuple[bool, dict[str, Any]]:
         if path.suffix.lower() in (".pt", ".onnx", ".engine"):
             return (0 < size_bytes <= MAX_MODEL_BYTES), {"format": path.suffix.lower(), "size_mb": size_mb}
         return False, {"error": f"Unsupported detector format {path.suffix}"}
-    except Exception as exc:
+    except (OSError, ValueError, TypeError) as exc:
         return False, {"error": str(exc)}
 
 
@@ -344,18 +370,58 @@ def activate_model(model_id: str, db_path: Path | None = None) -> dict[str, Any]
 
 
 def sync_local_models(db_path: Path | None = None) -> None:
-    """First use only, separately for each model type: record the files already in models/ as trusted.
+    """First use only, separately for each model type: record local models, plus co-register canonical .pt risk artifacts.
 
-    Once a type has entries, a new or changed file is not picked up; it has to be registered on purpose.
+    Once a type has entries, arbitrary new or changed files are not picked up; they must be registered on purpose.
+    Canonical risk .pt artifacts (mlp_gpu.pt, risk_mlp.pt) not yet present in the registry are discovered without
+    duplicating existing paths or SHA-256 hashes, keeping gbm.joblib active unless another model is active.
     """
-    with transaction(db_path) as conn:
-        known = {r[0] for r in conn.execute("SELECT DISTINCT model_type FROM model_registry").fetchall()}
+    rows = _rows(db_path)
+    known = {r["model_type"] for r in rows}
+    known_paths = {str(r["path"]).replace("\\", "/") for r in rows}
+    known_shas = {(str(r["model_type"]), str(r["sha256"])) for r in rows}
+    has_active_risk = any(r["model_type"] == "risk" and r["is_active"] for r in rows)
 
     det_dir = ROOT / "models" / "detector"
     has_fine = (det_dir / "traffic_sota.pt").is_file()
     found: list[tuple[Path, str, bool, str]] = []
+    risk_dir = ROOT / "models" / "risk"
+    has_gbm = (risk_dir / "gbm.joblib").is_file()
+    has_mlp_gpu = (risk_dir / "mlp_gpu.pt").is_file()
+
     if "risk" not in known:
-        found += [(p, "risk", p.name == "gbm.joblib", "local") for p in sorted((ROOT / "models" / "risk").glob("*.joblib"))]
+        for pattern in ("*.joblib", "*.pt"):
+            for p in sorted(risk_dir.glob(pattern)):
+                rel = shown_path(p)
+                if rel in known_paths:
+                    continue
+                sha = _sha256_file(p)
+                if ("risk", sha) in known_shas:
+                    continue
+                default = (
+                    (p.name == "gbm.joblib")
+                    or (not has_gbm and p.name == "mlp_gpu.pt")
+                    or (not has_gbm and not has_mlp_gpu and p.name == "risk_mlp.pt")
+                )
+                known_paths.add(rel)
+                known_shas.add(("risk", sha))
+                found.append((p, "risk", default, "local"))
+    else:
+        for pt_name in ("mlp_gpu.pt", "risk_mlp.pt"):
+            p = risk_dir / pt_name
+            if not p.is_file():
+                continue
+            rel = shown_path(p)
+            if rel in known_paths:
+                continue
+            sha = _sha256_file(p)
+            if ("risk", sha) in known_shas:
+                continue
+            default = (not has_active_risk) and (not has_gbm) and (pt_name == "mlp_gpu.pt" or not has_mlp_gpu)
+            known_paths.add(rel)
+            known_shas.add(("risk", sha))
+            found.append((p, "risk", default, "local"))
+
     if "detector" not in known:
         for pattern in ("*.pt", "*.onnx", "*.engine"):
             for p in sorted(det_dir.glob(pattern)):
@@ -364,7 +430,14 @@ def sync_local_models(db_path: Path | None = None) -> None:
 
     for path, model_type, activate, provenance in found:
         try:
-            register_model(path, model_type=model_type, provenance=provenance, activate=activate,
-                           run_smoke=False, db_path=db_path, first_run=True)
+            register_model(
+                path,
+                model_type=model_type,
+                provenance=provenance,
+                activate=activate,
+                run_smoke=False,
+                db_path=db_path,
+                first_run=True,
+            )
         except (OSError, ValueError):
             continue

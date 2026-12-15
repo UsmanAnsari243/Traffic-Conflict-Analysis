@@ -16,8 +16,16 @@ from traffic_conflict.analytics.traffic_stats import compute_traffic_analytics
 from traffic_conflict.pipeline.run_pipeline import analyse
 from traffic_conflict.server.api_server import _build_report_dict
 from traffic_conflict.tracking.tracker import resolve_profile_spec, track_video
-from traffic_conflict.trajectory.calibration import auto_estimate_homography, default_homography, fit_homography, load_homography
-from traffic_conflict.trajectory.motion import detect_active_area, filter_ego_tracks, tracks_to_trajectories
+from traffic_conflict.trajectory.calibration import (
+    auto_estimate_homography,
+    default_homography,
+    fit_homography,
+)
+from traffic_conflict.trajectory.motion import (
+    detect_active_area,
+    filter_ego_tracks,
+    tracks_to_trajectories,
+)
 from traffic_conflict.utils.visualization import render_video
 
 
@@ -209,11 +217,11 @@ def main(argv: list[str] | None = None) -> int:
         "processing_fps": proc_fps,
         "frames": n_frames,
         "vehicles_tracked": int(tracks.track_id.nunique()),
-        "detections": int(len(tracks)),
+        "detections": len(tracks),
         "mean_confidence": float(tracks.conf.mean()) if len(tracks) else None,
         "mean_track_length_frames": float(tracks.groupby("track_id").size().mean()) if len(tracks) else None,
-        "events": int(len(events)),
-        "pairs_scored": int(len(pairs)),
+        "events": len(events),
+        "pairs_scored": len(pairs),
     }
     (out_dir / f"video_stats_{scene}.json").write_text(json.dumps(stats, indent=2), encoding="utf-8")
     # the same report.json the server writes; a command-line run is not added to the trend history

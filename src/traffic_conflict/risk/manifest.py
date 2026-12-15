@@ -2,15 +2,15 @@
 
 Explicitly distinguishes between:
   - ``"synthetic_sumo"``: SUMO microsimulation scenes in ``data/raw/simulation``
-  - ``"real_world_trajectory"``: Real-world trajectory datasets (inD, highD, rounD, exiD, INTERACTION, ROCO)
+  - ``"real_world_trajectory"``: Real-world trajectory datasets (inD, highD, rounD, exiD, INTERACTION, ROCO, NGSIM, Songdo/Zenodo)
   - ``"real_world_video_eval"``: Real video clips in ``data/raw/videos``
   - ``"canonical_kinematic_benchmark"``: Deterministic analytical benchmark trajectories
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import hashlib
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +30,17 @@ from .features import EXTENDED_FEATURES, FEATURES
 MANIFEST_DIR = ROOT / "data" / "manifests"
 DEFAULT_MANIFEST_PATH = MANIFEST_DIR / "dataset_manifest.json"
 
-REAL_TRAJECTORY_PREFIXES = ("ind_", "highd_", "round_", "exid_", "interaction_", "roco_")
+REAL_TRAJECTORY_PREFIXES = (
+    "ind_",
+    "highd_",
+    "round_",
+    "exid_",
+    "interaction_",
+    "roco_",
+    "ngsim_",
+    "songdo_",
+    "zenodo_",
+)
 
 
 def classify_scene_provenance(scene_id: str) -> str:
@@ -114,7 +124,7 @@ def validate_feature_dataframe(df: pd.DataFrame) -> dict[str, Any]:
     dup_count = int(df.duplicated(subset=key_cols).sum()) if len(key_cols) == 3 else 0
 
     return {
-        "total_rows": int(len(df)),
+        "total_rows": len(df),
         "duplicate_rows": dup_count,
         "schema_valid": len(missing_core) == 0 and dup_count == 0,
         "missing_core_features": missing_core,
@@ -214,7 +224,7 @@ def compute_comprehensive_metrics(
             g_f1 = float(2.0 * g_prec * g_rec / max(g_prec + g_rec, 1e-9))
             g_both = len(np.unique(gy)) >= 2
             per_scenario[str(sc_name)] = {
-                "rows": int(len(grp)),
+                "rows": len(grp),
                 "conflict_rate": round(float(gy.mean()), 4),
                 "precision": round(g_prec, 4),
                 "recall": round(g_rec, 4),
@@ -337,7 +347,7 @@ def build_dataset_manifest(
             try:
                 cols_to_read = ["scene_id", "pair_id", "frame", "label", "label_ssm"]
                 df_sc = pd.read_parquet(pq, columns=cols_to_read)
-                n_rows = int(len(df_sc))
+                n_rows = len(df_sc)
                 dups = int(df_sc.duplicated(subset=["scene_id", "pair_id", "frame"]).sum())
                 rec["rows"] = n_rows
                 rec["duplicate_rows"] = dups
@@ -345,7 +355,7 @@ def build_dataset_manifest(
                 rec["conflict_rate_ssm"] = round(float(df_sc["label_ssm"].mean()), 5) if n_rows else 0.0
                 total_rows += n_rows
                 total_duplicates += dups
-            except Exception:
+            except (OSError, ValueError, KeyError):
                 rec["rows"] = 0
                 rec["duplicate_rows"] = 0
         else:
@@ -368,7 +378,8 @@ def build_dataset_manifest(
 
     manifest = {
         "schema_version": "2.0.0",
-        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "license": "AGPL-3.0",
+        "generated_at_utc": datetime.now(UTC).isoformat(),
         "data_provenance": (
             "hybrid_synthetic_and_real_trajectory"
             if n_real_train > 0
@@ -385,7 +396,7 @@ def build_dataset_manifest(
         ),
         "synthetic_scene_count": int(provenance_counts["synthetic_sumo"]),
         "real_world_trajectory_scene_count": int(provenance_counts["real_world_trajectory"]),
-        "real_world_video_eval_count": int(len(real_videos)),
+        "real_world_video_eval_count": len(real_videos),
         "real_world_videos": real_videos,
         "train_synthetic_scene_count": int(n_syn_train),
         "train_real_world_scene_count": int(n_real_train),

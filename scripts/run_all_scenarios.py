@@ -14,9 +14,14 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from traffic_conflict.simulation.sumo_runner import (fcd_to_trajectories, junction_zones, parse_ground_truth,  # noqa: E402
-                                                renumber_vehicle_zero, vtype_lengths)
-from traffic_conflict.utils.config import cfg, scenes_for  # noqa: E402
+from traffic_conflict.simulation.sumo_runner import (
+    fcd_to_trajectories,
+    junction_zones,
+    parse_ground_truth,
+    renumber_vehicle_zero,
+    vtype_lengths,
+)
+from traffic_conflict.utils.config import cfg, scenes_for
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--split", nargs="+", default=["train", "val", "test"], choices=["train", "val", "test"])
@@ -89,7 +94,7 @@ def run(scene: str) -> None:
     cmd = [sys.executable, "scripts/run_simulation.py", "--scenario", scenario, "--seed", seed]
     if not args.analyse:
         cmd.append("--no-analyse")
-    r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+    r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, check=False)
     print(r.stdout.strip().splitlines()[-1] if r.returncode == 0 and r.stdout.strip() else f"FAILED {scene}\n{r.stderr[-400:]}",
           flush=True)
 

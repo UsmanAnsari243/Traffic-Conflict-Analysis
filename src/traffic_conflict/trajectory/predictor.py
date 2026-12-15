@@ -74,7 +74,7 @@ def predict_single_trajectory(
     sig_p0 = max(0.15, float(state.get("pos_sigma_m", 0.45)))
     sig_v0 = max(0.15, float(state.get("vel_sigma_mps", 0.40)))
 
-    n_steps = max(1, int(round(float(horizon_s) / max(float(dt_s), 0.05))))
+    n_steps = max(1, round(float(horizon_s) / max(float(dt_s), 0.05)))
     pts: list[dict[str, float]] = []
 
     cx, cy, c_hdg, c_spd = x0, y0, hdg0, max(0.0, spd0)
@@ -90,9 +90,12 @@ def predict_single_trajectory(
             dists = np.hypot(poly[:, 0] - x0, poly[:, 1] - y0)
             idx = min(int(np.argmin(dists)), len(poly) - 2)
             tang = poly[idx + 1] - poly[idx]
-            if dists[idx] < best_d and np.hypot(*tang) > 0.1:
-                if abs(_wrap_pi(math.atan2(float(tang[1]), float(tang[0])) - hdg0)) < math.radians(50.0):
-                    best_d, lane = float(dists[idx]), np.asarray(poly, dtype=float)
+            if (
+                dists[idx] < best_d
+                and np.hypot(*tang) > 0.1
+                and abs(_wrap_pi(math.atan2(float(tang[1]), float(tang[0])) - hdg0)) < math.radians(50.0)
+            ):
+                best_d, lane = float(dists[idx]), np.asarray(poly, dtype=float)
         if lane is None:
             used_mode = "kinematic_damped"
 

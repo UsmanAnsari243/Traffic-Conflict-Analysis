@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-
+from ..storage.db import (
+    list_warnings,
+    query_historical_metrics,
+    record_historical_metric,
+)
 from .traffic_stats import is_high_risk
-from ..storage.db import list_warnings, query_historical_metrics, record_historical_metric
 
 TREND_LIMIT = 500          # newest sessions listed one by one; totals always cover all of them
 TIME_BASIS = "UTC time of analysis, not the time of day in the footage"
@@ -48,7 +50,7 @@ def record_audit_history(
         "source_kind": "video_audit",
         "camera_id": cam_val,
         "intersection_id": int_val,
-        "recorded_at": str(report.get("completed_at") or report.get("generated_at") or datetime.now(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds") + "Z"),
+        "recorded_at": str(report.get("completed_at") or report.get("generated_at") or datetime.now(UTC).replace(tzinfo=None).isoformat(timespec="seconds") + "Z"),
         "duration_s": dur_s,
         "total_users": tot_users,
         "vru_count": n_vru,

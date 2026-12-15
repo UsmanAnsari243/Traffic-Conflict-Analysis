@@ -8,8 +8,8 @@ Usage:
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
 import sys
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
@@ -124,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
                 sha256=args.sha256,
             )
             print(f"[Exported] {target} -> {out_path}")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             print(f"[Export failed] {target} ({args.format}): {exc}", file=sys.stderr)
             return 1
     return 0

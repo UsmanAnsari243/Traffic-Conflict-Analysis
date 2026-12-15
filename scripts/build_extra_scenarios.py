@@ -21,29 +21,29 @@ SUMO_HOME = sumo.SUMO_HOME
 BIN = Path(SUMO_HOME) / "bin"
 SUMO_DIR = ROOT / "simulation" / "sumo"
 
-FAST_SAFE = dict(
-    accel="2.8", decel="4.5", sigma="0.25", tau="1.2", minGap="2.5",
-    speedFactor="1.0", speedDev="0.08",
-)
-CUTIN_AGGRESSIVE = dict(
-    accel="3.8", decel="6.5", sigma="0.65", tau="0.30", minGap="0.4",
-    speedFactor="1.28", speedDev="0.12",
-    lcAssertive="8.0", lcCooperative="0.05", lcSpeedGain="10.0", lcPushy="1.0",
-    lcKeepRight="0.0", lcOvertakeRight="1.0", lcOpposite="1.0",
-    jmIgnoreFoeProb="0.65", jmIgnoreFoeSpeed="32", jmTimegapMinor="0.25",
-)
-SLOW_TRUCK = dict(
-    vClass="truck", length="9.0", accel="1.5", decel="3.5", sigma="0.2",
-    tau="1.4", minGap="3.0", speedFactor="0.45", speedDev="0.05",
-)
-BICYCLE_VRU = dict(
-    vClass="bicycle", length="1.8", width="0.65", accel="1.4", decel="3.5",
-    sigma="0.3", tau="1.0", minGap="1.0", maxSpeed="6.5", speedFactor="1.0", speedDev="0.12",
-)
-MOTORCYCLE_VRU = dict(
-    vClass="motorcycle", length="2.1", width="0.8", accel="3.5", decel="5.5",
-    sigma="0.4", tau="0.6", minGap="1.0", speedFactor="1.15", speedDev="0.15",
-)
+FAST_SAFE = {
+    "accel": "2.8", "decel": "4.5", "sigma": "0.25", "tau": "1.2", "minGap": "2.5",
+    "speedFactor": "1.0", "speedDev": "0.08",
+}
+CUTIN_AGGRESSIVE = {
+    "accel": "3.8", "decel": "6.5", "sigma": "0.65", "tau": "0.30", "minGap": "0.4",
+    "speedFactor": "1.28", "speedDev": "0.12",
+    "lcAssertive": "8.0", "lcCooperative": "0.05", "lcSpeedGain": "10.0", "lcPushy": "1.0",
+    "lcKeepRight": "0.0", "lcOvertakeRight": "1.0", "lcOpposite": "1.0",
+    "jmIgnoreFoeProb": "0.65", "jmIgnoreFoeSpeed": "32", "jmTimegapMinor": "0.25",
+}
+SLOW_TRUCK = {
+    "vClass": "truck", "length": "9.0", "accel": "1.5", "decel": "3.5", "sigma": "0.2",
+    "tau": "1.4", "minGap": "3.0", "speedFactor": "0.45", "speedDev": "0.05",
+}
+BICYCLE_VRU = {
+    "vClass": "bicycle", "length": "1.8", "width": "0.65", "accel": "1.4", "decel": "3.5",
+    "sigma": "0.3", "tau": "1.0", "minGap": "1.0", "maxSpeed": "6.5", "speedFactor": "1.0", "speedDev": "0.12",
+}
+MOTORCYCLE_VRU = {
+    "vClass": "motorcycle", "length": "2.1", "width": "0.8", "accel": "3.5", "decel": "5.5",
+    "sigma": "0.4", "tau": "0.6", "minGap": "1.0", "speedFactor": "1.15", "speedDev": "0.15",
+}
 
 
 def _attrs(d: dict[str, str]) -> str:
@@ -218,7 +218,11 @@ def simulate_extra_training_scenes(seeds: list[int] | None = None, end_s: int = 
     sys.path.insert(0, str(ROOT / "src"))
     from traffic_conflict.risk.dataset import build_scene_features, save_scene
     from traffic_conflict.simulation.sumo_runner import (
-        fcd_to_trajectories, junction_zones, parse_ground_truth, run_sumo, vtype_lengths,
+        fcd_to_trajectories,
+        junction_zones,
+        parse_ground_truth,
+        run_sumo,
+        vtype_lengths,
     )
     from traffic_conflict.utils.config import cfg
 

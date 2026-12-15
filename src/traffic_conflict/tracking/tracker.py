@@ -1,11 +1,13 @@
 """Stages 01-02: SOTA multi-scale YOLO detection + ByteTrack/BoT-SORT tracking -> tracks.csv."""
 from __future__ import annotations
 
-from importlib.util import find_spec
-from pathlib import Path
+import logging
 import re
 import time
-from typing import Any, Callable
+from collections.abc import Callable
+from importlib.util import find_spec
+from pathlib import Path
+from typing import Any
 
 import cv2
 import numpy as np
@@ -13,9 +15,12 @@ import pandas as pd
 import torch
 from ultralytics import YOLO
 
+from ..compute.colab_gpu import detect_runtime_accelerator
 from ..detection.preprocess import is_ego_mount_box
 from ..trajectory.calibration import detect_camera_motion
-from ..utils.config import ROOT, get
+from ..utils.config import ROOT, default_path, get
+
+_LOG = logging.getLogger(__name__)
 
 # COCO class IDs covering motor vehicles and Vulnerable Road Users (VRUs)
 VEHICLE_CLASSES = {
@@ -27,6 +32,7 @@ VEHICLE_CLASSES = {
     7: "truck",
 }
 CANONICAL_CLASSES = ("person", "bicycle", "car", "motorcycle", "bus", "truck")
+TRAFFIC_CLASSES = CANONICAL_CLASSES
 CLASS_ALIASES = {
     "person": "person",
     "pedestrian": "person",
@@ -82,14 +88,24 @@ def normalize_class_name(raw_name: str | None) -> str | None:
     return CLASS_ALIASES.get(raw_lower)
 
 
+def configured_traffic_classes() -> set[str]:
+    """Return enabled canonical traffic classes from configs/detection.yaml -> classes, falling back to TRAFFIC_CLASSES."""
+    raw = get("detection", "classes", default=list(TRAFFIC_CLASSES))
+    if not isinstance(raw, (list, tuple)) or not raw:
+        return set(TRAFFIC_CLASSES)
+    parsed = {norm for item in raw if (norm := normalize_class_name(str(item))) is not None}
+    return parsed or set(TRAFFIC_CLASSES)
+
+
 def resolve_model_class_ids(model: Any) -> tuple[list[int], dict[int, str]]:
     """Discover target class IDs & canonical names dynamically from any YOLO model.names."""
+    allowed = configured_traffic_classes()
     names = getattr(model, "names", None)
     if isinstance(names, dict) and names:
         id_map: dict[int, str] = {}
         for k, v in names.items():
             norm = normalize_class_name(str(v))
-            if norm is not None:
+            if norm is not None and norm in allowed:
                 id_map[int(k)] = norm
         if id_map:
             return sorted(id_map.keys()), id_map
@@ -97,11 +113,12 @@ def resolve_model_class_ids(model: Any) -> tuple[list[int], dict[int, str]]:
         id_map = {}
         for idx, v in enumerate(names):
             norm = normalize_class_name(str(v))
-            if norm is not None:
+            if norm is not None and norm in allowed:
                 id_map[int(idx)] = norm
         if id_map:
             return sorted(id_map.keys()), id_map
-    return list(VEHICLE_CLASSES.keys()), dict(VEHICLE_CLASSES)
+    fallback = {k: v for k, v in VEHICLE_CLASSES.items() if v in allowed} or dict(VEHICLE_CLASSES)
+    return list(fallback.keys()), fallback
 
 
 def stabilize_track_categories(df: pd.DataFrame) -> pd.DataFrame:
@@ -114,7 +131,7 @@ def stabilize_track_categories(df: pd.DataFrame) -> pd.DataFrame:
     has_conf = "conf" in out.columns
     has_box = {"x1", "y1", "x2", "y2"} <= set(out.columns)
 
-    for _, idx in out.groupby(group_cols, sort=False).groups.items():
+    for idx in out.groupby(group_cols, sort=False).groups.values():
         sub = out.loc[idx]
         cls_series = sub["cls"].astype(str)
         if cls_series.nunique() <= 1:
@@ -160,14 +177,18 @@ def _densify_strided_tracks(df: pd.DataFrame, stride: int, total_frames: int) ->
         raw_tid = int(grp["raw_track_id"].iloc[0]) if has_raw and pd.notna(grp["raw_track_id"].iloc[0]) else int(tid)
         disp_tid = int(grp["display_id"].iloc[0]) if has_disp and pd.notna(grp["display_id"].iloc[0]) else int(tid)
 
-        def _extra_fields() -> dict[str, Any]:
+        def _extra_fields(
+            _sc: Any = sc,
+            _raw_tid: int = raw_tid,
+            _disp_tid: int = disp_tid,
+        ) -> dict[str, Any]:
             ex: dict[str, Any] = {}
             if has_scene:
-                ex["scene_id"] = sc
+                ex["scene_id"] = _sc
             if has_raw:
-                ex["raw_track_id"] = raw_tid
+                ex["raw_track_id"] = _raw_tid
             if has_disp:
-                ex["display_id"] = disp_tid
+                ex["display_id"] = _disp_tid
             return ex
 
         for idx in range(len(fr) - 1):
@@ -212,26 +233,44 @@ def _densify_strided_tracks(df: pd.DataFrame, stride: int, total_frames: int) ->
 
 
 def get_device_spec(weights: str | None = None) -> dict[str, Any]:
-    """Select GPU (device=0, half=True) on CUDA setups or CPU fallback cleanly."""
+    """Select best CUDA index / MPS / CPU and half precision (FP16 only on CUDA SM >= 7.0)."""
     w_str = str(weights or "")
+    w_low = w_str.lower()
     if w_str.endswith("_openvino_model") or (w_str and Path(w_str).is_dir()):
         return {"device": "cpu", "half": False}
-    if torch.cuda.is_available():
-        if w_str.lower().endswith(".onnx"):
-            try:
-                import onnxruntime as ort
-                if "CUDAExecutionProvider" in ort.get_available_providers():
-                    return {"device": 0, "half": False}
-            except Exception:
-                pass
-            return {"device": "cpu", "half": False}
-        return {"device": 0, "half": True}
+
+    acc = detect_runtime_accelerator()
+    cuda_ok = bool(acc["cuda_available"] and torch.cuda.is_available())
+    mps_ok = bool(not cuda_ok and acc["mps_available"])
+    ultra = acc["ultralytics"]
+    ort_info = acc["onnxruntime"]
+
+    if w_low.endswith(".onnx"):
+        if cuda_ok and ort_info["cuda_provider"]:
+            return {"device": ultra["device"], "half": False}
+        if mps_ok and ort_info["coreml_provider"]:
+            return {"device": "mps", "half": False}
+        return {"device": "cpu", "half": False}
+
+    if w_low.endswith(".engine"):
+        if cuda_ok:
+            return {"device": ultra["device"], "half": bool(ultra["half"])}
+        return {"device": "cpu", "half": False}
+
+    if cuda_ok:
+        return {"device": ultra["device"], "half": bool(ultra["half"])}
+    if mps_ok:
+        return {"device": "mps", "half": False}
     return {"device": "cpu", "half": False}
 
 
 def _select_exported_sibling(pt_path: Path) -> str | None:
-    """Return an exported OpenVINO or ONNX sibling in models/detector/ when runtime is installed."""
-    cuda_ok = torch.cuda.is_available()
+    """Return an exported TensorRT, OpenVINO, or ONNX sibling in models/detector/ when runtime is installed."""
+    cuda_ok = bool(torch.cuda.is_available())
+    if cuda_ok and find_spec("tensorrt") is not None:
+        engine_path = pt_path.with_suffix(".engine")
+        if engine_path.is_file():
+            return str(engine_path)
     if not cuda_ok and find_spec("openvino") is not None:
         ov_dir = pt_path.with_name(f"{pt_path.stem}_openvino_model")
         if ov_dir.is_dir():
@@ -243,10 +282,12 @@ def _select_exported_sibling(pt_path: Path) -> str | None:
                 return str(onnx_path)
             try:
                 import onnxruntime as ort
-                if "CUDAExecutionProvider" in ort.get_available_providers():
+
+                providers = set(ort.get_available_providers())
+                if "CUDAExecutionProvider" in providers or "DmlExecutionProvider" in providers:
                     return str(onnx_path)
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001
+                _LOG.debug("ONNXRuntime provider check failed: %s", exc)
     return None
 
 
@@ -298,7 +339,7 @@ def resolve_weights(
     if prefer_finetuned is None:
         prefer_finetuned = bool(get("detection", "prefer_finetuned", default=True))
 
-    det_dir = Path(__file__).resolve().parents[3] / "models" / "detector"
+    det_dir = default_path("models_detector", "models/detector") or (ROOT / "models" / "detector")
     det_dir.mkdir(parents=True, exist_ok=True)
 
     finetuned_cfg = str(get("detection", "finetuned_model", default="models/detector/traffic_sota.pt"))
@@ -362,8 +403,10 @@ def resolve_profile_spec(profile: str = "balanced", prefer_finetuned: bool | Non
         prof = "balanced"
 
     explicit_preference = prefer_finetuned
-    cuda_ok = torch.cuda.is_available()
-    vram_gb = (torch.cuda.get_device_properties(0).total_memory / 1e9) if cuda_ok else 0.0
+    acc = detect_runtime_accelerator()
+    cuda_ok = bool(acc["cuda_available"] and torch.cuda.is_available())
+    mps_ok = bool(not cuda_ok and acc["mps_available"])
+    vram_gb = float(acc["vram_gb"]) if cuda_ok else 0.0
     if prefer_finetuned is None:
         prefer_finetuned = bool(get("detection", "prefer_finetuned", default=True))
 
@@ -381,10 +424,10 @@ def resolve_profile_spec(profile: str = "balanced", prefer_finetuned: bool | Non
     cfg_tracker = str(p_cfg.get("tracker", "") or "").strip()
 
     if prof == "fast":
-        cands = [c for c in ([cfg_w_gpu if cuda_ok else cfg_w, cfg_w, "yolo26s.pt" if cuda_ok else "yolo26n.pt", cfg_w_fb, "yolo26n.pt"]) if c]
+        cands = [c for c in ([cfg_w_gpu if cuda_ok else cfg_w, cfg_w, "yolo26s.pt" if cuda_ok else "yolo26n.pt", cfg_w_fb, "yolo26s.pt", "yolo26n.pt"]) if c]
         fallback = _pick_local_detector_weight(det_dir, cands, cfg_w_fb or cfg_w or "yolo26n.pt")
         weight_name = str(finetuned_path) if using_finetuned else fallback
-        imgsz = int(p_cfg.get("imgsz_gpu", 640) if cuda_ok else p_cfg.get("imgsz_cpu", 640))
+        imgsz = int(p_cfg.get("imgsz_gpu", 640) if (cuda_ok or mps_ok) else p_cfg.get("imgsz_cpu", 640))
         tracker = resolve_tracker_config(cfg_tracker or None, profile="fast")
         multiscale = bool(p_cfg.get("multiscale", False))
         conf = float(p_cfg.get("conf", 0.18))
@@ -394,36 +437,43 @@ def resolve_profile_spec(profile: str = "balanced", prefer_finetuned: bool | Non
             weight_name = str(finetuned_path)
             model_label = "traffic_sota"
         elif cuda_ok:
-            cands = [c for c in ([cfg_w_gpu, "yolo26m.pt", cfg_w, "yolo26s.pt", cfg_w_fb]) if c]
+            if 0.0 < vram_gb <= 6.5:
+                cands = [c for c in ([cfg_w_gpu, cfg_w, "yolo26s.pt", cfg_w_fb, "yolo26n.pt"]) if c]
+            else:
+                cands = [c for c in ([cfg_w_gpu, "yolo26m.pt", cfg_w, "yolo26s.pt", cfg_w_fb, "yolo26n.pt"]) if c]
             weight_name = _pick_local_detector_weight(det_dir, cands, cfg_w_gpu or cfg_w or "yolo26s.pt")
             model_label = Path(weight_name).stem
         else:
             cands = [c for c in ([cfg_w, "yolo26s.pt", cfg_w_fb, "yolo26n.pt"]) if c]
             weight_name = _pick_local_detector_weight(det_dir, cands, cfg_w or "yolo26s.pt")
             model_label = Path(weight_name).stem
-        imgsz = int(p_cfg.get("imgsz_gpu", 960) if cuda_ok else p_cfg.get("imgsz_cpu", 832))
+        imgsz = int(p_cfg.get("imgsz_gpu", 960) if (cuda_ok or mps_ok) else p_cfg.get("imgsz_cpu", 832))
+        if cuda_ok and 0.0 < vram_gb <= 6.5:
+            imgsz = min(imgsz, 832)
         tracker = resolve_tracker_config(cfg_tracker or None, profile="balanced")
-        multiscale = bool(p_cfg.get("multiscale", True)) if cuda_ok else False
+        multiscale = bool(p_cfg.get("multiscale", True)) if (cuda_ok and (vram_gb == 0.0 or vram_gb > 6.5)) else False
         conf = float(p_cfg.get("conf", 0.16))
     else:  # accurate / sota
         if using_finetuned:
             weight_name = str(finetuned_path)
             model_label = "traffic_sota"
         elif cuda_ok and vram_gb >= 12.0:
-            cands = [c for c in (["yolo26l.pt", cfg_w_gpu, cfg_w, "yolo26s.pt", cfg_w_fb]) if c]
+            cands = [c for c in (["yolo26l.pt", cfg_w_gpu, cfg_w, "yolo26s.pt", cfg_w_fb, "yolo26n.pt"]) if c]
             weight_name = _pick_local_detector_weight(det_dir, cands, cfg_w_gpu or cfg_w or "yolo26s.pt")
             model_label = Path(weight_name).stem
-        elif cuda_ok:
-            cands = [c for c in (["yolo26m.pt", cfg_w_gpu, cfg_w, "yolo26s.pt", cfg_w_fb]) if c]
+        elif cuda_ok and (vram_gb == 0.0 or vram_gb > 6.5):
+            cands = [c for c in (["yolo26m.pt", cfg_w_gpu, cfg_w, "yolo26s.pt", cfg_w_fb, "yolo26n.pt"]) if c]
             weight_name = _pick_local_detector_weight(det_dir, cands, cfg_w_gpu or cfg_w or "yolo26s.pt")
             model_label = Path(weight_name).stem
         else:
             cands = [c for c in ([cfg_w, "yolo26s.pt", cfg_w_fb, "yolo26n.pt"]) if c]
             weight_name = _pick_local_detector_weight(det_dir, cands, cfg_w or "yolo26s.pt")
             model_label = Path(weight_name).stem
-        imgsz = int(p_cfg.get("imgsz_gpu", 1280) if cuda_ok else p_cfg.get("imgsz_cpu", 960))
+        imgsz = int(p_cfg.get("imgsz_gpu", 1280) if (cuda_ok or mps_ok) else p_cfg.get("imgsz_cpu", 960))
+        if (cuda_ok and 0.0 < vram_gb <= 6.5) or mps_ok:
+            imgsz = min(imgsz, 960)
         tracker = resolve_tracker_config(cfg_tracker or None, profile=prof)
-        multiscale = bool(p_cfg.get("multiscale", True))
+        multiscale = bool(p_cfg.get("multiscale", True)) if (not cuda_ok or vram_gb == 0.0 or vram_gb > 6.5) else False
         conf = float(p_cfg.get("conf", 0.15))
 
     if explicit_preference is None:                     # a detector the user activated replaces the profile's own
@@ -442,6 +492,7 @@ def resolve_profile_spec(profile: str = "balanced", prefer_finetuned: bool | Non
         "imgsz": imgsz,
         "multiscale": multiscale,
         "conf": conf,
+        "device_spec": get_device_spec(resolved_w),
     }
 
 
@@ -483,9 +534,9 @@ class _DetectionsAdapter:
             self.xywh = np.empty((0, 4), dtype=np.float32)
 
     def __len__(self) -> int:
-        return int(len(self.conf))
+        return len(self.conf)
 
-    def __getitem__(self, item) -> "_DetectionsAdapter":
+    def __getitem__(self, item) -> _DetectionsAdapter:
         return _DetectionsAdapter(self.xyxy[item], self.conf[item], self.cls[item])
 
 
@@ -553,10 +604,10 @@ def suppress_intra_frame_duplicates(
 
 def compute_horizon_crop_rect(frame_w: int, frame_h: int) -> tuple[int, int, int, int]:
     """Centre of the upper road, where distant vehicles are smallest. Half the width gives a 2x magnification."""
-    x0 = int(round(0.25 * frame_w))
-    x1 = int(round(0.75 * frame_w))
-    y0 = int(round(0.04 * frame_h))
-    y1 = int(round(0.64 * frame_h))
+    x0 = round(0.25 * frame_w)
+    x1 = round(0.75 * frame_w)
+    y0 = round(0.04 * frame_h)
+    y1 = round(0.64 * frame_h)
     return x0, y0, max(x0 + 32, x1), max(y0 + 32, y1)
 
 
@@ -632,10 +683,9 @@ def fuse_multiscale_detections(
                 cls_j = all_names[int(r_idx)]
                 same_cls = cls_j == cls_i
                 both_four_wheel = (cls_i in _FOUR_WHEEL_GROUP) and (cls_j in _FOUR_WHEEL_GROUP)
-                if same_cls and (ious[k] >= iou_thresh or ioss[k] >= ios_thresh):
-                    cluster.append(int(r_idx))
-                    used[int(r_idx)] = True
-                elif both_four_wheel and ious[k] >= 0.72:
+                if (same_cls and (ious[k] >= iou_thresh or ioss[k] >= ios_thresh)) or (
+                    both_four_wheel and ious[k] >= 0.72
+                ):
                     cluster.append(int(r_idx))
                     used[int(r_idx)] = True
 
@@ -659,7 +709,7 @@ def build_ultralytics_tracker(tracker_cfg: str) -> Any:
     """Instantiate BOTSORT or BYTETracker cleanly from a YAML file or Ultralytics tracker preset."""
     from ultralytics.trackers.bot_sort import BOTSORT
     from ultralytics.trackers.byte_tracker import BYTETracker
-    from ultralytics.utils import IterableSimpleNamespace, YAML
+    from ultralytics.utils import YAML, IterableSimpleNamespace
     from ultralytics.utils.checks import check_yaml
 
     cfg_path = resolve_tracker_config(tracker_cfg)
@@ -831,7 +881,6 @@ def filter_ego_and_static_clutter_tracks(
         cls_top = str(grp["cls"].mode().iloc[0]) if "cls" in grp.columns and len(grp) else "car"
 
         med_x1, med_y1, med_x2, med_y2 = float(np.median(x1)), float(np.median(y1)), float(np.median(x2)), float(np.median(y2))
-        cx_std = float(np.std(cx)) if len(cx) > 1 else 0.0
         y2_std = float(np.std(y2)) if len(y2) > 1 else 0.0
         cx_span = float(np.ptp(cx)) if len(cx) > 1 else 0.0
 
@@ -910,7 +959,7 @@ def assign_sequential_display_ids(
                 .index.tolist()
             )
             id_map = {int(old_tid): new_idx for new_idx, old_tid in enumerate(ordered_tids, start=1)}
-            new_ids.loc[scene_grp.index] = scene_grp["track_id"].map(lambda t: id_map[int(t)])
+            new_ids.loc[scene_grp.index] = scene_grp["track_id"].map(lambda t, m=id_map: m[int(t)])
         if replace_track_id:
             out["track_id"] = new_ids.astype(int)
         if preserve_raw_col:
@@ -1094,7 +1143,7 @@ def track_video(
     *,
     imgsz: int = 640,
     vid_stride: int = 1,
-    min_track_conf: float = 0.22,
+    min_track_conf: float | None = None,
     model: YOLO | None = None,
     densify: bool = True,
     progress_cb: Callable[[int, int], None] | None = None,
@@ -1115,6 +1164,8 @@ def track_video(
     dev_spec = get_device_spec(resolved_weights)
     if conf is None:
         conf = float(get("detection", "conf_threshold", default=0.16))
+    if min_track_conf is None:
+        min_track_conf = float(get("detection", "min_track_conf", default=0.25))
     if filter_ego_mount is None:
         filter_ego_mount = bool(get("detection", "filter_ego_mount", default=True))
     if assign_display_ids is None:
@@ -1205,11 +1256,11 @@ def track_video(
                 confs = r.boxes.conf.tolist()
                 for tid, (x1, y1, x2, y2), c, s in zip(ids, xyxy, cls, confs):
                     cls_name = id_to_name.get(c, normalize_class_name(VEHICLE_CLASSES.get(c, "car")) or "car")
-                    rows.append(dict(
-                        scene_id=scene_id, frame=frame_idx, track_id=tid,
-                        cls=cls_name, conf=round(s, 3),
-                        x1=x1, y1=y1, x2=x2, y2=y2,
-                    ))
+                    rows.append({
+                        "scene_id": scene_id, "frame": frame_idx, "track_id": tid,
+                        "cls": cls_name, "conf": round(s, 3),
+                        "x1": x1, "y1": y1, "x2": x2, "y2": y2,
+                    })
             if max_frames is not None and (frame_idx + stride) >= max_frames:
                 break
 
@@ -1229,7 +1280,7 @@ def track_video(
         df = deduplicate_overlapping_tracks(df)
         df = fuse_rider_tracks(df)
         max_stitch_s = float(get("tracking", "max_stitch_gap_s", default=1.0))
-        gap_frames = max(8, min(60, int(round(max_stitch_s * vid_fps))))
+        gap_frames = max(8, min(60, round(max_stitch_s * vid_fps)))
         df = stitch_fragmented_tracks(df, max_gap_frames=gap_frames)
         df = deduplicate_overlapping_tracks(df)
         if stabilize_classes:
@@ -1358,7 +1409,7 @@ def deduplicate_overlapping_tracks(
     candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
     dropped: set = set()
     renamed: dict = {}
-    frames = {tid: set(int(f) for f in grp) for tid, grp in df.groupby("track_id")["frame"]}
+    frames = {tid: {int(f) for f in grp} for tid, grp in df.groupby("track_id")["frame"]}
     for _, _, keep, drop in candidates:
         if keep not in dropped and drop not in dropped:
             dropped.add(drop)

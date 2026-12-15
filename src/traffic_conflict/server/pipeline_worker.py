@@ -12,8 +12,21 @@ import cv2
 import numpy as np
 import pandas as pd
 
+from traffic_conflict.analytics.signals import (
+    analyze_signal_safety,
+    extract_signal_timeline_from_video_rois,
+    persist_signal_observations,
+)
+from traffic_conflict.counterfactual.interventions import evaluate_signal_intervention
+from traffic_conflict.metrics.pairs import build_pairs
+from traffic_conflict.pipeline.run_pipeline import score_trajectories
+from traffic_conflict.risk.annotations import audit_trajectory_quality
+from traffic_conflict.risk.evt import enrich_safety_indicators
+from traffic_conflict.risk.features import add_features
+from traffic_conflict.risk.scorer import kinematic_adjust, rule_score
 from traffic_conflict.server.assessment import assessment_of, without_unassessed_scores
 from traffic_conflict.server.security import safe_error_message
+from traffic_conflict.utils.config import get
 from traffic_conflict.utils.io import TRAJ_COLUMNS
 
 
@@ -21,6 +34,30 @@ def _srv():
     from traffic_conflict.server import api_server
 
     return api_server
+
+
+def _risk_model_dir(root: Path) -> Path:
+    rel = Path(str(get("default", "paths", "models_risk", default="models/risk")))
+    return rel if rel.is_absolute() else (root / rel)
+
+
+def _outputs_dir(root: Path) -> Path:
+    rel = Path(str(get("default", "paths", "outputs", default="outputs")))
+    return rel if rel.is_absolute() else (root / rel)
+
+
+def _make_signal_score_fn(scorer: Any, zone: Any = None):
+    def _score_fn(tj: pd.DataFrame) -> pd.DataFrame:
+        if scorer is not None:
+            return score_trajectories(tj, scorer, zone=zone)
+        f = enrich_safety_indicators(add_features(build_pairs(tj), zone))
+        if len(f):
+            f["risk"] = kinematic_adjust(f, rule_score(f))
+        else:
+            f["risk"] = []
+        return f
+
+    return _score_fn
 
 
 def run_pipeline_worker(
@@ -32,6 +69,9 @@ def run_pipeline_worker(
     speed_limit_kmh: float = 50.0,
     camera_id: str = "",
     intersection_id: str = "",
+    signal_rois: list[dict[str, Any]] | dict[str, Any] | None = None,
+    signal_stop_lines: list[dict[str, Any]] | None = None,
+    signal_delay_s: float = 2.5,
 ):
     """Background worker that runs the full 8-stage video analysis pipeline."""
     srv = _srv()
@@ -58,7 +98,7 @@ def run_pipeline_worker(
         cap.release()
 
         warnings: list[str] = []
-        model_p, _ = srv.resolve_risk_model(default=srv.ROOT / "models/risk/gbm.joblib")
+        model_p, _ = srv.resolve_risk_model(default=_risk_model_dir(srv.ROOT) / "gbm.joblib")
         if not model_p.exists():
             raise FileNotFoundError(
                 f"Risk model {model_p.name} is missing (models are not in git). "
@@ -188,6 +228,9 @@ def run_pipeline_worker(
             traj = pd.DataFrame(columns=TRAJ_COLUMNS)
             warnings.append("No vehicle was tracked long enough (>= 0.5 s) inside the analysable road area.")
         traj["scene_id"] = job_id
+        traj_audit = audit_trajectory_quality(traj)
+        traj.attrs["trajectory_quality_audit"] = traj_audit
+        motion_info["trajectory_quality_audit"] = traj_audit
         if not zone and not traj.empty:
             warnings.append(
                 "No conflict zone was drawn, so it is inferred from crossing paths. The risk model was "
@@ -204,7 +247,7 @@ def run_pipeline_worker(
             elapsed_s=round(time.time() - t_start, 1),
         )
 
-        out_dir = srv.ROOT / "outputs" / job_id
+        out_dir = _outputs_dir(srv.ROOT) / job_id
         out_dir.mkdir(parents=True, exist_ok=True)
 
         scorer = srv._get_scorer()
@@ -257,6 +300,34 @@ def run_pipeline_worker(
             detector=detector, zone=zone, tripwires=tripwires, speed_limit_kmh=speed_limit_kmh,
             camera_id=camera_id, intersection_id=intersection_id,
         )
+        report["trajectory_quality_audit"] = traj_audit
+        if signal_rois:
+            sig_tl = extract_signal_timeline_from_video_rois(str(video_path), signal_rois)
+            stop_lines_eff = signal_stop_lines if isinstance(signal_stop_lines, list) else (tripwires or [])
+            sig_res = analyze_signal_safety(
+                traj,
+                sig_tl,
+                stop_lines_eff,
+                events=events,
+                source_mode="visual_roi_heuristic",
+            )
+            sig_res["measured_from_roi"] = True
+            sig_res["signal_rois"] = signal_rois
+            if sig_tl:
+                try:
+                    persist_signal_observations(str(camera_id or job_id), str(intersection_id or ""), sig_tl)
+                except Exception:  # noqa: BLE001
+                    srv._LOG.debug("persist_signal_observations failed", exc_info=True)
+            report["signal_analysis"] = sig_res
+            report["signal_timeline"] = sig_tl
+            if events is not None and not events.empty:
+                report["signal_intervention"] = evaluate_signal_intervention(
+                    traj,
+                    events,
+                    _make_signal_score_fn(scorer, zone=zone),
+                    delay_s=float(signal_delay_s or 2.5),
+                    signal_source="visual_roi_heuristic",
+                )
         report["analysis_seconds"] = round(time.time() - t_start, 2)
         report.update(srv._risk_model_used(scorer))
         (out_dir / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
@@ -291,7 +362,7 @@ def _list_recent_jobs(limit: int = 12) -> list[dict[str, Any]]:
     """Collect active in-memory jobs plus disk-persisted video audit reports from outputs/*/report.json."""
     srv = _srv()
     items: dict[str, dict[str, Any]] = {}
-    out_root = srv.ROOT / "outputs"
+    out_root = _outputs_dir(srv.ROOT)
     if out_root.is_dir():
         for rep_file in sorted(out_root.glob("*/report.json"), key=lambda p: p.stat().st_mtime, reverse=True):
             try:
@@ -336,7 +407,7 @@ def _reanalyze_analytics(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
     if not job_id or safe_id != job_id:
         return {"error": "Invalid job_id"}, 400
 
-    out_dir = srv._safe_child(srv.ROOT / "outputs", safe_id)
+    out_dir = srv._safe_child(_outputs_dir(srv.ROOT), safe_id)
     traj_path = (out_dir / "trajectories.csv") if out_dir is not None else None
     if out_dir is None or traj_path is None or not traj_path.is_file():
         return {"error": "Trajectories not found for job_id"}, 404
@@ -370,6 +441,7 @@ def _reanalyze_analytics(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
     except (TypeError, ValueError):
         speed_limit_kmh = 50.0
 
+    traj_audit = audit_trajectory_quality(traj)
     ta = srv.compute_traffic_analytics(
         traj,
         events=events,
@@ -380,11 +452,67 @@ def _reanalyze_analytics(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
     )
     updated = dict(existing)
     updated["traffic_analytics"] = ta
+    updated["trajectory_quality_audit"] = traj_audit
     if "zone_world" in payload:
         bev = dict(updated.get("bev_map") or {})
         bev["zone"] = zone_world
         updated["bev_map"] = bev
 
+    raw_sig_rois = payload.get("signal_rois")
+    sig_tl = payload.get("signal_timeline") if isinstance(payload.get("signal_timeline"), list) else None
+    sig_source = str(payload.get("signal_source_mode") or "manual_phase_config")
+    if raw_sig_rois and not sig_tl:
+        raw_vp = str(payload.get("video_path") or "").strip()
+        cand_vp = None
+        if raw_vp:
+            rel_vp = raw_vp.replace("\\", "/").removeprefix("data/")
+            cand_vp = srv._safe_child(srv.ROOT / "data", rel_vp)
+        if cand_vp is None or not cand_vp.is_file():
+            vname = str(existing.get("video_filename") or "").strip()
+            if vname:
+                cand_vp = srv._safe_child(srv.ROOT / srv.UPLOAD_DIR, Path(vname).name)
+        if cand_vp is not None and cand_vp.is_file():
+            sig_tl = extract_signal_timeline_from_video_rois(
+                str(cand_vp),
+                raw_sig_rois,
+                sample_hz=float(payload.get("sample_hz") or 2.0),
+            )
+            sig_source = "visual_roi_heuristic"
+    if sig_tl or raw_sig_rois:
+        stop_lines_eff = payload.get("stop_lines") if isinstance(payload.get("stop_lines"), list) else (tripwires or [])
+        sig_res = analyze_signal_safety(
+            traj,
+            sig_tl or [],
+            stop_lines_eff,
+            events=events,
+            source_mode=sig_source,
+        )
+        if raw_sig_rois:
+            sig_res["measured_from_roi"] = True
+            sig_res["signal_rois"] = raw_sig_rois
+        updated["signal_analysis"] = sig_res
+        if sig_tl:
+            updated["signal_timeline"] = sig_tl
+        if not events.empty and payload.get("evaluate_signal_intervention", True):
+            scorer = srv._get_scorer()
+            updated["signal_intervention"] = evaluate_signal_intervention(
+                traj,
+                events,
+                _make_signal_score_fn(scorer, zone=zone_world),
+                delay_s=float(payload.get("signal_delay_s") or 2.5),
+                signal_source=sig_source,
+            )
+
     (out_dir / "report.json").write_text(json.dumps(updated, indent=2), encoding="utf-8")
     srv._store_report(job_id, updated)
-    return {"ok": True, "job_id": job_id, "traffic_analytics": ta}, 200
+    resp_body: dict[str, Any] = {
+        "ok": True,
+        "job_id": job_id,
+        "traffic_analytics": ta,
+        "trajectory_quality_audit": traj_audit,
+    }
+    if "signal_analysis" in updated and (sig_tl or raw_sig_rois):
+        resp_body["signal_analysis"] = updated["signal_analysis"]
+    if "signal_intervention" in updated and (sig_tl or raw_sig_rois):
+        resp_body["signal_intervention"] = updated["signal_intervention"]
+    return resp_body, 200

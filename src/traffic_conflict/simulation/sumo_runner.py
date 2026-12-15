@@ -254,6 +254,7 @@ def parse_ground_truth(ssm_xml: str, collision_xml: str | None, scene_id: str) -
 def parse_emergency_braking(log_path: str, scene_id: str) -> pd.DataFrame:
     """Emergency-braking warnings from SUMO's message log: (vehicle, time)."""
     pat = re.compile(r"Vehicle '(\d+)' performs emergency braking .*time=(\d+(?:\.\d+)?)")
-    rows = [(scene_id, _sumo_track_id(m.group(1)), float(m.group(2)))
-            for line in open(log_path, encoding="utf-8", errors="ignore") if (m := pat.search(line))]
+    with open(log_path, encoding="utf-8", errors="ignore") as f:
+        rows = [(scene_id, _sumo_track_id(m.group(1)), float(m.group(2)))
+                for line in f if (m := pat.search(line))]
     return pd.DataFrame(rows, columns=["scene_id", "track_id", "t"])

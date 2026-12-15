@@ -7,6 +7,8 @@ Writes evaluation/results/:
   calibration.csv / calibration_sumo_labels.csv   real conflict rate inside each risk band
   classification_check.csv          do 'unsafe lane merge' events really involve lane changes?
 """
+from __future__ import annotations
+
 import argparse
 import hashlib
 import json
@@ -29,21 +31,24 @@ from evaluation.baselines.ttc_pet_baseline import ttc_baseline
 from evaluation.metrics import best_threshold, event_eval, scores
 from traffic_conflict.risk.dataset import FEATURE_DIR, load_features
 from traffic_conflict.risk.events import extract_events
-from traffic_conflict.risk.features import EXTENDED_FEATURES
+from traffic_conflict.risk.features import EXTENDED_FEATURES, ensure_feature_columns
 from traffic_conflict.risk.ground_truth import load_ground_truth
 from traffic_conflict.risk.manifest import (
     build_dataset_manifest,
+    classify_scene_provenance,
     compute_comprehensive_metrics,
 )
 from traffic_conflict.risk.scorer import MLScorer, rule_score
 from traffic_conflict.simulation.sumo_runner import parse_ground_truth
-from traffic_conflict.utils.config import cfg, get, scenes_for
+from traffic_conflict.utils.config import cfg, default_path, get, scenes_for
 from traffic_conflict.utils.hashing import sha256_code_file
 
 TTC = get("risk", "baseline", "ttc_threshold_s", default=1.5)
 LOOKBACK = get("risk", "ground_truth", "lookback_s", default=5.0)
 PRIMARY_MODEL_NAME = "ML risk score (trained on SUMO label)"
 TTC_MODEL_NAME = "ML risk score (trained on TTC label)"
+PT_MODEL_NAME = "PyTorch MLP risk score (.pt)"
+LEGACY_BASELINE_NAME = "Legacy synthetic baseline (archived)"
 MODELS = {TTC_MODEL_NAME: "models/risk/gbm_ttc", PRIMARY_MODEL_NAME: "models/risk/gbm"}
 
 
@@ -51,8 +56,9 @@ def _load_gt_any(sc: str) -> pd.DataFrame:
     gt = load_ground_truth(sc)
     if gt is not None:
         return gt
-    ssm = ROOT / f"data/raw/simulation/{sc}.ssm.xml"
-    coll = ROOT / f"data/raw/simulation/{sc}.collisions.xml"
+    sim_dir = default_path("raw_simulation", "data/raw/simulation") or (ROOT / "data/raw/simulation")
+    ssm = sim_dir / f"{sc}.ssm.xml"
+    coll = sim_dir / f"{sc}.collisions.xml"
     return parse_ground_truth(str(ssm), str(coll), sc) if ssm.exists() else pd.DataFrame()
 
 
@@ -66,7 +72,43 @@ def _sha256(path: Path) -> str | None:
     return digest.hexdigest()
 
 
+def _discover_archived_baseline(models_dir: Path) -> Path | None:
+    legacy = models_dir / "legacy_synthetic_2026_gbm.joblib"
+    if legacy.is_file():
+        return legacy
+    prevs = sorted(models_dir.glob("gbm_previous_*.joblib"))
+    return prevs[-1] if prevs else None
+
+
+def _load_features_with_extras(
+    scenes: list[str],
+    *,
+    fdir: Path,
+    extra_dirs: list[Path],
+    use_default_loader: bool,
+) -> pd.DataFrame:
+    if not extra_dirs:
+        return load_features(scenes) if use_default_loader else load_features(scenes, feature_dir=fdir)
+    parts: list[pd.DataFrame] = []
+    search_dirs = [fdir, *extra_dirs]
+    for s in scenes:
+        for d in search_dirs:
+            pq = d / f"{s}.parquet"
+            if pq.is_file():
+                df = ensure_feature_columns(pd.read_parquet(pq), EXTENDED_FEATURES, copy=False)
+                if "label_ssm" not in df.columns and "label" in df.columns:
+                    df["label_ssm"] = df["label"]
+                parts.append(df)
+                break
+    if not parts:
+        return load_features(scenes) if use_default_loader else load_features(scenes, feature_dir=fdir)
+    return pd.concat(parts, ignore_index=True)
+
+
 def main(argv: list[str] | None = None) -> None:
+    models_risk_dir = default_path("models_risk", "models/risk") or (ROOT / "models/risk")
+    default_out_dir = default_path("evaluation_results", "evaluation/results") or (ROOT / "evaluation" / "results")
+
     ap = argparse.ArgumentParser()
     ap.add_argument("--include-extra", action=argparse.BooleanOptionalAction, default=True,
                     help="Evaluate across all 7 topologies including extra_val/extra_test scenes (default: True)")
@@ -79,19 +121,37 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--model-sha256", help="Expected SHA-256 from the training process")
     ap.add_argument("--ttc-model", type=Path)
     ap.add_argument("--ttc-model-sha256")
+    ap.add_argument("--pt-model", type=Path, default=None, help="Optional PyTorch .pt risk model to evaluate alongside .joblib")
+    ap.add_argument("--pt-model-sha256", default=None, help="Expected SHA-256 of --pt-model")
+    ap.add_argument("--baseline-model", type=Path, default=None, help="Optional archived legacy baseline .joblib/.pt to benchmark against")
+    ap.add_argument("--real-dir", type=Path, action="append", default=None, help="Optional real-data parquet directory (e.g., data/real/ngsim)")
     args, _ = ap.parse_known_args(argv)
     if args.model and not args.out_dir:
         ap.error("--model requires an experiment --out-dir")
     if args.base_only:
         args.include_extra = False
 
-    out_dir = Path(args.out_dir) if args.out_dir else (ROOT / "evaluation" / "results")
+    out_dir = Path(args.out_dir) if args.out_dir else default_out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
-    fdir = Path(args.feature_dir) if args.feature_dir else FEATURE_DIR
-    model_path = args.model or ROOT / "models/risk/gbm.joblib"
+    fdir = Path(args.feature_dir) if args.feature_dir else (default_path("features", "data/processed/features/scenes") or FEATURE_DIR)
+    model_path = args.model or (models_risk_dir / "gbm.joblib")
     model_meta_path = model_path.with_suffix(".json")
     manifest_path = model_path.with_suffix(".manifest.json") if args.model else ROOT / "data/manifests/dataset_manifest.json"
     experiment = None
+
+    real_dirs = [Path(p) for p in (args.real_dir or [])]
+    if not args.feature_dir and not args.model:
+        for cand in (ROOT / "data/real/ngsim", ROOT / "data/real/zenodo"):
+            if cand.is_dir() and cand not in real_dirs:
+                real_dirs.append(cand)
+
+    use_persisted_manifest = (not args.model) and manifest_path.is_file() and ((not args.feature_dir) or bool(real_dirs))
+    persisted_manifest = None
+    if use_persisted_manifest:
+        try:
+            persisted_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            persisted_manifest = None
 
     val_scenes = list(scenes_for("val"))
     test_scenes = list(scenes_for("test"))
@@ -105,23 +165,42 @@ def main(argv: list[str] | None = None) -> None:
         val_scenes = list(dict.fromkeys(val_scenes))
         test_scenes = list(dict.fromkeys(test_scenes))
 
+    if persisted_manifest is not None:
+        search_dirs = [fdir, *real_dirs]
+        splits_m = persisted_manifest.get("splits") or {}
+        for scene in splits_m.get("val") or []:
+            if (not args.base_only or classify_scene_provenance(scene) == "real_world_trajectory") and any(
+                (d / f"{scene}.parquet").is_file() for d in search_dirs
+            ):
+                val_scenes.append(scene)
+        for scene in splits_m.get("test") or []:
+            if (not args.base_only or classify_scene_provenance(scene) == "real_world_trajectory") and any(
+                (d / f"{scene}.parquet").is_file() for d in search_dirs
+            ):
+                test_scenes.append(scene)
+        val_scenes = list(dict.fromkeys(val_scenes))
+        test_scenes = list(dict.fromkeys(test_scenes))
+
     if args.model:
         experiment = json.loads(manifest_path.read_text(encoding="utf-8"))
         val_scenes = experiment["splits"]["val"]
         test_scenes = experiment["splits"]["test"]
+        search_dirs = [fdir, *real_dirs]
         for scene in val_scenes + test_scenes:
-            if not (fdir / f"{scene}.parquet").is_file():
+            if not any((d / f"{scene}.parquet").is_file() for d in search_dirs):
                 raise FileNotFoundError(f"Missing evaluation data for {scene}")
-    if args.feature_dir:
-        va, te = load_features(val_scenes, feature_dir=fdir), load_features(test_scenes, feature_dir=fdir)
-    else:
-        va, te = load_features(val_scenes), load_features(test_scenes)
-    gt = pd.concat([_load_gt_any(s) for s in test_scenes], ignore_index=True)
-    minutes = len(test_scenes) * get("simulation", "end_s", default=300) / 60
+    va = _load_features_with_extras(val_scenes, fdir=fdir, extra_dirs=real_dirs, use_default_loader=not bool(args.feature_dir))
+    te = _load_features_with_extras(test_scenes, fdir=fdir, extra_dirs=real_dirs, use_default_loader=not bool(args.feature_dir))
+    sumo_test_scenes = [s for s in test_scenes if classify_scene_provenance(s) == "synthetic_sumo"]
+    sumo_eval_scenes = sumo_test_scenes if sumo_test_scenes else test_scenes
+    gt = pd.concat([_load_gt_any(s) for s in sumo_eval_scenes], ignore_index=True)
+    if gt.empty or "scene_id" not in gt.columns:
+        gt = pd.DataFrame(columns=["scene_id", "pair_id", "t_crit", "measure"])
+    minutes = len(sumo_eval_scenes) * get("simulation", "end_s", default=300) / 60
 
     expected_n_features = len(EXTENDED_FEATURES)
-    models = {name: ROOT / f"{stem}.joblib" for name, stem in MODELS.items()}
-    digests = {}
+    models: dict[str, Path] = {name: ROOT / f"{stem}.joblib" for name, stem in MODELS.items()}
+    digests: dict[str, str | None] = {}
     if args.model:
         models = {PRIMARY_MODEL_NAME: args.model}
         digests[PRIMARY_MODEL_NAME] = args.model_sha256
@@ -129,16 +208,31 @@ def main(argv: list[str] | None = None) -> None:
             models[TTC_MODEL_NAME] = args.ttc_model
             digests[TTC_MODEL_NAME] = args.ttc_model_sha256
 
+    pt_path = args.pt_model
+    if pt_path is None and not args.model and bool(MODELS):
+        cand_pt = models_risk_dir / "mlp_gpu.pt"
+        if cand_pt.is_file():
+            pt_path = cand_pt
+    if pt_path is not None and pt_path.is_file():
+        models[PT_MODEL_NAME] = pt_path
+        digests[PT_MODEL_NAME] = args.pt_model_sha256
+
+    baseline_path = args.baseline_model
+    if baseline_path is None and not args.model and bool(MODELS):
+        baseline_path = _discover_archived_baseline(models_risk_dir)
+    if baseline_path is not None and baseline_path.is_file():
+        models[LEGACY_BASELINE_NAME] = baseline_path
+
     # continuous scores for every scored method; higher = more dangerous
     score_cols = {"Rule-based score": rule_score}
     for name in sorted(models, key=lambda key: key != PRIMARY_MODEL_NAME):
         m_path = models[name]
-        if args.model or m_path.exists():
+        if (args.model and name in (PRIMARY_MODEL_NAME, TTC_MODEL_NAME)) or m_path.exists():
             m = MLScorer.load(m_path, expected_sha256=digests.get(name))
             if name == PRIMARY_MODEL_NAME:
                 expected_n_features = len(m.feature_cols)
-            if name == TTC_MODEL_NAME and len(m.feature_cols) != expected_n_features:
-                print(f"[skip] {m_path.name} has stale feature schema ({len(m.feature_cols)} features vs {expected_n_features}); skipping TTC-label comparison model.")
+            if name in (TTC_MODEL_NAME, LEGACY_BASELINE_NAME) and len(m.feature_cols) != expected_n_features:
+                print(f"[skip] {m_path.name} has stale feature schema ({len(m.feature_cols)} features vs {expected_n_features}); skipping comparison model.")
                 continue
             score_cols[name] = m.score
     for df in (va, te):
@@ -162,21 +256,27 @@ def main(argv: list[str] | None = None) -> None:
     print("\n== Per moment, label = SUMO flags the pair within 2 s\n", tab_b.to_string())
 
     # event level against SUMO's conflicts, each method at its validation-optimal threshold for the SUMO label
-    alerts = {f"Baseline: TTC now < {t} s": te.ttc < t for t in (TTC, 2.5, 3.5)}
+    sumo_mask = te["scene_id"].isin(sumo_eval_scenes)
+    te_sumo = te.loc[sumo_mask] if bool(sumo_mask.any()) else te
+    alerts = {f"Baseline: TTC now < {t} s": te_sumo.ttc < t for t in (TTC, 2.5, 3.5)}
     for name in score_cols:
         thr = best_threshold(va["label_ssm"], va[name])
-        alerts[f"{name} (thr {thr:.0f})"] = te[name] >= thr
-    ev_rows = {k: event_eval(te, a, gt, minutes, LOOKBACK) for k, a in alerts.items()}
+        alerts[f"{name} (thr {thr:.0f})"] = te_sumo[name] >= thr
+    ev_rows = {k: event_eval(te_sumo, a, gt, minutes, LOOKBACK) for k, a in alerts.items()}
     tab_c = pd.DataFrame(ev_rows).T
     tab_c = tab_c.astype({"sumo_conflicts": int, "caught": int, "alert_episodes": int}).round(3)
     tab_c.to_csv(out_dir / "event_level_vs_sumo.csv")
-    print(f"\n== Per SUMO conflict ({len(gt)} in {len(test_scenes)} test scenes, {minutes:.0f} min)\n", tab_c.to_string())
+    print(f"\n== Per SUMO conflict ({len(gt)} in {len(sumo_eval_scenes)} test scenes, {minutes:.0f} min)\n", tab_c.to_string())
     if len(gt) and "measure" in gt.columns:
         print("   SUMO conflicts by measure:", gt.measure.value_counts().to_dict())
 
     # calibration: does 'risk 80%' mean ~80% of such moments become conflicts?
     written_calibrations: list[str] = []          # only files from this run may be hashed as its results
-    for name, label, fname in [(TTC_MODEL_NAME, "label", "calibration.csv"), (PRIMARY_MODEL_NAME, "label_ssm", "calibration_sumo_labels.csv")]:
+    for name, label, fname in [
+        (TTC_MODEL_NAME, "label", "calibration.csv"),
+        (PRIMARY_MODEL_NAME, "label_ssm", "calibration_sumo_labels.csv"),
+        (PT_MODEL_NAME, "label_ssm", "calibration_pt_mlp.csv"),
+    ]:
         if name in score_cols:
             bands = pd.cut(te[name], [0, 10, 30, 60, 80, 100.01], include_lowest=True)
             cal = te.groupby(bands, observed=True)[label].agg(moments="size", conflict_rate="mean").round(3)
@@ -210,7 +310,9 @@ def main(argv: list[str] | None = None) -> None:
     print("\nShare of events where a vehicle changed lane in the last 2 s, by predicted type:\n", chk.to_string())
 
     # Comprehensive metrics report (PR-AUC, ROC-AUC, ECE, Brier Score, Confusion Matrix, per-scenario breakdown) & provenance manifest
-    manifest = experiment or build_dataset_manifest(val_scenes=val_scenes, test_scenes=test_scenes, feature_dir=fdir, persist=False)
+    manifest = experiment or persisted_manifest or build_dataset_manifest(
+        val_scenes=val_scenes, test_scenes=test_scenes, feature_dir=fdir, persist=False
+    )
     comp_report = {
         "data_provenance": manifest["data_provenance"],
         "is_synthetic_only_training": manifest["is_synthetic_only_training"],
@@ -248,10 +350,16 @@ def main(argv: list[str] | None = None) -> None:
     meta = json.loads(model_meta_path.read_text(encoding="utf-8")) if model_meta_path.is_file() else {}
     trained_sha = meta.get("artifact_sha256")
     evaluation_scenes = sorted(set(val_scenes + test_scenes))
-    feature_scene_hashes = {
-        scene: _sha256(fdir / f"{scene}.parquet")
-        for scene in evaluation_scenes
-    }
+    feature_scene_hashes = {}
+    search_dirs = [fdir, *real_dirs]
+    for scene in evaluation_scenes:
+        for cand_d in search_dirs:
+            sp = cand_d / f"{scene}.parquet"
+            if sp.is_file():
+                feature_scene_hashes[scene] = _sha256(sp)
+                break
+        else:
+            feature_scene_hashes[scene] = None
     result_files = (
         "risk_vs_baseline.csv", "risk_vs_baseline_sumo_labels.csv", "event_level_vs_sumo.csv",
         *written_calibrations, "classification_check.csv",
@@ -275,7 +383,7 @@ def main(argv: list[str] | None = None) -> None:
         if path.is_file()
     }
     runtime_versions = {"python": platform.python_version()}
-    for package in ("numpy", "pandas", "scikit-learn", "joblib", "lightgbm"):
+    for package in ("numpy", "pandas", "scikit-learn", "joblib", "lightgbm", "torch"):
         try:
             runtime_versions[package] = package_version(package)
         except PackageNotFoundError:
@@ -308,6 +416,10 @@ def main(argv: list[str] | None = None) -> None:
         "runtime_versions": runtime_versions,
         "model_path": (model_path.as_posix() if args.model else "models/risk/gbm.joblib") if model_sha else None,
         "model_sha256": model_sha,
+        "pt_model_path": pt_path.as_posix() if (pt_path and pt_path.is_file()) else None,
+        "pt_model_sha256": _sha256(pt_path) if (pt_path and pt_path.is_file()) else None,
+        "baseline_model_path": baseline_path.as_posix() if (baseline_path and baseline_path.is_file()) else None,
+        "baseline_model_sha256": _sha256(baseline_path) if (baseline_path and baseline_path.is_file()) else None,
         "training_metadata_sha256": _sha256(model_meta_path),
         "training_run_id": meta.get("training_run_id"),
         "training_model_sha256": trained_sha,
@@ -329,7 +441,7 @@ def main(argv: list[str] | None = None) -> None:
         "auxiliary_results_sha256": auxiliary_hashes,
     }
     comp_path = out_dir / "comprehensive_metrics.json"
-    temp_comp_path = comp_path.with_name(f".{comp_path.name}.tmp")
+    temp_comp_path = comp_path.with_name(f".{comp_path.stem}.tmp{comp_path.suffix}")
     temp_comp_path.write_text(json.dumps(comp_report, indent=2), encoding="utf-8")
     os.replace(temp_comp_path, comp_path)
     try:

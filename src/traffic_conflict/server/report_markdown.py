@@ -51,7 +51,7 @@ def generate_markdown_report(report: dict[str, Any]) -> str:
         f"**Source Footage / Scenario:** `{filename}`  ",
         f"**Overall Assessment:** **{rating}**" + (f" ({score_text} Peak Surrogate Conflict Score)" if assessed else "") + "  ",
         *([f"**Assessment note:** {assessment['reason']}  "] if assessment["reason"] else []),
-        f"**Audit Status:** Completed — Automated AI Safety Inspection  ",
+        "**Audit Status:** Completed — Automated AI Safety Inspection  ",
         "",
         "---",
         "",

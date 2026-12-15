@@ -9,7 +9,6 @@ import socket
 import threading
 import time
 import urllib.parse
-from pathlib import Path
 from typing import Any
 
 ALLOWED_STREAM_SCHEMES = frozenset({"rtsp", "rtsps", "http", "https"})
@@ -127,7 +126,7 @@ def vetted_stream_addresses(
     try:
         parsed = urllib.parse.urlparse(url)
         scheme, host = parsed.scheme.lower(), parsed.hostname
-        parsed.port                                     # raises on a port out of range
+        _ = parsed.port                                 # raises on a port out of range
     except ValueError:
         return [], "Malformed stream URL", 400
     if scheme not in ALLOWED_STREAM_SCHEMES:

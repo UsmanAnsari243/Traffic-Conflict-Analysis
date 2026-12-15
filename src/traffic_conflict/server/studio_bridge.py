@@ -17,7 +17,7 @@ import ast
 import json
 import math
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -98,7 +98,7 @@ def _fmt_time(seconds: float | None) -> str:
         return "—"
     if not math.isfinite(v):
         return "—"
-    m, s = divmod(int(round(max(0.0, v))), 60)
+    m, s = divmod(round(max(0.0, v)), 60)
     return f"{m}:{s:02d}"
 
 
@@ -225,9 +225,9 @@ def compute_calibration_diagnostics(report: dict[str, Any]) -> dict[str, Any]:
         else "Baseline localization uncertainty not measured."
     )
     if depth_conf is not None:
-        uncertainty_summary += f" Depth confidence: {int(round(depth_conf * 100))}%."
+        uncertainty_summary += f" Depth confidence: {round(depth_conf * 100)}%."
     if ego_conf is not None:
-        uncertainty_summary += f" Ego-motion confidence: {int(round(ego_conf * 100))}%."
+        uncertainty_summary += f" Ego-motion confidence: {round(ego_conf * 100)}%."
 
     cq = report.get("calibration_quality") if isinstance(report.get("calibration_quality"), dict) else {}
     reproj_err_m = _rnd(cq.get("reprojection_error_m"), 4)
@@ -273,17 +273,17 @@ def _load_disk_artifacts(job_id: str) -> tuple[pd.DataFrame | None, pd.DataFrame
     try:
         if (job_dir / "events.csv").is_file():
             ev_df = pd.read_csv(job_dir / "events.csv")
-    except Exception:
+    except Exception:  # noqa: BLE001
         ev_df = None
     try:
         if (job_dir / "trajectories.csv").is_file():
             traj_df = pd.read_csv(job_dir / "trajectories.csv")
-    except Exception:
+    except Exception:  # noqa: BLE001
         traj_df = None
     try:
         if (job_dir / "counterfactuals.csv").is_file():
             cf_df = pd.read_csv(job_dir / "counterfactuals.csv")
-    except Exception:
+    except Exception:  # noqa: BLE001
         cf_df = None
     return ev_df, traj_df, cf_df
 
@@ -349,7 +349,7 @@ def convert_video_report_to_studio_dashboard(
     if baseline_dashboard is None and DEFAULT_DASHBOARD_PATH.is_file():
         try:
             baseline_dashboard = json.loads(DEFAULT_DASHBOARD_PATH.read_text(encoding="utf-8"))
-        except Exception:
+        except Exception:  # noqa: BLE001
             baseline_dashboard = None
 
     report = without_unassessed_scores(report)
@@ -359,7 +359,6 @@ def convert_video_report_to_studio_dashboard(
     video_filename = str(report.get("video_filename") or job_id)
     clean_name = _clean_display_name(video_filename)
     duration_s = float(report.get("video_duration_s") or 0.0)
-    minutes = round(max(duration_s / 60.0, 0.1), 2)
     fps = float(report["fps"]) if report.get("fps") else None
     vehicles_analyzed = int(report.get("vehicles_analyzed") or 0)
     detector = str(report.get("detector") or "not reported")
@@ -378,7 +377,7 @@ def convert_video_report_to_studio_dashboard(
         for r in traj_csv_df.iloc[::step].itertuples():
             try:
                 tid_v: int | str = int(r.track_id)
-            except Exception:
+            except (TypeError, ValueError):
                 tid_v = str(r.track_id)
             traj_samples.append({
                 "t": _rnd(getattr(r, "t", 0.0), 2) or 0.0,
@@ -395,8 +394,8 @@ def convert_video_report_to_studio_dashboard(
     tracks_by_id: dict[Any, list[dict[str, Any]]] = {}
     for pt in traj_samples:
         tracks_by_id.setdefault(pt["track_id"], []).append(pt)
-    for tid_k in tracks_by_id:
-        tracks_by_id[tid_k].sort(key=lambda p: p["t"])
+    for track_pts in tracks_by_id.values():
+        track_pts.sort(key=lambda p: p["t"])
 
     bev_tracks = ((report.get("bev_map") or {}).get("tracks") or [])
 
@@ -440,11 +439,11 @@ def convert_video_report_to_studio_dashboard(
         track_b = ev.get("track_b", csv_row.get("track_id_b", 1))
         try:
             track_a = int(track_a)
-        except Exception:
+        except (TypeError, ValueError):
             pass
         try:
             track_b = int(track_b)
-        except Exception:
+        except (TypeError, ValueError):
             pass
 
         track_a_label = str(ev.get("track_a_label") or ("Host Vehicle" if track_a == 0 else f"#{track_a}"))
@@ -455,8 +454,7 @@ def convert_video_report_to_studio_dashboard(
         t_peak = _rnd(ev.get("time_s", csv_row.get("t_peak", 0.0)), 2) or 0.0
         t_start = _rnd(ev.get("t_start", csv_row.get("t_start", max(0.0, t_peak - 0.5))), 2) or max(0.0, round(t_peak - 0.5, 2))
         t_end = _rnd(ev.get("t_end", csv_row.get("t_end", t_peak + 0.5)), 2) or round(t_peak + 0.5, 2)
-        if t_end < t_start:
-            t_end = t_start
+        t_end = max(t_end, t_start)
 
         peak_risk = _rnd(ev.get("risk_score", csv_row.get("risk_peak", 0.0)), 1) or 0.0
         risk_model_peak = _rnd(ev.get("risk_model_peak", csv_row.get("risk_model_peak", csv_row.get("risk_model"))), 1)
@@ -599,7 +597,7 @@ def convert_video_report_to_studio_dashboard(
     )
 
     max_min_idx = max(0, int(duration_s // 60))
-    minutes_axis = list(range(0, max_min_idx + 1))
+    minutes_axis = list(range(max_min_idx + 1))
     high_per_min = [0] * len(minutes_axis)
     med_per_min = [0] * len(minutes_axis)
     for e in studio_events:
@@ -788,7 +786,7 @@ def convert_video_report_to_studio_dashboard(
             change_cuts.setdefault(r["change"], []).append(r["reduction"])
         for r in best_list:
             change_counts[r["change"]] = change_counts.get(r["change"], 0) + 1
-        top_change = sorted(change_counts.items(), key=lambda kv: kv[1], reverse=True)[0]
+        top_change = max(change_counts.items(), key=lambda kv: kv[1])
         by_change = [
             {"name": k, "cut": round(float(np.mean(vals)), 1)}
             for k, vals in sorted(change_cuts.items(), key=lambda kv: np.mean(kv[1]), reverse=True)
@@ -830,7 +828,7 @@ def convert_video_report_to_studio_dashboard(
                 oid = str(other.get("job_id") or rep_p.parent.name)
                 if oid != job_id:
                     other_reports.append(other)
-            except Exception:
+            except Exception:  # noqa: BLE001, S112
                 continue
 
     for rep_item, is_lead in [(report, True)] + [(o, False) for o in other_reports]:
@@ -970,7 +968,7 @@ def convert_video_report_to_studio_dashboard(
     }
 
     return {
-        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "data_source": data_source_block,
         "provenance": data_source_block,
         "calibration_diagnostics": calib_diag,

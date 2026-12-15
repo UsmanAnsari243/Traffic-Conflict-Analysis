@@ -5,59 +5,97 @@ import json
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import pandas as pd
 
 
 def audit_trajectory_quality(df: pd.DataFrame) -> dict[str, Any]:
     """Detect invalid timestamps, duplicate rows, impossible kinematics, and class imbalance."""
     if df is None or df.empty:
-        return {"valid": False, "rows": 0, "issues": ["empty_dataframe"]}
+        return {
+            "valid": None,
+            "status": "not_evaluated",
+            "reason": "no_trajectory_rows",
+            "rows": 0,
+            "tracks": 0,
+            "duplicate_rows": None,
+            "non_monotonic_timestamps": None,
+            "impossible_speed_rows": None,
+            "impossible_accel_rows": None,
+            "class_distribution": {},
+            "checked_checks": [],
+            "issues": ["empty_dataframe"],
+        }
 
     issues: list[str] = []
+    checked_checks: list[str] = []
+    cols = set(df.columns)
     n = len(df)
-    dup_count = 0
-    if {"scene_id", "track_id", "frame"} <= set(df.columns):
+
+    dup_count: int | None = None
+    if {"scene_id", "track_id", "frame"} <= cols:
+        checked_checks.append("duplicate_track_frames")
         dup_count = int(df.duplicated(subset=["scene_id", "track_id", "frame"]).sum())
-    elif {"track_id", "frame"} <= set(df.columns):
+    elif {"track_id", "frame"} <= cols:
+        checked_checks.append("duplicate_track_frames")
         dup_count = int(df.duplicated(subset=["track_id", "frame"]).sum())
-    if dup_count > 0:
+    if dup_count is not None and dup_count > 0:
         issues.append(f"duplicate_track_frames:{dup_count}")
 
-    non_mono = 0
-    if {"track_id", "t"} <= set(df.columns):
-        dt = df.groupby("track_id", sort=False)["t"].diff()
-        non_mono = int((dt.notna() & (dt < -1e-6)).sum())
-        if non_mono > 0:
-            issues.append(f"non_monotonic_timestamps:{non_mono}")
+    non_mono: int | None = None
+    if {"track_id", "t"} <= cols:
+        t_num = pd.to_numeric(df["t"], errors="coerce")
+        if t_num.notna().any():
+            checked_checks.append("monotonic_timestamps")
+            work_t = df.assign(_t_audit=t_num)
+            dt = work_t.groupby("track_id", sort=False)["_t_audit"].diff()
+            non_mono = int((dt.notna() & (dt < -1e-6)).sum())
+            if non_mono > 0:
+                issues.append(f"non_monotonic_timestamps:{non_mono}")
 
-    impossible_speed = 0
-    if "speed" in df.columns:
+    impossible_speed: int | None = None
+    if "speed" in cols:
         spd = pd.to_numeric(df["speed"], errors="coerce")
-        impossible_speed = int((spd > 55.0).sum() + (spd < -0.1).sum())
-        if impossible_speed > 0:
-            issues.append(f"impossible_speed_rows:{impossible_speed}")
+        if spd.notna().any():
+            checked_checks.append("kinematics_speed")
+            impossible_speed = int((spd > 55.0).sum() + (spd < -0.1).sum())
+            if impossible_speed > 0:
+                issues.append(f"impossible_speed_rows:{impossible_speed}")
 
-    impossible_accel = 0
-    if "accel" in df.columns:
+    impossible_accel: int | None = None
+    if "accel" in cols:
         acc = pd.to_numeric(df["accel"], errors="coerce")
-        impossible_accel = int((acc.abs() > 18.0).sum())
-        if impossible_accel > 0:
-            issues.append(f"impossible_accel_rows:{impossible_accel}")
+        if acc.notna().any():
+            checked_checks.append("kinematics_accel")
+            impossible_accel = int((acc.abs() > 18.0).sum())
+            if impossible_accel > 0:
+                issues.append(f"impossible_accel_rows:{impossible_accel}")
 
-    cls_dist = {}
-    if "cls" in df.columns:
+    cls_dist: dict[str, int] = {}
+    if "cls" in cols:
         cls_dist = {str(k): int(v) for k, v in df["cls"].astype(str).value_counts().items()}
 
+    if not checked_checks:
+        status = "not_evaluated"
+        valid: bool | None = None
+    elif len(checked_checks) < 4:
+        status = "partial"
+        valid = len(issues) == 0
+    else:
+        status = "evaluated"
+        valid = len(issues) == 0
+
     return {
-        "valid": len(issues) == 0,
-        "rows": int(n),
-        "tracks": int(df["track_id"].nunique()) if "track_id" in df.columns else 0,
+        "valid": valid,
+        "status": status,
+        "reason": "insufficient_trajectory_columns" if not checked_checks else None,
+        "rows": n,
+        "tracks": int(df["track_id"].nunique()) if "track_id" in cols else None,
         "duplicate_rows": dup_count,
         "non_monotonic_timestamps": non_mono,
         "impossible_speed_rows": impossible_speed,
         "impossible_accel_rows": impossible_accel,
         "class_distribution": cls_dist,
+        "checked_checks": checked_checks,
         "issues": issues,
     }
 

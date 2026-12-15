@@ -3,7 +3,12 @@ import pandas as pd
 
 from ..metrics.pairs import build_pairs
 from ..utils.config import default_path
-from .features import EXTENDED_FEATURES, add_features, add_future_label, ensure_feature_columns
+from .features import (
+    EXTENDED_FEATURES,
+    add_features,
+    add_future_label,
+    ensure_feature_columns,
+)
 from .ground_truth import add_ssm_label
 
 FEATURE_DIR = default_path("features", "data/processed/features/scenes")

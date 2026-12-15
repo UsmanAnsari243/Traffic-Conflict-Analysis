@@ -64,7 +64,7 @@ def main() -> int:
     tracked = git_paths("ls-files", "-z")
     ignored = git_paths("ls-files", "--others", "--ignored", "--exclude-standard", "-z")
     candidates: set[str] = set()
-    for _, prefixes in AREAS.items():
+    for prefixes in AREAS.values():
         for prefix in prefixes:
             target = ROOT / prefix
             if target.is_file():

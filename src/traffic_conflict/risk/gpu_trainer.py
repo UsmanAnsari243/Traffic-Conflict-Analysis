@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
+import os
 import random
 from pathlib import Path
 from typing import Any
@@ -19,11 +21,14 @@ from ..compute.colab_gpu import (
     ARTIFACT_SUBDIRS,
     configure_torch_precision,
     detect_gpu_profile,
+    detect_runtime_accelerator,
     load_checkpoint,
     resolve_artifact_dir,
     save_checkpoint,
 )
 from .features import EXTENDED_FEATURES, ensure_feature_columns
+
+PT_RISK_FORMAT = "tca_risk_pt_v1"
 
 
 class TabularRiskMLP(nn.Module):
@@ -70,7 +75,7 @@ class TabularRiskMLP(nn.Module):
 
 def _extract_features(df: pd.DataFrame, feature_cols: list[str]) -> np.ndarray:
     prepared = ensure_feature_columns(df, feature_cols, copy=True)
-    arr = prepared[feature_cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=np.float32)
+    arr = prepared[feature_cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=np.float32, copy=True)
     return np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0)
 
 
@@ -112,19 +117,212 @@ def _ensure_artifact_subdirs(path: Path) -> Path:
     return path
 
 
+def serialize_isotonic(iso: Any) -> dict[str, Any] | None:
+    """Convert an IsotonicRegression or isotonic dict into a JSON/weights_only-safe dictionary."""
+    if iso is None:
+        return None
+    if isinstance(iso, dict):
+        xt = iso.get("X_thresholds")
+        yt = iso.get("y_thresholds")
+        if xt is None or yt is None:
+            return None
+        return {
+            "X_thresholds": [float(v) for v in xt],
+            "y_thresholds": [float(v) for v in yt],
+            "y_min": float(iso.get("y_min", 0.0) if iso.get("y_min", 0.0) is not None else 0.0),
+            "y_max": float(iso.get("y_max", 1.0) if iso.get("y_max", 1.0) is not None else 1.0),
+            "out_of_bounds": str(iso.get("out_of_bounds", "clip") or "clip"),
+            "increasing": bool(iso.get("increasing", True)),
+        }
+    if hasattr(iso, "X_thresholds_") and hasattr(iso, "y_thresholds_"):
+        x_th = np.asarray(iso.X_thresholds_, dtype=float)
+        y_th = np.asarray(iso.y_thresholds_, dtype=float)
+        y_min_raw = getattr(iso, "y_min", 0.0)
+        y_max_raw = getattr(iso, "y_max", 1.0)
+        return {
+            "X_thresholds": [float(v) for v in x_th],
+            "y_thresholds": [float(v) for v in y_th],
+            "y_min": float(0.0 if y_min_raw is None else y_min_raw),
+            "y_max": float(1.0 if y_max_raw is None else y_max_raw),
+            "out_of_bounds": str(getattr(iso, "out_of_bounds", "clip") or "clip"),
+            "increasing": bool(getattr(iso, "increasing", True)),
+        }
+    raise TypeError(f"Unsupported isotonic calibration object: {type(iso).__name__}")
+
+
+def apply_isotonic_payload(iso_or_payload: Any, raw: np.ndarray) -> np.ndarray:
+    """Evaluate either an IsotonicRegression instance or safe knot dict on raw probabilities."""
+    arr = np.asarray(raw, dtype=float)
+    if iso_or_payload is None:
+        return arr
+    if isinstance(iso_or_payload, dict):
+        xt = np.asarray(iso_or_payload.get("X_thresholds") or [], dtype=float)
+        yt = np.asarray(iso_or_payload.get("y_thresholds") or [], dtype=float)
+        if len(xt) == 0 or len(xt) != len(yt):
+            return arr
+        if len(xt) == 1:
+            return np.full_like(arr, float(yt[0]), dtype=float)
+        clipped = np.clip(arr, xt[0], xt[-1])
+        out = np.interp(clipped, xt, yt)
+        y_min = iso_or_payload.get("y_min")
+        y_max = iso_or_payload.get("y_max")
+        if y_min is not None or y_max is not None:
+            lo = -np.inf if y_min is None else float(y_min)
+            hi = np.inf if y_max is None else float(y_max)
+            out = np.clip(out, lo, hi)
+        return out
+    return np.asarray(iso_or_payload.predict(arr), dtype=float)
+
+
+def build_pt_risk_payload(
+    model: TabularRiskMLP,
+    feature_cols: list[str],
+    *,
+    iso: Any = None,
+    neg_keep_rate: float = 1.0,
+    backend: str = "pytorch_mlp",
+) -> dict[str, Any]:
+    """Build a torch.load(..., weights_only=True)-safe state dict + JSON-primitive metadata payload."""
+    return {
+        "format": PT_RISK_FORMAT,
+        "backend": str(backend or "pytorch_mlp"),
+        "model_state_dict": {k: v.detach().cpu() for k, v in model.state_dict().items()},
+        "in_features": int(model.in_features),
+        "feature_cols": [str(c) for c in feature_cols],
+        "hidden_dims": [int(d) for d in model.hidden_dims],
+        "dropout": float(model.dropout),
+        "neg_keep_rate": float(neg_keep_rate),
+        "iso": serialize_isotonic(iso),
+    }
+
+
+def save_pt_risk_model(
+    path: str | Path,
+    model: TabularRiskMLP,
+    feature_cols: list[str],
+    *,
+    iso: Any = None,
+    neg_keep_rate: float = 1.0,
+    backend: str = "pytorch_mlp",
+    metrics: dict[str, Any] | None = None,
+    write_metadata: bool = False,
+    label_col: str | None = None,
+    extra_meta: dict[str, Any] | None = None,
+) -> Path:
+    """Atomically save a TabularRiskMLP deployment .pt artifact safe for weights_only=True loading."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = build_pt_risk_payload(
+        model,
+        feature_cols,
+        iso=iso,
+        neg_keep_rate=neg_keep_rate,
+        backend=backend,
+    )
+    tmp_path = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    try:
+        torch.save(payload, tmp_path)
+        os.replace(tmp_path, target)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+
+    if write_metadata:
+        artifact_sha = hashlib.sha256(target.read_bytes()).hexdigest()
+        meta: dict[str, Any] = {
+            "format": PT_RISK_FORMAT,
+            "license": "AGPL-3.0",
+            "artifact_sha256": artifact_sha,
+            "backend": str(backend or "pytorch_mlp"),
+            "feature_cols": [str(c) for c in feature_cols],
+            "in_features": int(model.in_features),
+            "hidden_dims": [int(d) for d in model.hidden_dims],
+            "dropout": float(model.dropout),
+            "neg_keep_rate": float(neg_keep_rate),
+            "iso": payload["iso"],
+            "metrics": dict(metrics) if metrics else {},
+        }
+        if label_col is not None:
+            meta["label"] = str(label_col)
+        if extra_meta:
+            meta.update(extra_meta)
+        meta_path = target.with_suffix(".json")
+        tmp_meta = meta_path.with_name(f".{meta_path.name}.{os.getpid()}.tmp")
+        try:
+            tmp_meta.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+            os.replace(tmp_meta, meta_path)
+        finally:
+            if tmp_meta.exists():
+                tmp_meta.unlink(missing_ok=True)
+    return target
+
+
+def load_pt_risk_model_bytes(
+    data: bytes,
+    *,
+    device: str | torch.device | None = None,
+) -> tuple[TabularRiskMLP, dict[str, Any]]:
+    """Deserialize a .pt risk artifact strictly with weights_only=True and place on GPU or CPU."""
+    obj = torch.load(io.BytesIO(data), map_location="cpu", weights_only=True)
+    if not isinstance(obj, dict) or "model_state_dict" not in obj:
+        raise ValueError("Invalid PyTorch risk model artifact: missing 'model_state_dict'")
+
+    extra = obj.get("extra") if isinstance(obj.get("extra"), dict) else {}
+    raw_cols = obj.get("feature_cols") or extra.get("feature_cols") or EXTENDED_FEATURES
+    feature_cols = [str(c) for c in raw_cols]
+    raw_hidden = obj.get("hidden_dims") or extra.get("hidden_dims") or (128, 64)
+    hidden_dims = tuple(int(d) for d in raw_hidden)
+    dropout = float(obj.get("dropout", extra.get("dropout", 0.15)))
+    neg_keep_rate = float(obj.get("neg_keep_rate", 1.0))
+    backend = str(obj.get("backend") or "pytorch_mlp")
+    iso = serialize_isotonic(obj.get("iso")) if obj.get("iso") is not None else None
+
+    state_dict = obj["model_state_dict"]
+    if not isinstance(state_dict, dict):
+        msg = "Invalid PyTorch risk model artifact: 'model_state_dict' must be a dict"
+        raise TypeError(msg)
+
+    model = TabularRiskMLP(len(feature_cols), hidden_dims=hidden_dims, dropout=dropout)
+    model.load_state_dict(state_dict)
+    model.eval()
+
+    target_device = str(device) if device is not None else str(detect_runtime_accelerator()["device"])
+    if target_device != "cpu":
+        try:
+            model = model.to(target_device)
+        except (RuntimeError, ValueError, TypeError):
+            model = model.to("cpu")
+            target_device = "cpu"
+    actual_device = str(next(model.parameters()).device)
+    model._tc_feature_cols = list(feature_cols)  # type: ignore[attr-defined]
+    return model, {
+        "feature_cols": feature_cols,
+        "hidden_dims": list(hidden_dims),
+        "dropout": dropout,
+        "neg_keep_rate": neg_keep_rate,
+        "iso": iso,
+        "backend": backend,
+        "device": actual_device,
+    }
+
+
 def _load_model_from_checkpoint(
     ckpt_path: str | Path,
     *,
     feature_cols: list[str] | None = None,
     device: str | torch.device = "cpu",
 ) -> tuple[TabularRiskMLP, list[str], dict[str, Any]]:
-    ckpt = load_checkpoint(ckpt_path, map_location=device, restore_rng=False)
+    ckpt = load_checkpoint(ckpt_path, map_location="cpu", restore_rng=False)
     extra = ckpt.get("extra") or {}
     cols = list(feature_cols or extra.get("feature_cols") or EXTENDED_FEATURES)
     hidden_dims = tuple(int(d) for d in (extra.get("hidden_dims") or (128, 64)))
     dropout = float(extra.get("dropout", 0.15))
-    model = TabularRiskMLP(len(cols), hidden_dims=hidden_dims, dropout=dropout).to(device)
+    model = TabularRiskMLP(len(cols), hidden_dims=hidden_dims, dropout=dropout)
     model.load_state_dict(ckpt["model_state_dict"])
+    try:
+        model = model.to(device)
+    except (RuntimeError, ValueError, TypeError):
+        model = model.to("cpu")
     model.eval()
     return model, cols, ckpt
 
@@ -154,10 +352,20 @@ def predict_proba(
     model.eval()
     probs: list[np.ndarray] = []
     try:
-        for start in range(0, len(x_np), max(1, int(batch_size))):
-            xb = torch.from_numpy(x_np[start : start + batch_size]).to(model_device)
-            logits = model(xb)
-            probs.append(torch.sigmoid(logits).detach().cpu().numpy())
+        try:
+            for start in range(0, len(x_np), max(1, int(batch_size))):
+                xb = torch.from_numpy(x_np[start : start + batch_size]).to(model_device)
+                logits = model(xb)
+                probs.append(torch.sigmoid(logits).detach().cpu().numpy())
+        except Exception:
+            if model_device.type == "cpu":
+                raise
+            model = model.to("cpu")
+            probs.clear()
+            for start in range(0, len(x_np), max(1, int(batch_size))):
+                xb = torch.from_numpy(x_np[start : start + batch_size])
+                logits = model(xb)
+                probs.append(torch.sigmoid(logits).detach().cpu().numpy())
     finally:
         model.train(was_training)
     return np.concatenate(probs, axis=0)
@@ -230,6 +438,8 @@ def train_gpu_risk_model(
     hidden_dims: tuple[int, ...] = (128, 64),
     dropout: float = 0.15,
     stop_after_epoch: int | None = None,
+    model_filename: str = "risk_mlp.pt",
+    deploy_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Train TabularRiskMLP using auto-detected GPU precision and full resumable checkpoints."""
     if train_df.empty or val_df.empty:
@@ -438,6 +648,41 @@ def train_gpu_risk_model(
             extra=extra_meta,
         )
 
+    best_model, _, _ = _load_model_from_checkpoint(best_ckpt, feature_cols=cols, device="cpu")
+    safe_name = Path(model_filename).name or "risk_mlp.pt"
+    if not safe_name.endswith(".pt"):
+        safe_name = f"{Path(safe_name).stem}.pt"
+    model_pt_path = out_root / "models" / safe_name
+    save_pt_risk_model(
+        model_pt_path,
+        best_model,
+        cols,
+        metrics=last_val_metrics,
+        write_metadata=True,
+        label_col=label_col,
+        extra_meta={"data_sha256": data_sha256, "epochs_completed": int(epochs_completed)},
+    )
+    if safe_name != "mlp_gpu.pt":
+        save_pt_risk_model(
+            out_root / "models" / "mlp_gpu.pt",
+            best_model,
+            cols,
+            metrics=last_val_metrics,
+            write_metadata=True,
+            label_col=label_col,
+            extra_meta={"data_sha256": data_sha256, "epochs_completed": int(epochs_completed)},
+        )
+    if deploy_path is not None:
+        save_pt_risk_model(
+            Path(deploy_path),
+            best_model,
+            cols,
+            metrics=last_val_metrics,
+            write_metadata=True,
+            label_col=label_col,
+            extra_meta={"data_sha256": data_sha256, "epochs_completed": int(epochs_completed)},
+        )
+
     metrics_payload: dict[str, Any] = {
         **last_val_metrics,
         "best_metric": round(float(best_metric), 6),
@@ -450,6 +695,7 @@ def train_gpu_risk_model(
         "gpu_profile": profile,
         "latest_checkpoint": str(latest_ckpt),
         "best_checkpoint": str(best_ckpt),
+        "model_path": str(model_pt_path),
     }
     metrics_path = eval_dir / "gpu_metrics.json"
     metrics_path.write_text(json.dumps(metrics_payload, indent=2), encoding="utf-8")
@@ -461,5 +707,7 @@ def train_gpu_risk_model(
         "artifact_dir": str(out_root),
         "latest_checkpoint": latest_ckpt,
         "best_checkpoint": best_ckpt,
+        "model_path": model_pt_path,
+        "metadata_path": model_pt_path.with_suffix(".json"),
         "metrics_path": metrics_path,
     }

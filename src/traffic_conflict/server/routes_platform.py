@@ -2,29 +2,46 @@
 from __future__ import annotations
 
 import json
-import math
+import logging
 import time
 import urllib.parse
 import uuid
-import zipfile
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import pandas as pd
 
 from ..analytics.history import build_historical_summary
 from ..analytics.intersection import compare_intersection_reports, diagnose_intersection
-from ..analytics.signals import analyze_signal_safety, persist_signal_observations
+from ..analytics.signals import (
+    analyze_signal_safety,
+    extract_signal_timeline_from_video_rois,
+    persist_signal_observations,
+)
 from ..compute.hardware import detect_hardware, resolve_compute_profile
-from ..models.registry import activate_model, list_registered_models, register_model, validate_model_artifact_path
-from ..pipeline.camera_manager import GLOBAL_CAMERA_MANAGER, CameraLimitError, as_offline
-from .security import safe_error_message
+from ..counterfactual.interventions import evaluate_signal_intervention
+from ..metrics.pairs import build_pairs
+from ..models.registry import (
+    activate_model,
+    list_registered_models,
+    register_model,
+    validate_model_artifact_path,
+)
+from ..pipeline.camera_manager import (
+    GLOBAL_CAMERA_MANAGER,
+    CameraLimitError,
+    as_offline,
+)
+from ..pipeline.run_pipeline import score_trajectories
+from ..risk.evt import enrich_safety_indicators
+from ..risk.features import add_features
+from ..risk.scorer import MLScorer, kinematic_adjust, resolve_risk_model, rule_score
 from ..storage.db import (
     delete_camera,
     delete_intersection,
     get_camera,
     get_intersection,
+    get_job,
     get_report,
     list_cameras,
     list_intersections,
@@ -34,9 +51,132 @@ from ..storage.db import (
     upsert_camera,
     upsert_intersection,
 )
-from .security import validate_stream_url
+from ..utils.config import get
+from .security import safe_error_message, validate_stream_url
 
 ROOT = Path(__file__).resolve().parents[3]
+_LOG = logging.getLogger(__name__)
+
+
+def _outputs_dir() -> Path:
+    rel = Path(str(get("default", "paths", "outputs", default="outputs")))
+    return rel if rel.is_absolute() else (ROOT / rel)
+
+
+def _risk_model_dir() -> Path:
+    rel = Path(str(get("default", "paths", "models_risk", default="models/risk")))
+    return rel if rel.is_absolute() else (ROOT / rel)
+
+
+def _raw_videos_dir() -> Path:
+    rel = Path(str(get("default", "paths", "raw_videos", default="data/raw/videos")))
+    return rel if rel.is_absolute() else (ROOT / rel)
+
+
+def _resolve_job_video_path(safe_id: str, payload: dict[str, Any]) -> Path | None:
+    """Resolve a safe local source video path for ``safe_id`` inside data/."""
+    data_base = (ROOT / "data").resolve()
+
+    def _confine_data(raw: str) -> Path | None:
+        norm = raw.strip().replace("\\", "/")
+        if not norm or norm.startswith("/") or ":" in norm:
+            return None
+        rel = norm.removeprefix("data/")
+        try:
+            cand = (data_base / rel).resolve()
+            cand.relative_to(data_base)
+            return cand if cand.is_file() else None
+        except (ValueError, OSError):
+            return None
+
+    raw_vp = str(payload.get("video_path") or "")
+    if raw_vp:
+        cand = _confine_data(raw_vp)
+        if cand is not None:
+            return cand
+
+    rep = None
+    try:
+        rep = get_report(safe_id)
+    except Exception as exc:  # noqa: BLE001
+        _LOG.debug("get_report failed for %s: %s", safe_id, exc)
+    if not isinstance(rep, dict):
+        rep_p = _outputs_dir() / safe_id / "report.json"
+        if rep_p.is_file():
+            try:
+                rep = json.loads(rep_p.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                rep = None
+    if isinstance(rep, dict):
+        vname = str(rep.get("video_filename") or "").strip()
+        if vname:
+            vid_dir = _raw_videos_dir().resolve()
+            try:
+                cand = (vid_dir / Path(vname).name).resolve()
+                cand.relative_to(vid_dir)
+                if cand.is_file():
+                    return cand
+            except (ValueError, OSError):
+                pass
+
+    try:
+        job = get_job(safe_id)
+    except Exception as exc:  # noqa: BLE001
+        _LOG.debug("get_job failed for %s: %s", safe_id, exc)
+        job = None
+    if isinstance(job, dict) and job.get("video_path"):
+        cand = _confine_data(str(job["video_path"]))
+        if cand is not None:
+            return cand
+    return None
+
+
+def _build_signal_score_fn(zone: Any = None):
+    scorer = None
+    try:
+        model_p, expected = resolve_risk_model(default=_risk_model_dir() / "gbm.joblib")
+        if model_p.is_file():
+            scorer = MLScorer.load(model_p, expected_sha256=expected)
+    except Exception as exc:  # noqa: BLE001
+        _LOG.debug("MLScorer unavailable for signal intervention; using rule fallback: %s", exc)
+        scorer = None
+
+    def _score_fn(tj: pd.DataFrame) -> pd.DataFrame:
+        if scorer is not None:
+            return score_trajectories(tj, scorer, zone=zone)
+        f = enrich_safety_indicators(add_features(build_pairs(tj), zone))
+        if len(f):
+            f["risk"] = kinematic_adjust(f, rule_score(f))
+        else:
+            f["risk"] = []
+        return f
+
+    return _score_fn
+
+
+def _load_job_events(out_dir: Path, safe_id: str) -> pd.DataFrame:
+    ev_path = out_dir / "events.csv"
+    if ev_path.is_file():
+        return pd.read_csv(ev_path)
+    rep_path = out_dir / "report.json"
+    if rep_path.is_file():
+        try:
+            rep = json.loads(rep_path.read_text(encoding="utf-8"))
+            if isinstance(rep.get("events"), list) and rep["events"]:
+                return pd.DataFrame([
+                    {
+                        "event_id": str(ev.get("event_id") or f"{safe_id}_{i}"),
+                        "scene_id": safe_id,
+                        "track_id_a": int(ev.get("track_a", 0)),
+                        "track_id_b": int(ev.get("track_b", 0)),
+                        "t_start": float(ev.get("t_start", ev.get("time_s", 0.0))),
+                        "t_end": float(ev.get("t_end", ev.get("time_s", 0.0))),
+                    }
+                    for i, ev in enumerate(rep["events"])
+                ])
+        except (OSError, ValueError, TypeError):
+            pass
+    return pd.DataFrame()
 
 
 def _resolve_camera_source_for_session(source_raw: str, camera_id: str | None = None) -> tuple[str | int | None, str, str | None, int]:
@@ -62,7 +202,7 @@ def _resolve_camera_source_for_session(source_raw: str, camera_id: str | None = 
     norm = src.replace("\\", "/")
     if norm.startswith("/") or ":" in norm:
         return None, "file", "Local video source path must be relative inside data/", 403
-    rel = norm[5:] if norm.startswith("data/") else norm
+    rel = norm.removeprefix("data/")
     base = (ROOT / "data").resolve()
     try:
         cand = (base / rel).resolve()
@@ -104,9 +244,11 @@ def handle_v1_get(path: str, query: dict[str, list[str]]) -> tuple[dict[str, Any
             resolved, stype, err, code = _resolve_camera_source_for_session(str(cam["source_uri"]), cid)
             if err or resolved is None:
                 return {"error": err or "Invalid source"}, code, None
-            start = lambda **kw: GLOBAL_CAMERA_MANAGER.get_or_start(cid, **kw)      # noqa: E731
+            def _start(**kw: Any):
+                return GLOBAL_CAMERA_MANAGER.get_or_start(cid, **kw)
+
             sess, err = _start_or_refuse(
-                start,
+                _start,
                 source=resolved,
                 name=str(cam.get("name") or cid),
                 source_type=stype,
@@ -232,7 +374,7 @@ def handle_v1_post(path: str, payload: dict[str, Any]) -> tuple[dict[str, Any], 
         stopped = GLOBAL_CAMERA_MANAGER.stop_camera(cid)
         return {"stopped": stopped, "camera_id": cid}, 200
 
-    if path.startswith("/api/v1/warnings/") and (path.endswith("/ack") or path.endswith("/resolve")):
+    if path.startswith("/api/v1/warnings/") and path.endswith(("/ack", "/resolve")):
         action = "acknowledged" if path.endswith("/ack") else "resolved"
         wid = urllib.parse.unquote(path[len("/api/v1/warnings/"):path.rfind("/")]).strip("/")
         for s in GLOBAL_CAMERA_MANAGER.list_statuses():
@@ -259,22 +401,38 @@ def handle_v1_post(path: str, payload: dict[str, Any]) -> tuple[dict[str, Any], 
             inter_cfg = {"id": iid, "name": payload.get("name") or iid, **payload}
         job_id = str(payload.get("job_id") or "")
         safe_id = "".join(c for c in job_id if c.isalnum() or c in "_-")
-        out_dir = ROOT / "outputs" / safe_id if safe_id else None
+        out_dir = _outputs_dir() / safe_id if safe_id else None
         if not safe_id or out_dir is None or not (out_dir / "trajectories.csv").is_file():
             return {"error": "Valid completed job_id with trajectories.csv is required"}, 400
         traj = pd.read_csv(out_dir / "trajectories.csv")
-        events = pd.read_csv(out_dir / "events.csv") if (out_dir / "events.csv").is_file() else pd.DataFrame()
+        events = _load_job_events(out_dir, safe_id)
         speed_limit = float(payload.get("speed_limit_kmh") or 50.0)
         sig_timeline = payload.get("signal_timeline") if isinstance(payload.get("signal_timeline"), list) else None
+        sig_rois = payload.get("signal_rois") or inter_cfg.get("signal_rois")
+        sig_src_mode = str(payload.get("signal_source_mode") or "manual_phase_config")
+        if not sig_timeline and sig_rois:
+            vpath = _resolve_job_video_path(safe_id, payload)
+            if vpath is None:
+                return {"error": "Source video not found for signal_rois extraction"}, 404
+            sig_timeline = extract_signal_timeline_from_video_rois(
+                str(vpath),
+                sig_rois,
+                sample_hz=float(payload.get("sample_hz") or 2.0),
+            )
+            sig_src_mode = "visual_roi_heuristic"
         sig_summary = None
-        if sig_timeline and inter_cfg.get("stop_lines"):
+        if sig_timeline or sig_rois:
+            stop_lines_eff = inter_cfg.get("stop_lines") or payload.get("stop_lines") or []
             sig_summary = analyze_signal_safety(
                 traj,
-                sig_timeline,
-                inter_cfg["stop_lines"],
+                sig_timeline or [],
+                stop_lines_eff,
                 events=events,
-                source_mode=str(payload.get("signal_source_mode") or "manual_phase_config"),
+                source_mode=sig_src_mode,
             )
+            if sig_rois:
+                sig_summary["measured_from_roi"] = True
+                sig_summary["signal_rois"] = sig_rois
         diag = diagnose_intersection(
             traj,
             events=events,
@@ -282,6 +440,17 @@ def handle_v1_post(path: str, payload: dict[str, Any]) -> tuple[dict[str, Any], 
             signal_summary=sig_summary,
             speed_limit_kmh=speed_limit,
         )
+        if sig_summary is not None and not events.empty and payload.get("evaluate_signal_intervention", True):
+            zone_poly = [c.get("polygon") if isinstance(c, dict) else c for c in inter_cfg.get("conflict_zones") or []] or None
+            diag["signal_intervention"] = evaluate_signal_intervention(
+                traj,
+                events,
+                _build_signal_score_fn(zone=zone_poly),
+                delay_s=float(payload.get("signal_delay_s") or 2.5),
+                signal_source=sig_src_mode,
+            )
+        if sig_timeline:
+            diag["signal_timeline"] = sig_timeline
         return {"diagnostics": diag}, 200
 
     if path == "/api/v1/intersections/compare":
@@ -294,17 +463,87 @@ def handle_v1_post(path: str, payload: dict[str, Any]) -> tuple[dict[str, Any], 
     if path == "/api/v1/signals/analyze":
         job_id = str(payload.get("job_id") or "")
         safe_id = "".join(c for c in job_id if c.isalnum() or c in "_-")
-        out_dir = ROOT / "outputs" / safe_id if safe_id else None
+        out_dir = _outputs_dir() / safe_id if safe_id else None
         if not safe_id or out_dir is None or not (out_dir / "trajectories.csv").is_file():
             return {"error": "Valid job_id with trajectories.csv is required"}, 400
         traj = pd.read_csv(out_dir / "trajectories.csv")
         sig_tl = payload.get("signal_timeline") or []
+        sig_rois = payload.get("signal_rois")
         stop_lines = payload.get("stop_lines") or []
         src_mode = str(payload.get("source_mode") or "manual_phase_config")
+        if sig_rois and not sig_tl:
+            vpath = _resolve_job_video_path(safe_id, payload)
+            if vpath is None:
+                return {"error": "Source video not found for signal_rois extraction"}, 404
+            sig_tl = extract_signal_timeline_from_video_rois(
+                str(vpath),
+                sig_rois,
+                sample_hz=float(payload.get("sample_hz") or 2.0),
+            )
+            src_mode = "visual_roi_heuristic"
         res = analyze_signal_safety(traj, sig_tl, stop_lines, source_mode=src_mode)
+        if sig_rois:
+            res["measured_from_roi"] = True
+            res["signal_rois"] = sig_rois
         if sig_tl:
             persist_signal_observations(str(payload.get("camera_id") or safe_id), str(payload.get("intersection_id") or ""), sig_tl)
-        return {"signal_analysis": res}, 200
+        out_body: dict[str, Any] = {"signal_analysis": res, "signal_timeline": sig_tl}
+        events = _load_job_events(out_dir, safe_id)
+        if not events.empty and payload.get("evaluate_intervention", bool(sig_tl or sig_rois)):
+            sig_interv = evaluate_signal_intervention(
+                traj,
+                events,
+                _build_signal_score_fn(),
+                affected_track_ids=payload.get("affected_track_ids"),
+                delay_s=float(payload.get("delay_s") or 2.5),
+                signal_source=src_mode,
+            )
+            res["signal_intervention"] = sig_interv
+            out_body["signal_intervention"] = sig_interv
+        return out_body, 200
+
+    if path == "/api/v1/signals/intervention":
+        job_id = str(payload.get("job_id") or "")
+        safe_id = "".join(c for c in job_id if c.isalnum() or c in "_-")
+        out_dir = _outputs_dir() / safe_id if safe_id else None
+        if not safe_id or out_dir is None or not (out_dir / "trajectories.csv").is_file():
+            return {"error": "Valid job_id with trajectories.csv is required"}, 400
+        traj = pd.read_csv(out_dir / "trajectories.csv")
+        events = _load_job_events(out_dir, safe_id)
+        sig_rois = payload.get("signal_rois")
+        sig_tl = payload.get("signal_timeline") or []
+        src_mode = str(payload.get("signal_source") or payload.get("source_mode") or "manual_phase_config")
+        if sig_rois and not sig_tl:
+            vpath = _resolve_job_video_path(safe_id, payload)
+            if vpath is None:
+                return {"error": "Source video not found for signal_rois extraction"}, 404
+            sig_tl = extract_signal_timeline_from_video_rois(
+                str(vpath),
+                sig_rois,
+                sample_hz=float(payload.get("sample_hz") or 2.0),
+            )
+            src_mode = "visual_roi_heuristic"
+        sig_interv = evaluate_signal_intervention(
+            traj,
+            events,
+            _build_signal_score_fn(),
+            affected_track_ids=payload.get("affected_track_ids"),
+            delay_s=float(payload.get("delay_s") or 2.5),
+            signal_source=src_mode,
+        )
+        out_resp: dict[str, Any] = {"signal_intervention": sig_interv}
+        if sig_tl:
+            out_resp["signal_timeline"] = sig_tl
+            out_resp["signal_analysis"] = analyze_signal_safety(
+                traj,
+                sig_tl,
+                payload.get("stop_lines") or [],
+                events=events,
+                source_mode=src_mode,
+            )
+            if sig_rois:
+                out_resp["signal_analysis"]["measured_from_roi"] = True
+        return out_resp, 200
 
     if path == "/api/v1/models/activate":
         mid = str(payload.get("model_id") or "")
@@ -318,7 +557,9 @@ def handle_v1_post(path: str, payload: dict[str, Any]) -> tuple[dict[str, Any], 
 
     if path == "/api/v1/models/register":
         mpath = str(payload.get("path") or "")
-        mtype = str(payload.get("model_type") or "risk")
+        mtype = str(payload.get("model_type") or "risk").strip().lower()
+        if mtype not in ("risk", "detector"):
+            return {"error": f"Unsupported model_type: {mtype!r}"}, 400
         sha = str(payload.get("sha256") or "").strip().lower()
         if not sha:
             return {"error": "sha256 of the model file is required: it is checked before the file is loaded"}, 400
@@ -339,20 +580,25 @@ def handle_v1_post(path: str, payload: dict[str, Any]) -> tuple[dict[str, Any], 
 
     if path == "/api/v1/compute/colab-bundle":
         job_id = f"colab_{int(time.time())}_{uuid.uuid4().hex[:6]}"
+        req_backend = str(payload.get("backend") or "auto").strip().lower()
+        if req_backend in ("pytorch", "pytorch_mlp", "torch", "torch_mlp", "mlp"):
+            risk_cmd = "python scripts/colab_train_and_serve.py --train-gpu-risk"
+        else:
+            risk_cmd = f"python scripts/colab_train_and_serve.py --install-extras --retrain --backend {req_backend}"
         job_spec = {
             "job_id": job_id,
             "job_type": str(payload.get("job_type") or "retrain_and_export"),
-            "backend": str(payload.get("backend") or "auto"),
+            "backend": req_backend,
             "dataset": str(payload.get("dataset") or "hybrid"),
             "export_detector": bool(payload.get("export_detector", True)),
             "hardware_local": detect_hardware(),
             "commands": [
                 "python scripts/colab_train_and_serve.py --check",
-                "python scripts/colab_train_and_serve.py --install-extras --retrain --backend auto",
+                risk_cmd,
                 "python scripts/colab_train_and_serve.py --export-detector --export-format onnx",
             ],
         }
-        out_dir = ROOT / "outputs" / "colab_jobs"
+        out_dir = _outputs_dir() / "colab_jobs"
         out_dir.mkdir(parents=True, exist_ok=True)
         manifest_path = out_dir / f"{job_id}_job.json"
         manifest_path.write_text(json.dumps(job_spec, indent=2), encoding="utf-8")

@@ -7,6 +7,8 @@ from typing import Any
 import cv2
 import numpy as np
 
+from ..utils.config import default_video_setting
+
 
 def fit_homography(pixel_pts, world_pts, *, ransac_reproj_m: float = 0.75) -> np.ndarray:
     """pixel_pts: >=4 (u, v) points in the image; world_pts: the same points in metres (x, y).
@@ -65,7 +67,7 @@ def evaluate_calibration_quality(
         try:
             pts_chk = pixels_to_metres(H, [[0.35 * img_w, 0.75 * img_h], [0.65 * img_w, 0.75 * img_h]])
             lat_span = float(np.linalg.norm(pts_chk[1] - pts_chk[0]))
-        except Exception:
+        except Exception:  # noqa: BLE001
             lat_span = 0.0
         if (vh is not None and vh < 0.22 * img_h) or lat_span >= 14.0:
             mount_type = "elevated_cctv_or_roadside"
@@ -134,7 +136,7 @@ def detect_calibration_drift(
         }
     h, w = ref_frame.shape[:2]
     scale = min(1.0, 480.0 / max(w, 1))
-    sw, sh = max(64, int(round(w * scale))), max(64, int(round(h * scale)))
+    sw, sh = max(64, round(w * scale)), max(64, round(h * scale))
     g0 = cv2.cvtColor(cv2.resize(ref_frame, (sw, sh)), cv2.COLOR_BGR2GRAY)
     g1 = cv2.cvtColor(cv2.resize(cur_frame, (sw, sh)), cv2.COLOR_BGR2GRAY)
     # Focus on upper static infrastructure band (buildings/poles/lane paint borders)
@@ -160,7 +162,7 @@ def detect_calibration_drift(
     p0 = cv2.goodFeaturesToTrack(g0, maxCorners=120, qualityLevel=0.01, minDistance=8, mask=mask)
     if p0 is None or len(p0) < 8:
         return unknown("insufficient_static_features")
-    lk = dict(winSize=(17, 17), maxLevel=3)
+    lk = {"winSize": (17, 17), "maxLevel": 3}
     p1, st, _ = cv2.calcOpticalFlowPyrLK(g0, g1, p0, None, **lk)
     back, st_back, _ = cv2.calcOpticalFlowPyrLK(g1, g0, p1, None, **lk)
     ok = (st.ravel() == 1) & (st_back.ravel() == 1) & (np.linalg.norm((back - p0).reshape(-1, 2), axis=1) < 1.0)
@@ -233,7 +235,7 @@ def load_calibration_metadata(path: str | Any) -> dict[str, Any]:
     with open(path, encoding="utf-8-sig") as f:
         data = json.load(f)
     if not isinstance(data, dict):
-        raise ValueError("Calibration metadata JSON must be an object.")
+        raise ValueError("Calibration metadata JSON must be an object.")  # noqa: TRY004
     meta: dict[str, Any] = dict(data)
     raw_f = meta.get("focal_px")
     if raw_f is not None:
@@ -427,12 +429,12 @@ def _sample_video_frames_gray(
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         return None
-    fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
+    fps = float(cap.get(cv2.CAP_PROP_FPS) or default_video_setting("fps", 30.0))
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 0
-    step = max(1, int(round(fps / 12.0)))
+    step = max(1, round(fps / 12.0))
     scale = min(1.0, 640.0 / max(img_w, 1))
-    sw = max(64, int(round(img_w * scale)))
-    sh = max(64, int(round(img_h * scale)))
+    sw = max(64, round(img_w * scale))
+    sh = max(64, round(img_h * scale))
 
     indices = np.linspace(0, max(total - 1, 0), max(1, min(n_samples, max(total, 1)))).astype(int)
     pair_indices = (
@@ -1037,7 +1039,7 @@ def _vp_from_foe(
                                      mask=mask)
         if p0 is None or len(p0) < 12:
             continue
-        lk = dict(winSize=(19, 19), maxLevel=4)
+        lk = {"winSize": (19, 19), "maxLevel": 4}
         p1, st, _ = cv2.calcOpticalFlowPyrLK(g0, g1, p0, None, **lk)
         back, st_back, _ = cv2.calcOpticalFlowPyrLK(g1, g0, p1, None, **lk)
         ok = (st.ravel() == 1) & (st_back.ravel() == 1) & (np.linalg.norm((back - p0).reshape(-1, 2), axis=1) < 1.0)
@@ -1161,16 +1163,24 @@ def monocular_depth_available() -> bool:
         import torch  # noqa: F401
         import transformers
         return hasattr(transformers, "DepthAnythingForDepthEstimation") or hasattr(transformers, "pipeline")
-    except Exception:
+    except Exception:  # noqa: BLE001
         return False
 
 
 class DepthAnchor:
     """Optional monocular depth helper using Depth Anything when transformers is installed."""
 
-    def __init__(self, model_id: str = "depth-anything/Depth-Anything-V2-Small-hf", device: str | int | None = None):
+    def __init__(
+        self,
+        model_id: str = "depth-anything/Depth-Anything-V2-Small-hf",
+        device: str | int | None = None,
+        torch_dtype: Any = None,
+    ):
         self.model_id = model_id
         self.device = device
+        self.torch_dtype = torch_dtype
+        self.resolved_device: str | int | None = None
+        self.resolved_dtype: Any = None
         self._pipe = None
 
     @staticmethod
@@ -1186,12 +1196,53 @@ class DepthAnchor:
             import torch
             import transformers
 
+            from ..compute.colab_gpu import (
+                detect_runtime_accelerator,
+                resolve_torch_dtype,
+            )
+
+            acc = detect_runtime_accelerator()
+            hf_cfg = acc.get("huggingface") or {}
+
             dev = self.device
             if dev is None:
-                dev = 0 if torch.cuda.is_available() else -1
-            self._pipe = transformers.pipeline("depth-estimation", model=self.model_id, device=dev)
+                dev = hf_cfg.get("pipeline_device", -1)
+
+            is_cpu_target = dev == -1 or str(dev).strip().lower() == "cpu"
+            if self.torch_dtype is not None:
+                dtype_obj = resolve_torch_dtype(self.torch_dtype)
+            elif is_cpu_target:
+                dtype_obj = torch.float32
+            else:
+                dtype_obj = resolve_torch_dtype(hf_cfg.get("torch_dtype", "float32"))
+
+            def _build_pipe(target_dev: Any, target_dtype: Any):
+                try:
+                    return transformers.pipeline(
+                        "depth-estimation",
+                        model=self.model_id,
+                        device=target_dev,
+                        torch_dtype=target_dtype,
+                    )
+                except TypeError:
+                    return transformers.pipeline(
+                        "depth-estimation",
+                        model=self.model_id,
+                        device=target_dev,
+                    )
+
+            try:
+                self._pipe = _build_pipe(dev, dtype_obj)
+                self.resolved_device = dev
+                self.resolved_dtype = dtype_obj
+            except Exception:
+                if is_cpu_target:
+                    raise
+                self._pipe = _build_pipe(-1, torch.float32)
+                self.resolved_device = -1
+                self.resolved_dtype = torch.float32
             return self._pipe
-        except Exception:
+        except Exception:  # noqa: BLE001
             return None
 
     def estimate_depth_scales(
@@ -1237,7 +1288,7 @@ class DepthAnchor:
             if len(fin) == 0:
                 return None
             return arr / float(np.median(fin))
-        except Exception:
+        except Exception:  # noqa: BLE001
             return None
 
 
@@ -1261,7 +1312,7 @@ def _iter_sampled_frame_pairs(
 ) -> tuple[list[tuple[int, int, np.ndarray, np.ndarray]], int, int, float]:
     """Extract sampled (f0, f1, gray0, gray1) pairs from a video path or sequence of frames."""
     pairs: list[tuple[int, int, np.ndarray, np.ndarray]] = []
-    img_w, img_h, fps = 1280, 720, 30.0
+    img_w, img_h, fps = 1280, 720, float(default_video_setting("fps", 30.0))
     if frames_or_video is None:
         return pairs, img_w, img_h, fps
 
@@ -1272,7 +1323,7 @@ def _iter_sampled_frame_pairs(
         cap = cv2.VideoCapture(vpath)
         if not cap.isOpened():
             return pairs, img_w, img_h, fps
-        fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or default_video_setting("fps", 30.0))
         total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 0
         raw_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 1280
         raw_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 720
@@ -1281,12 +1332,12 @@ def _iter_sampled_frame_pairs(
             img_h = max(64, active_area[3] - active_area[1])
         else:
             img_w, img_h = raw_w, raw_h
-        step = max(1, min(3, int(round(fps / 15.0))))
+        step = max(1, min(3, round(fps / 15.0)))
         if total < step + 2:
             cap.release()
             return pairs, img_w, img_h, fps
         scale = min(1.0, 640.0 / max(img_w, 1))
-        sw, sh = max(64, int(round(img_w * scale))), max(64, int(round(img_h * scale)))
+        sw, sh = max(64, round(img_w * scale)), max(64, round(img_h * scale))
         idxs = np.linspace(0, max(0, total - 1 - step), max(2, min(n_samples, max(2, total // max(step, 1))))).astype(int)
         seen: set[int] = set()
         for fi in idxs:
@@ -1324,7 +1375,7 @@ def _iter_sampled_frame_pairs(
     else:
         img_h, img_w = first.shape[:2]
     scale = min(1.0, 640.0 / max(img_w, 1))
-    sw, sh = max(64, int(round(img_w * scale))), max(64, int(round(img_h * scale)))
+    sw, sh = max(64, round(img_w * scale)), max(64, round(img_h * scale))
     step = 1
     idxs = np.linspace(0, len(seq) - 2, max(1, min(n_samples, len(seq) - 1))).astype(int)
     seen_s: set[int] = set()
@@ -1370,9 +1421,13 @@ def estimate_ego_hood_mask(
     mask = np.full((h, w), 255, dtype=np.uint8)
 
     # 1. Incorporate persistent stationary lower-frame boxes from detections_df if provided
-    if detections_df is not None and len(detections_df) and {"x1", "y1", "x2", "y2"}.issubset(detections_df.columns):
-        if "track_id" in detections_df.columns:
-            for _, grp in detections_df.groupby("track_id"):
+    if (
+        detections_df is not None
+        and len(detections_df)
+        and {"x1", "y1", "x2", "y2"}.issubset(detections_df.columns)
+        and "track_id" in detections_df.columns
+    ):
+        for _, grp in detections_df.groupby("track_id"):
                 if len(grp) < 4:
                     continue
                 med_x1, med_y1, med_x2, med_y2 = (
