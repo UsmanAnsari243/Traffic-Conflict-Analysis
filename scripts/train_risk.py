@@ -21,6 +21,7 @@ from sklearn.metrics import precision_recall_curve
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from traffic_conflict.risk.dataset import FEATURE_DIR, build_scene_features, load_features
+from traffic_conflict.utils.hashing import sha256_code_file
 from traffic_conflict.risk.features import EXTENDED_FEATURES, FEATURES
 from traffic_conflict.risk.manifest import (
     build_dataset_manifest,
@@ -230,8 +231,8 @@ def main() -> None:
         for name in ("default.yaml", "risk.yaml", "simulation.yaml", "splits.yaml")
         if (ROOT / "configs" / name).is_file()
     )
-    training_code_hashes = {
-        path.relative_to(ROOT).as_posix(): _sha256(path)
+    training_code_hashes = {      # line endings normalised: the same on Windows and Linux checkouts
+        path.relative_to(ROOT).as_posix(): sha256_code_file(path)
         for path in training_code_paths
         if path.is_file()
     }

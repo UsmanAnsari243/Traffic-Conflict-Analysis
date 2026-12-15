@@ -27,6 +27,7 @@ sys.path.insert(0, str(ROOT))
 from evaluation.baselines.ttc_pet_baseline import ttc_baseline
 from evaluation.metrics import best_threshold, event_eval, scores
 from traffic_conflict.risk.dataset import FEATURE_DIR, load_features
+from traffic_conflict.utils.hashing import sha256_code_file
 from traffic_conflict.risk.events import extract_events
 from traffic_conflict.risk.features import EXTENDED_FEATURES
 from traffic_conflict.risk.ground_truth import load_ground_truth
@@ -231,8 +232,8 @@ evaluation_code_paths.extend(
     for name in ("default.yaml", "risk.yaml", "simulation.yaml", "splits.yaml")
     if (ROOT / "configs" / name).is_file()
 )
-evaluation_code_hashes = {
-    path.relative_to(ROOT).as_posix(): _sha256(path)
+evaluation_code_hashes = {      # line endings normalised: the same on Windows and Linux checkouts
+    path.relative_to(ROOT).as_posix(): sha256_code_file(path)
     for path in evaluation_code_paths
     if path.is_file()
 }
