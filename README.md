@@ -63,7 +63,7 @@ pytest -q -p no:cacheprovider
 
 Eclipse SUMO installs directly via `eclipse-sumo` in `requirements.txt` (no separate `SUMO_HOME` installer needed).
 
-The supported runtime is **CPython 3.11** (the version used by CI and Docker). `requirements.txt` declares minimum versions. [`requirements-lock-win-py311.txt`](requirements-lock-win-py311.txt) pins and hashes the resolved Windows x86_64 CPython 3.11 dependency set. Its full environment sync was not completed in this workspace, so treat it as a **resolved candidate**, not a release-verified lock, until installation and CI pass. On Windows with `uv`, use `uv python install 3.11`, `uv venv .venv-py311 --python 3.11`, then `uv pip sync --python .venv-py311\Scripts\python.exe requirements-lock-win-py311.txt`.
+The supported runtime is **CPython 3.11** (the version used by CI and Docker). `requirements.txt` declares minimum versions. [`requirements-lock-win-py311.txt`](requirements-lock-win-py311.txt) pins and hashes the resolved Windows x86_64 CPython 3.11 dependency set. On 2026-12-15 it was installed with `--require-hashes` into a fresh Python 3.11.9 environment, `pip check` reported no broken requirements, the full test suite passed there (552 passed, 2 skipped), and `pip-audit` found no known vulnerabilities. A Linux lock has not been generated. On Windows with `uv`, use `uv python install 3.11`, `uv venv .venv-py311 --python 3.11`, then `uv pip sync --python .venv-py311\Scripts\python.exe requirements-lock-win-py311.txt`.
 
 ## Usage
 
