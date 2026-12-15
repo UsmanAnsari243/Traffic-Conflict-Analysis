@@ -138,11 +138,11 @@ export function renderPlayground(root) {
             </label>
 
             <div style="display:flex;align-items:center;gap:8px">
-              <span style="font-size:12px;color:var(--muted)" id="density-lbl">Density:</span>
+              <span style="font-size:12px;color:var(--muted)" id="density-lbl">Pairs in frame:</span>
               <div class="seg" id="ctrl-density-seg" role="group" aria-labelledby="density-lbl">
-                <button type="button" data-d="low" class="${currentParams.density === "low" ? "on" : ""}" aria-pressed="${currentParams.density === "low" ? "true" : "false"}">Low</button>
-                <button type="button" data-d="med" class="${currentParams.density === "med" ? "on" : ""}" aria-pressed="${currentParams.density === "med" ? "true" : "false"}">Med</button>
-                <button type="button" data-d="high" class="${currentParams.density === "high" ? "on" : ""}" aria-pressed="${currentParams.density === "high" ? "true" : "false"}">High</button>
+                <button type="button" data-d="low" class="${currentParams.density === "low" ? "on" : ""}" aria-pressed="${currentParams.density === "low" ? "true" : "false"}" title="Preset: 8 road-user pairs in the frame">Low (8)</button>
+                <button type="button" data-d="med" class="${currentParams.density === "med" ? "on" : ""}" aria-pressed="${currentParams.density === "med" ? "true" : "false"}" title="Preset: 35 road-user pairs in the frame">Med (35)</button>
+                <button type="button" data-d="high" class="${currentParams.density === "high" ? "on" : ""}" aria-pressed="${currentParams.density === "high" ? "true" : "false"}" title="Preset: 75 road-user pairs in the frame">High (75)</button>
               </div>
             </div>
           </div>

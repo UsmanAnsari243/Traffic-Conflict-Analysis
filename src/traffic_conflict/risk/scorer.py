@@ -377,6 +377,6 @@ def kinematic_adjust(f: pd.DataFrame, risk) -> np.ndarray:
                   & (closing > g("close_pass_closing_mps", 8.0)))
     r = np.where(floor_med | close_pass | squeeze | cutin_med | opposing_med, np.maximum(r, th["medium"] * conf_scale), r)
     r = np.where(floor_high | cutin_high | opposing_high, np.maximum(r, th["high"] * conf_scale), r)
-    # Invalid / separated / horizon-compressed pairs are strictly capped below the low alert threshold (<= 15.0)
-    r = np.where(invalid_pair, np.minimum(r, min(15.0, th["low"] + 5.0)), r)
+    # A pair that cannot be measured (or is on a separate carriageway) stays below the lowest tier
+    r = np.where(invalid_pair, np.minimum(r, th["low"] - 1.0), r)
     return np.where(both_static, 0.0, r)

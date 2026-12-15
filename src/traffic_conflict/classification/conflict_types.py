@@ -17,7 +17,7 @@ CONFLICT_TYPES = [
 VRU_CLASSES = frozenset({"person", "bicycle", "motorcycle"})
 VRU_CONFLICT_SUBTYPES = [
     "vru_crossing",
-    "vru_right_hook",
+    "vru_side_conflict",
     "vru_merge",
     "vru_rear_end",
     "vru_head_on",
@@ -130,7 +130,7 @@ def _vru_mask(f: pd.DataFrame) -> np.ndarray:
 
 
 def classify_subtype(f: pd.DataFrame, risk_col: str = "risk", risk_threshold: float = 60) -> pd.Series:
-    """Return granular conflict subtype (e.g. vru_crossing, vru_right_hook, vru_merge when VRUs are involved)."""
+    """Return granular conflict subtype (e.g. vru_crossing, vru_side_conflict, vru_merge when VRUs are involved)."""
     if f.empty:
         return pd.Series([], index=f.index, dtype=object)
     base = _base_kind(f, risk_col, risk_threshold)
@@ -142,8 +142,8 @@ def classify_subtype(f: pd.DataFrame, risk_col: str = "risk", risk_threshold: fl
     lat_c = f["lateral_closing"].to_numpy(dtype=float) if "lateral_closing" in f.columns else np.zeros(len(f))
     abs_lat = f["abs_lat"].to_numpy(dtype=float) if "abs_lat" in f.columns else np.zeros(len(f))
 
-    # Turning vehicle hooking laterally across a parallel/angled cyclist or pedestrian
-    right_hook = (
+    # Closing on a road user from the side at an angle. No turn is detected, so none is claimed.
+    side = (
         vru
         & (base != "safe")
         & (
@@ -159,8 +159,8 @@ def classify_subtype(f: pd.DataFrame, risk_col: str = "risk", risk_threshold: fl
         "safe": "safe",
     }
     sub = np.where(
-        right_hook,
-        "vru_right_hook",
+        side,
+        "vru_side_conflict",
         np.where(vru, [vru_map.get(str(k), str(k)) for k in base], base),
     )
     return pd.Series(sub, index=f.index)
@@ -171,7 +171,7 @@ def classify(f: pd.DataFrame, risk_col: str = "risk", risk_threshold: float = 60
     """Geometry rules on the pair at its riskiest moment.
 
     Preserves base CONFLICT_TYPES when no VRU class metadata is present (or include_vru=False),
-    and classifies VRU encounters into vru_crossing / vru_right_hook / vru_merge when VRUs are present.
+    and classifies VRU encounters into vru_crossing / vru_side_conflict / vru_merge when VRUs are present.
     """
     if f.empty:
         return pd.Series([], index=f.index, dtype=object)

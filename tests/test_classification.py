@@ -36,7 +36,7 @@ def test_classify_vru_subtypes_and_preserves_car_types():
         "cls_b": ["person", "bicycle", "motorcycle", "person", "car", "person"],
     })
     got = list(classify(f))
-    assert got == ["vru_crossing", "vru_right_hook", "vru_merge", "vru_rear_end", "crossing", "safe"]
+    assert got == ["vru_crossing", "vru_side_conflict", "vru_merge", "vru_rear_end", "crossing", "safe"]
     assert list(classify(f, include_vru=False)) == ["crossing", "crossing", "unsafe_lane_merge", "rear_end", "crossing", "safe"]
 
 

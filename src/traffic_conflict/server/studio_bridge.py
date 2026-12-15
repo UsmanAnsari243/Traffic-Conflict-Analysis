@@ -40,6 +40,7 @@ TYPE_NAMES = {
     "rear_end": "Rear-end",
     "unsafe_lane_merge": "Unsafe lane merge",
     "vru_crossing": "VRU Crossing",
+    "vru_side_conflict": "VRU Side Conflict",
     "vru_right_hook": "VRU Right Hook",
     "vru_merge": "VRU Merge",
     "vru_rear_end": "VRU Rear-end",

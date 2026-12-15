@@ -276,7 +276,7 @@ def test_s09_pedestrian_crossing_road():
     pairs = _score_video_pairs(pd.DataFrame(rows))
     assert (pairs["vru_involved"] == 1).all()
     lbl = classify(pairs.iloc[[5]], risk_col="risk", risk_threshold=35, include_vru=True).iloc[0]
-    assert lbl in ("vru_crossing", "vru_right_hook")
+    assert lbl in ("vru_crossing", "vru_side_conflict")
 
 
 def test_s10_camera_stopping_decelerating_to_zero():
