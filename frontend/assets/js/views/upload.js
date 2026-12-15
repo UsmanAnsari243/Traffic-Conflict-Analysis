@@ -3,6 +3,7 @@
 import { mediaUrl, openExport, token } from "../auth.js";
 import { render, disposeAll, speedDistribution, flowTimeline, chartColors as C, chartFont } from "../charts.js";
 import { loadVideoIntoStudio, computeCalibrationDiagnostics } from "../data.js";
+import { failedJobLabel } from "../job_labels.js";
 import { pageHead, callout, kpis, sectionHead, pill, esc, meter, searchInput, enhanceTable, cleanDisplayName, upgradeAllControls, showToast, apiRequest, setButtonBusy, askInlineConfirm, keyboardPointer } from "./ui.js";
 
 const STAGES = [
@@ -950,7 +951,7 @@ export function renderUpload(root) {
             <button type="button" class="job-item" data-job="${esc(j.job_id)}" data-status="${esc(j.status)}">
               <div style="min-width:0">
                 <div class="job-item-title">${esc(cleanDisplayName(j.video_filename || j.job_id))}</div>
-                <div class="job-item-meta">${failed ? "Analysis failed" : `${unassessed ? "not assessed" : j.total_conflicts == null ? "analysing" : `${j.total_conflicts} conflicts`} | ${j.analysis_seconds ? `${j.analysis_seconds}s` : (j.status || "ready")}`}</div>
+                <div class="job-item-meta">${failed ? esc(failedJobLabel(j)) : `${unassessed ? "not assessed" : j.total_conflicts == null ? "analysing" : `${j.total_conflicts} conflicts`} | ${j.analysis_seconds ? `${j.analysis_seconds}s` : (j.status || "ready")}`}</div>
               </div>
               ${pill(badgeCls, pctLabel)}
             </button>

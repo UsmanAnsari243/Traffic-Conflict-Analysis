@@ -62,3 +62,16 @@ def test_signal_windows_stay_separate_across_gaps(tmp_path):
 def test_a_dashboard_load_error_is_shown_as_text_not_markup():
     source = (JS / "app.js").read_text(encoding="utf-8")
     assert "<p>${err.message}</p>" not in source and "${esc(err.message)}" in source
+
+
+def test_a_failed_job_shows_why_it_failed(tmp_path):
+    result = run_module(tmp_path, "job_labels.js", """
+const result = {
+  with_reason: M.failedJobLabel({ status: "failed", step: "Error during analysis: Risk model gbm.joblib is missing" }),
+  no_reason: M.failedJobLabel({ status: "failed", step: "" }),
+  long: M.failedJobLabel({ status: "failed", step: "Error during analysis: " + "x".repeat(400) }).length,
+};
+""")
+    assert result["with_reason"] == "Analysis failed: Risk model gbm.joblib is missing"
+    assert result["no_reason"] == "Analysis failed"
+    assert result["long"] <= 140
