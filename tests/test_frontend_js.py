@@ -23,14 +23,25 @@ def run_module(tmp_path, module, body):
     return json.loads(done.stdout)
 
 
-def test_fallback_transformer_handles_a_report_with_events(tmp_path):
-    report = {"job_id": "j", "video_duration_s": 5.0, "vehicles_analyzed": 2,
-              "events": [{"event_id": "j_1", "track_a": 1, "track_b": 2, "time_s": 1.0,
-                          "risk_score": 70, "confidence": 0.8}]}
-    result = run_module(tmp_path, "data.js",
-                        f"const result = M.convertVideoReportToStudioDashboard({json.dumps(report)}, {{}})"
-                        ".events_list.length;")
-    assert result == 1
+def test_the_browser_has_no_second_report_transformer(tmp_path):
+    """The server builds the Studio payload; when it cannot, loading fails loudly instead of guessing."""
+    result = run_module(tmp_path, "data.js", """
+globalThis.fetch = async () => ({ ok: false, status: 503, json: async () => ({ error: "server down" }) });
+let message = null;
+try { await M.loadVideoIntoStudio("job_1"); } catch (e) { message = String(e.message); }
+const result = { has_converter: "convertVideoReportToStudioDashboard" in M, message };
+""")
+    assert result["has_converter"] is False
+    assert "server down" in result["message"]
+
+
+def test_a_report_without_a_job_id_cannot_be_loaded(tmp_path):
+    result = run_module(tmp_path, "data.js", """
+let message = null;
+try { await M.loadVideoIntoStudio({ events: [] }); } catch (e) { message = String(e.message); }
+const result = message;
+""")
+    assert "job" in result.lower()
 
 
 def test_headings_escape_report_strings(tmp_path):
@@ -39,13 +50,6 @@ def test_headings_escape_report_strings(tmp_path):
                       f"const p = {json.dumps(payload)};"
                       'const result = M.sectionHead(p, p) + M.pageHead(p, "plain");')
     assert "<img" not in html and "&#39;" in html
-
-
-def test_fallback_transformer_does_not_rate_a_report_without_a_score(tmp_path):
-    result = run_module(tmp_path, "data.js",
-                        'const o = M.convertVideoReportToStudioDashboard({"job_id": "s"}, {});'
-                        "const result = o.compare.runs[0];")
-    assert result["rating"] == "NOT RATED" and result["peak_risk"] is None
 
 
 def test_signal_windows_stay_separate_across_gaps(tmp_path):
