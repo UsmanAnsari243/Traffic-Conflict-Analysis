@@ -627,6 +627,18 @@ def _get_yolo(weights_path: str, claim: bool = True):
     return model
 
 
+def _audit_counts(rep: dict[str, Any]) -> dict[str, int | None]:
+    """Road users and events by tier for the audit list; None where the report does not say."""
+    events = rep.get("events")
+    judged = isinstance(events, list) and rep.get("overall_rating") != "NOT EVALUATED"
+    tiers = [str(e.get("risk_level", "")).upper() for e in events] if judged else []
+    return {
+        "vehicles_analyzed": rep.get("vehicles_analyzed"),
+        "high_risk_conflicts": tiers.count("HIGH") if judged else None,
+        "medium_risk_conflicts": tiers.count("MEDIUM") if judged else None,
+    }
+
+
 def _list_recent_jobs(limit: int = 12) -> list[dict[str, Any]]:
     """Collect active in-memory jobs plus disk-persisted video audit reports from outputs/*/report.json."""
     items: dict[str, dict[str, Any]] = {}
@@ -644,6 +656,7 @@ def _list_recent_jobs(limit: int = 12) -> list[dict[str, Any]]:
                     "overall_rating": rep.get("overall_rating"),
                     "assessment": assessment_of(rep),
                     "total_conflicts": rep.get("total_conflicts", 0),
+                    **_audit_counts(rep),
                     "video_duration_s": rep.get("video_duration_s", 0.0),
                     "analysis_seconds": rep.get("analysis_seconds"),
                     "mtime": rep_file.stat().st_mtime,

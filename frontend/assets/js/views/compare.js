@@ -19,8 +19,8 @@ export async function renderCompare(root) {
       runs = vids.map((v) => {
         const name = cleanDisplayName(v.video_filename || v.job_id);
         const total = Number(v.total_conflicts || 0);
-        const high = known(v.high_risk_conflicts);          // the list does not report these yet
-        const med = high == null ? null : Math.max(0, total - high);
+        const high = known(v.high_risk_conflicts);          // null when the audit could not be evaluated
+        const med = known(v.medium_risk_conflicts);
         const peak = v.accident_probability == null ? null : Math.round(Number(v.accident_probability));
         return {
           job_id: v.job_id,
