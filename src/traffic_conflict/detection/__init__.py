@@ -1,1 +1,1 @@
-"""Stage 01: vehicle detection (pretrained YOLO-family). Owner: Member 1."""
+"""Stage 01: frame preprocessing for detection."""

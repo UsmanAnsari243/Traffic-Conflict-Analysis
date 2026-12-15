@@ -28,16 +28,3 @@ def test_compute_routes_are_rate_limited(monkeypatch):
     handler.do_POST()
     handler.do_POST()
     assert sent == [200, 429]
-
-
-def test_real_detector_runs_on_a_blank_frame(monkeypatch):
-    weight = ROOT / "models/detector/yolov8n.pt"
-    if not weight.is_file():
-        pytest.skip("needs models/detector/yolov8n.pt; real inference was not run")
-    monkeypatch.setenv("YOLO_OFFLINE", "true")
-    from traffic_conflict.detection.detector import VehicleDetector
-
-    detector = VehicleDetector(str(weight), prefer_finetuned=False, prefer_exported=False)
-    result = detector.model.predict(np.zeros((320, 320, 3), dtype=np.uint8), imgsz=320, verbose=False)[0]
-    xyxy, conf, names = detector._extract_boxes(result)
-    assert len(xyxy) == len(conf) == len(names)

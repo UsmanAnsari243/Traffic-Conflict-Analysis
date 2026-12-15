@@ -15,22 +15,6 @@ def test_every_script_compiles(path, tmp_path):
     py_compile.compile(str(path), cfile=str(tmp_path / "out.pyc"), doraise=True)
 
 
-def test_detector_keeps_only_target_classes():
-    from traffic_conflict.detection.detector import VehicleDetector
-
-    fake = SimpleNamespace(id_to_name={2: "car"})
-    class Boxes:
-        xyxy, conf, cls = np.array([[0, 0, 1, 1], [1, 1, 2, 2]]), np.array([0.9, 0.8]), np.array([2, 77])
-
-        def __len__(self):
-            return 2
-
-    boxes = Boxes()
-    xyxy, conf, names = VehicleDetector._extract_boxes(fake, SimpleNamespace(boxes=boxes))
-    assert names == ["car"] and xyxy.shape == (1, 4) and conf.tolist() == [pytest.approx(0.9)]
-    assert VehicleDetector._extract_boxes(fake, SimpleNamespace(boxes=None))[2] == []
-
-
 def test_load_features_reads_existing_scenes_and_names_the_fix_when_none(tmp_path, monkeypatch):
     from traffic_conflict.risk import dataset
 
