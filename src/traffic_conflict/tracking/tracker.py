@@ -260,6 +260,10 @@ def resolve_tracker_config(tracker: str | None = None, profile: str = "balanced"
             return str(ROOT / cand)
         trk = str(get("tracking", "tracker", default="botsort"))
         return trk if trk.endswith(".yaml") else f"{trk}.yaml"
+    if raw.lower() in ("botsort", "bytetrack"):       # the bare name means the tuned file, not the stock preset
+        tuned = ROOT / "configs" / f"traffic_{raw.lower()}.yaml"
+        if tuned.is_file():
+            return str(tuned)
     p = Path(raw)
     if p.is_file():
         return str(p)
@@ -548,9 +552,9 @@ def suppress_intra_frame_duplicates(
 
 
 def compute_horizon_crop_rect(frame_w: int, frame_h: int) -> tuple[int, int, int, int]:
-    """Focused upper/mid road horizon strip where distant closing vehicles span only 12-32 px."""
-    x0 = int(round(0.04 * frame_w))
-    x1 = int(round(0.96 * frame_w))
+    """Centre of the upper road, where distant vehicles are smallest. Half the width gives a 2x magnification."""
+    x0 = int(round(0.25 * frame_w))
+    x1 = int(round(0.75 * frame_w))
     y0 = int(round(0.04 * frame_h))
     y1 = int(round(0.64 * frame_h))
     return x0, y0, max(x0 + 32, x1), max(y0 + 32, y1)

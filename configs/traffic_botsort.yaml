@@ -3,7 +3,7 @@
 
 tracker_type: botsort
 track_high_thresh: 0.22
-track_low_thresh: 0.08
+track_low_thresh: 0.15    # the detector reports nothing below 0.15 (accurate) to 0.18 (fast)
 new_track_thresh: 0.28
 track_buffer: 75
 match_thresh: 0.85
