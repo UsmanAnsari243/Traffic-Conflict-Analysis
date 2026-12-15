@@ -180,6 +180,18 @@ export function renderLive(root) {
         </div>
       </div>
       <div id="live-note" class="live-note" style="display:none" role="status"></div>
+      <details class="disclosure-panel" id="live-runtime-disclosure" style="margin-top:12px;margin-bottom:0">
+        <summary class="disclosure-summary" style="padding:10px 14px;min-block-size:44px">
+          <span class="disclosure-summary-copy">
+            <span class="disclosure-title" style="font-size:13.5px">Runtime Accelerator &amp; Active Model Diagnostics</span>
+            <span class="disclosure-sub">Detected GPU/CPU tier, precision, ONNX Runtime provider, and active .pt / .joblib risk &amp; detector models.</span>
+          </span>
+          <span class="disclosure-badge" id="live-runtime-badge">Checking runtime…</span>
+        </summary>
+        <div class="disclosure-body" id="live-runtime-body" style="padding:12px 14px">
+          <p class="caption" style="margin:0">Loading hardware &amp; model registry…</p>
+        </div>
+      </details>
     </section>
 
     <div class="grid c32" style="align-items:start">
@@ -309,6 +321,92 @@ export function renderLive(root) {
     }
   }
   loadUploadedClips();
+
+  async function loadLiveRuntimeDiagnostics() {
+    const badgeEl = root.querySelector("#live-runtime-badge");
+    const bodyEl = root.querySelector("#live-runtime-body");
+    if (!bodyEl) return;
+    try {
+      const [hwR, modR] = await Promise.all([
+        apiRequest("/api/v1/system/hardware"),
+        apiRequest("/api/v1/models"),
+      ]);
+      if (!root.isConnected) return;
+      const hw = hwR.hardware || {};
+      const acc = hw.accelerator || {};
+      const mods = Array.isArray(modR.models) ? modR.models : [];
+      if (!Object.keys(hw).length && !mods.length) {
+        if (badgeEl) badgeEl.textContent = "Unavailable";
+        bodyEl.innerHTML = `<p class="caption" style="margin:0">Runtime hardware &amp; model probe unavailable.</p>`;
+        return;
+      }
+      const accelStr = String(acc.accelerator || (hw.cuda_available ? "cuda" : hw.mps_available ? "mps" : "cpu")).toUpperCase();
+      const gpuTier = String(hw.gpu_tier || acc.tier || (hw.cuda_available ? "cuda" : "cpu")).toUpperCase();
+      const vramGb = hw.vram_gb ?? acc.vram_gb ?? 0;
+      const precision = String(hw.precision || acc.precision || "float32");
+      const ortProv = String(hw.preferred_ort_provider || acc.onnxruntime?.preferred_provider || "CPUExecutionProvider");
+      if (badgeEl) {
+        badgeEl.textContent = hw.cuda_available
+          ? `${accelStr} · ${gpuTier} · ${precision}`
+          : `${accelStr} · ${ortProv}`;
+      }
+      const riskMods = mods.filter((m) => m.model_type === "risk");
+      const detMods = mods.filter((m) => m.model_type === "detector");
+      bodyEl.innerHTML = `
+        <div class="diag-grid" style="margin-bottom:12px">
+          <div class="diag-card"><div class="diag-lbl">Accelerator</div><div class="diag-val">${esc(accelStr)} (${esc(gpuTier)})</div><div class="diag-sub">${esc(hw.gpu_name || "CPU-Only")} | ${Number(vramGb) > 0 ? esc(`${vramGb} GB VRAM`) : "No GPU VRAM"}</div></div>
+          <div class="diag-card"><div class="diag-lbl">Precision &amp; ORT</div><div class="diag-val">${esc(precision)}</div><div class="diag-sub">ORT: ${esc(ortProv)}</div></div>
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:end">
+          <div style="min-width:180px;flex:1">
+            <label for="live-risk-model-sel" style="display:block;font-size:12px;color:var(--muted);margin-bottom:4px">Risk Model (.pt / .joblib)</label>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <select id="live-risk-model-sel" class="live-input" aria-label="Live risk model" style="flex:1;min-width:140px">
+                ${riskMods.map((m) => `<option value="${esc(m.model_id)}"${m.is_active ? " selected" : ""}>${esc(m.model_id)} (${esc(m.backend)})</option>`).join("") || `<option value="">Default</option>`}
+              </select>
+              <button type="button" class="btn btn-secondary btn-sm" id="live-act-risk-btn"${riskMods.length ? "" : " disabled"}>Activate</button>
+            </div>
+          </div>
+          <div style="min-width:180px;flex:1">
+            <label for="live-det-model-sel" style="display:block;font-size:12px;color:var(--muted);margin-bottom:4px">Detector Model (.pt / .onnx)</label>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <select id="live-det-model-sel" class="live-input" aria-label="Live detector model" style="flex:1;min-width:140px">
+                ${detMods.map((m) => `<option value="${esc(m.model_id)}"${m.is_active ? " selected" : ""}>${esc(m.model_id)} (${esc(m.backend)})</option>`).join("") || `<option value="">Default</option>`}
+              </select>
+              <button type="button" class="btn btn-secondary btn-sm" id="live-act-det-btn"${detMods.length ? "" : " disabled"}>Activate</button>
+            </div>
+          </div>
+        </div>`;
+
+      const bindAct = (btnId, selId) => {
+        const btn = bodyEl.querySelector(btnId);
+        const sel = bodyEl.querySelector(selId);
+        btn?.addEventListener("click", async () => {
+          const mid = sel?.value;
+          if (!mid) return;
+          setButtonBusy(btn, true, "Activating…");
+          try {
+            await apiRequest("/api/v1/models/activate", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ model_id: mid }),
+            });
+            showToast(`Activated model ${mid}`, "good");
+            await loadLiveRuntimeDiagnostics();
+          } catch (err) {
+            showToast(err.message, "error");
+            setButtonBusy(btn, false);
+          }
+        });
+      };
+      bindAct("#live-act-risk-btn", "#live-risk-model-sel");
+      bindAct("#live-act-det-btn", "#live-det-model-sel");
+    } catch (err) {
+      if (badgeEl) badgeEl.textContent = "Unavailable";
+      bodyEl.innerHTML = `<p class="caption" style="margin:0">${esc(err.message || "Hardware & model probe unavailable.")}</p>`;
+    }
+  }
+  loadLiveRuntimeDiagnostics();
 
   const camRegList = root.querySelector("#cam-registry-list");
   let viewedCamera = null;

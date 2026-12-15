@@ -29,6 +29,7 @@ export function renderIntersection(root) {
     signal_groups: [],
   };
   let signalTimeline = [];
+  let signalRois = [];
 
   root.innerHTML = `
     ${pageHead(
@@ -95,9 +96,9 @@ export function renderIntersection(root) {
 
     ${disclosurePanel({
       id: "int-signal-disclosure",
-      title: "Signal Phase Configuration (Optional)",
-      subtitle: "Supply known controller timings or imported signal logs for stop-line screening. Visual ROI estimates are labeled as inferred.",
-      badge: "0 windows",
+      title: "Signal Phase & ROI Configuration (Optional)",
+      subtitle: "Supply known controller timings or optional signal-head ROI boxes for stop-line screening and intervention checks.",
+      badge: "0 windows · 0 ROIs",
       open: false,
       bodyHtml: `
         <div class="live-controls" style="gap:10px;margin-bottom:10px">
@@ -125,9 +126,51 @@ export function renderIntersection(root) {
           </div>
           <button type="button" class="btn btn-secondary btn-sm" id="sig-add-btn">Add Phase Window</button>
         </div>
-        <div id="sig-timeline-list" class="viol-list" style="max-height:240px">
+        <div id="sig-timeline-list" class="viol-list" style="max-height:200px;margin-bottom:12px">
           <p class="caption" style="margin:0">No manual signal phase windows configured yet. Run Intersection Diagnostics alone or add phase intervals above.</p>
-        </div>`,
+        </div>
+        <hr style="border:0;border-top:1px solid var(--border);margin:12px 0" />
+        <div class="live-controls" style="gap:10px;margin-bottom:10px">
+          <div class="live-field" style="min-width:95px">
+            <label for="sig-roi-group">ROI Group</label>
+            <input id="sig-roi-group" class="live-input" type="text" value="SG1" />
+          </div>
+          <div class="live-field" style="min-width:105px">
+            <label for="sig-roi-orient">Orientation</label>
+            <div class="select-wrap">
+              <select id="sig-roi-orient">
+                <option value="vertical">Vertical</option>
+                <option value="horizontal">Horizontal</option>
+              </select>
+            </div>
+          </div>
+          <div class="live-field" style="min-width:70px">
+            <label for="sig-roi-x1">x1 (px)</label>
+            <input id="sig-roi-x1" class="live-input num" type="number" min="0" value="40" />
+          </div>
+          <div class="live-field" style="min-width:70px">
+            <label for="sig-roi-y1">y1 (px)</label>
+            <input id="sig-roi-y1" class="live-input num" type="number" min="0" value="20" />
+          </div>
+          <div class="live-field" style="min-width:70px">
+            <label for="sig-roi-x2">x2 (px)</label>
+            <input id="sig-roi-x2" class="live-input num" type="number" min="1" value="80" />
+          </div>
+          <div class="live-field" style="min-width:70px">
+            <label for="sig-roi-y2">y2 (px)</label>
+            <input id="sig-roi-y2" class="live-input num" type="number" min="1" value="120" />
+          </div>
+          <div class="live-field" style="min-width:95px">
+            <label for="sig-delay-input">LPI / All-Red (s)</label>
+            <input id="sig-delay-input" class="live-input num" type="number" min="0.5" max="15" step="0.5" value="2.5" />
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" id="sig-roi-add-btn">Add Signal ROI</button>
+          <button type="button" class="btn btn-primary btn-sm" id="sig-roi-analyze-btn">Analyze ROI &amp; Intervention</button>
+        </div>
+        <div id="sig-roi-list" class="viol-list" style="max-height:160px;margin-bottom:8px">
+          <p class="caption" style="margin:0">No signal-head ROIs added. Add pixel coordinates [x1, y1, x2, y2] to extract a visual ROI timeline.</p>
+        </div>
+        <div id="sig-roi-result"></div>`,
     })}
 
     <div id="int-results-root">
@@ -147,6 +190,8 @@ export function renderIntersection(root) {
   keyboardPointer(canvas);
   const geomSummary = root.querySelector("#int-geom-summary");
   const sigListEl = root.querySelector("#sig-timeline-list");
+  const sigRoiListEl = root.querySelector("#sig-roi-list");
+  const sigRoiResultEl = root.querySelector("#sig-roi-result");
   const resultsEl = root.querySelector("#int-results-root");
 
   function showNote(msg, isWarn = false) {
@@ -280,35 +325,108 @@ export function renderIntersection(root) {
     });
   }
 
+  function _signalSourceLabel(sig) {
+    if (!sig) return "Not configured";
+    if (sig.measured_from_roi || sig.source_mode === "visual_roi_heuristic") {
+      return "Measured from Supplied ROI (Visual Heuristic)";
+    }
+    if (sig.source_mode === "visual_roi_detector") {
+      return "Measured from Visual ROI";
+    }
+    return String(sig.source_mode || "Manual Phase Config");
+  }
+
+  function renderSignalSummaryCard(sig, interv) {
+    if (!sig && !interv) return "";
+    const srcLabel = _signalSourceLabel(sig || { source_mode: interv?.signal_source });
+    const grpRows = Object.entries(sig?.signal_groups || {}).map(([sg, info]) => {
+      const dur = info.durations_s || {};
+      return `<tr>
+        <td class="strong">${esc(sg)}</td>
+        <td class="num">${esc(info.observations ?? 0)}</td>
+        <td class="num">${esc(dur.red ?? 0)}s / ${esc(dur.yellow ?? 0)}s / ${esc(dur.green ?? 0)}s</td>
+        <td class="num">${info.estimated_cycle_s != null ? `${esc(info.estimated_cycle_s)}s` : "—"}</td>
+      </tr>`;
+    }).join("");
+    const intervHtml = interv ? `
+      <div class="viol-row" style="margin-top:10px;cursor:default">
+        <div class="viol-row-top">
+          <span class="strong">Signal Intervention (${esc(interv.intervention || "all_red_or_lpi_delay")})</span>
+          ${pill("info", `Source: ${esc(interv.signal_source || "manual_phase_config")}`)}
+        </div>
+        <div class="viol-row-detail">
+          Events tested: <b>${esc(interv.events_tested ?? 0)}</b> · Mean risk cut: <b>${esc(interv.mean_risk_reduction_pts ?? 0)} pts</b>
+          · Fidelity: ${esc(interv.simulation_fidelity || "signal_phase_offset_proxy")}<br>
+          <span style="color:var(--muted)">${esc(interv.assumptions || "")}</span>
+        </div>
+      </div>` : "";
+    return `
+      <div style="margin-top:8px">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+          ${pill(sig?.measured_from_roi || sig?.source_mode === "visual_roi_heuristic" ? "info" : "good", srcLabel)}
+          <span class="caption" style="margin:0">${esc(sig?.provenance_note || "")}</span>
+        </div>
+        ${grpRows ? `<div class="table-wrap"><table class="data" aria-label="Measured signal group summary">
+          <thead><tr><th>Group</th><th class="num">Samples</th><th class="num">R / Y / G</th><th class="num">Est. Cycle</th></tr></thead>
+          <tbody>${grpRows}</tbody>
+        </table></div>` : ""}
+        ${intervHtml}
+      </div>`;
+  }
+
   function renderSignalList() {
     if (!sigListEl) return;
     const badgeEl = root.querySelector("#int-signal-disclosure .disclosure-badge");
-    if (!signalTimeline.length) {
-      if (badgeEl) badgeEl.textContent = "0 windows";
-      sigListEl.innerHTML = `<p class="caption" style="margin:0">No manual signal phase windows configured yet.</p>`;
-      return;
+    const windows = signalTimeline.length ? signalWindows(signalTimeline) : [];
+    if (badgeEl) {
+      badgeEl.textContent = `${windows.length} window${windows.length === 1 ? "" : "s"} · ${signalRois.length} ROI${signalRois.length === 1 ? "" : "s"}`;
     }
-    const windows = signalWindows(signalTimeline);
-    if (badgeEl) badgeEl.textContent = `${windows.length} window${windows.length === 1 ? "" : "s"}`;
-    sigListEl.innerHTML = windows.map((g, n) => `
-      <div class="viol-row" style="cursor:default">
-        <div class="viol-row-top">
-          <span class="strong">${esc(g.sg)} — ${esc(g.state.toUpperCase())}</span>
-          <div style="display:inline-flex;align-items:center;gap:6px">
-            ${pill(g.state === "red" ? "high" : g.state === "yellow" ? "medium" : "good", `${g.t0}s – ${g.t1}s`)}
-            <button type="button" class="btn btn-ghost btn-sm sig-del-btn" data-window="${n}" aria-label="Remove phase ${esc(g.sg)} ${esc(g.state)}">Remove</button>
+    if (!signalTimeline.length) {
+      sigListEl.innerHTML = `<p class="caption" style="margin:0">No manual signal phase windows configured yet.</p>`;
+    } else {
+      sigListEl.innerHTML = windows.map((g, n) => `
+        <div class="viol-row" style="cursor:default">
+          <div class="viol-row-top">
+            <span class="strong">${esc(g.sg)} — ${esc(g.state.toUpperCase())}</span>
+            <div style="display:inline-flex;align-items:center;gap:6px">
+              ${pill(g.state === "red" ? "high" : g.state === "yellow" ? "medium" : "good", `${g.t0}s – ${g.t1}s`)}
+              <button type="button" class="btn btn-ghost btn-sm sig-del-btn" data-window="${n}" aria-label="Remove phase ${esc(g.sg)} ${esc(g.state)}">Remove</button>
+            </div>
           </div>
         </div>
-      </div>
-    `).join("");
-    sigListEl.querySelectorAll(".sig-del-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const gone = new Set(windows[Number(btn.dataset.window)].items);
-        signalTimeline = signalTimeline.filter((o) => !gone.has(o));
-        renderSignalList();
-        showToast("Removed signal phase window.", "info");
+      `).join("");
+      sigListEl.querySelectorAll(".sig-del-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const gone = new Set(windows[Number(btn.dataset.window)].items);
+          signalTimeline = signalTimeline.filter((o) => !gone.has(o));
+          renderSignalList();
+          showToast("Removed signal phase window.", "info");
+        });
       });
-    });
+    }
+    if (sigRoiListEl) {
+      if (!signalRois.length) {
+        sigRoiListEl.innerHTML = `<p class="caption" style="margin:0">No signal-head ROIs added. Add pixel coordinates [x1, y1, x2, y2] to extract a visual ROI timeline.</p>`;
+      } else {
+        sigRoiListEl.innerHTML = signalRois.map((roi, idx) => `
+          <div class="viol-row" style="cursor:default">
+            <div class="viol-row-top">
+              <span class="strong">${esc(roi.signal_group)} (${esc(roi.orientation)})</span>
+              <div style="display:inline-flex;align-items:center;gap:6px">
+                ${pill("info", `[${roi.bbox.map((v) => esc(v)).join(", ")}]`)}
+                <button type="button" class="btn btn-ghost btn-sm sig-roi-del-btn" data-roi="${idx}">Remove</button>
+              </div>
+            </div>
+          </div>
+        `).join("");
+        sigRoiListEl.querySelectorAll(".sig-roi-del-btn").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            signalRois.splice(Number(btn.dataset.roi), 1);
+            renderSignalList();
+          });
+        });
+      }
+    }
   }
 
   function renderDiagnostics(diag) {
@@ -375,18 +493,20 @@ export function renderIntersection(root) {
       : `<p class="caption">No specific infrastructure or timing review triggered by this footage.</p>`;
 
     const sig = diag.signal_analysis;
-    const sigHtml = sig ? disclosurePanel({
+    const sigInterv = diag.signal_intervention;
+    const sigHtml = (sig || sigInterv) ? disclosurePanel({
       id: "int-signal-summary-disclosure",
-      title: "Signal Intelligence Summary",
-      subtitle: sig.provenance_note || "Signal evaluation",
-      badge: esc(sig.source_mode || "configured"),
+      title: "Signal Intelligence & Intervention Summary",
+      subtitle: sig?.provenance_note || "Signal evaluation",
+      badge: esc(_signalSourceLabel(sig || { source_mode: sigInterv?.signal_source })),
       open: false,
       bodyHtml: `
-        <div class="ssm-grid ssm-grid-3" style="margin-bottom:0">
-          <div class="ssm-card"><div class="ssm-lbl">Potential Red Crossings</div><div class="ssm-val">${sig.potential_red_light_entries ?? "not judged"}</div><div class="ssm-sub">Verify manually — non-enforcement</div></div>
-          <div class="ssm-card"><div class="ssm-lbl">Yellow Phase Entries</div><div class="ssm-val">${sig.yellow_phase_entries ?? "not judged"}</div><div class="ssm-sub">Dilemma-zone indicator</div></div>
-          <div class="ssm-card"><div class="ssm-lbl">Anomalies</div><div class="ssm-val">${(sig.anomalies || []).length}</div><div class="ssm-sub">Sequence transitions</div></div>
-        </div>`,
+        <div class="ssm-grid ssm-grid-3" style="margin-bottom:8px">
+          <div class="ssm-card"><div class="ssm-lbl">Potential Red Crossings</div><div class="ssm-val">${esc(sig?.potential_red_light_entries ?? "not judged")}</div><div class="ssm-sub">Verify manually — non-enforcement</div></div>
+          <div class="ssm-card"><div class="ssm-lbl">Yellow Phase Entries</div><div class="ssm-val">${esc(sig?.yellow_phase_entries ?? "not judged")}</div><div class="ssm-sub">Dilemma-zone indicator</div></div>
+          <div class="ssm-card"><div class="ssm-lbl">Anomalies</div><div class="ssm-val">${esc((sig?.anomalies || []).length)}</div><div class="ssm-sub">Sequence transitions</div></div>
+        </div>
+        ${renderSignalSummaryCard(sig, sigInterv)}`,
     }) : "";
 
     const secondaryDiagDisclosure = disclosurePanel({
@@ -570,6 +690,65 @@ export function renderIntersection(root) {
     renderSignalList();
   });
 
+  root.querySelector("#sig-roi-add-btn")?.addEventListener("click", () => {
+    const sg = root.querySelector("#sig-roi-group")?.value.trim() || "SG1";
+    const orientation = root.querySelector("#sig-roi-orient")?.value || "vertical";
+    const x1 = Number(root.querySelector("#sig-roi-x1")?.value ?? 0);
+    const y1 = Number(root.querySelector("#sig-roi-y1")?.value ?? 0);
+    const x2 = Number(root.querySelector("#sig-roi-x2")?.value ?? 0);
+    const y2 = Number(root.querySelector("#sig-roi-y2")?.value ?? 0);
+    if (![x1, y1, x2, y2].every(Number.isFinite) || x2 <= x1 + 8 || y2 <= y1 + 8) {
+      showNote("Signal ROI requires valid pixel bounds with x2 > x1 + 8 and y2 > y1 + 8.", true);
+      return;
+    }
+    signalRois.push({ signal_group: sg, orientation, bbox: [x1, y1, x2, y2] });
+    setDirty(true);
+    renderSignalList();
+  });
+
+  root.querySelector("#sig-roi-analyze-btn")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    const jid = jobSel?.value;
+    if (!jid) {
+      showNote("Select a completed video job first.", true);
+      return;
+    }
+    if (!signalRois.length && !signalTimeline.length) {
+      showNote("Add at least one signal-head ROI or manual phase window first.", true);
+      return;
+    }
+    const delayS = Number(root.querySelector("#sig-delay-input")?.value || 2.5);
+    setButtonBusy(btn, true, "Analyzing Signals…");
+    try {
+      const resp = await apiRequest("/api/v1/signals/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          job_id: jid,
+          intersection_id: currentCfg.id,
+          stop_lines: currentCfg.stop_lines || [],
+          signal_timeline: signalTimeline.length ? signalTimeline : undefined,
+          signal_rois: signalRois.length ? signalRois : undefined,
+          delay_s: Number.isFinite(delayS) && delayS > 0 ? delayS : 2.5,
+          evaluate_intervention: true,
+        }),
+      });
+      if (Array.isArray(resp.signal_timeline) && resp.signal_timeline.length && !signalTimeline.length) {
+        signalTimeline = resp.signal_timeline;
+        renderSignalList();
+      }
+      if (sigRoiResultEl) {
+        sigRoiResultEl.innerHTML = renderSignalSummaryCard(resp.signal_analysis, resp.signal_intervention);
+      }
+      showToast("Signal ROI & intervention analysis completed.", "good");
+    } catch (err) {
+      showNote(`Signal ROI analysis failed: ${err.message}`, true);
+      showToast(err.message, "error");
+    } finally {
+      setButtonBusy(btn, false);
+    }
+  });
+
   root.querySelector("#int-save-btn")?.addEventListener("click", async (e) => {
     const btn = e.currentTarget;
     currentCfg.name = nameInput?.value.trim() || currentCfg.id;
@@ -619,7 +798,10 @@ export function renderIntersection(root) {
           job_id: jid,
           speed_limit_kmh: Number(speedInput?.value || 50),
           signal_timeline: signalTimeline.length ? signalTimeline : null,
-          signal_source_mode: "manual_phase_config",
+          signal_rois: signalRois.length ? signalRois : null,
+          signal_delay_s: Number(root.querySelector("#sig-delay-input")?.value || 2.5),
+          evaluate_signal_intervention: Boolean(signalTimeline.length || signalRois.length),
+          signal_source_mode: signalRois.length && !signalTimeline.length ? "visual_roi_heuristic" : "manual_phase_config",
         }),
       });
       renderDiagnostics(resp.diagnostics);

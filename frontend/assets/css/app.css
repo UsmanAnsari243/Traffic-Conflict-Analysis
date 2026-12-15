@@ -1269,3 +1269,13 @@ details.disclosure-inline:not([open])::details-content {
   .panel { background: #fff !important; border: 1px solid #d1d5db !important; box-shadow: none !important; color: #1A1816 !important; margin-bottom: 14px !important; padding: 14px !important; }
   .print-header { display: block !important; }
 }
+
+/* Project Video view */
+.demo-video-panel { display: grid; gap: 18px; }
+.demo-frame { aspect-ratio: 16 / 9; background: var(--ink); border-radius: var(--r-sm); overflow: hidden; }
+.demo-frame video { display: block; width: 100%; height: 100%; object-fit: contain; background: var(--ink); }
+.demo-chapters { display: flex; flex-wrap: wrap; gap: 10px; }
+.demo-chapters .chip-btn { min-height: var(--target-min); padding: 0 16px; border: 1px solid var(--border-strong); background: var(--surface); color: var(--ink); border-radius: var(--r-pill); font: inherit; font-weight: 600; cursor: pointer; }
+.demo-chapters .chip-btn:hover { background: var(--accent-soft); }
+.demo-chapters .chip-btn:focus-visible, .demo-frame video:focus-visible { outline: 3px solid var(--accent-btn); outline-offset: 2px; }
+.demo-ts { color: var(--accent-text); font-variant-numeric: tabular-nums; margin-right: 6px; }

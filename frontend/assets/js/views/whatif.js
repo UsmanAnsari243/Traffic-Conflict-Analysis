@@ -1,7 +1,129 @@
 // What-if analysis view — would a small change have defused the conflict?
-import { whatifOf, scene, config, isRealVideoMode, overviewOf, notEvaluatedReason } from "../data.js";
+import { whatifOf, scene, config, isRealVideoMode, overviewOf, notEvaluatedReason, dataSource, state } from "../data.js";
 import { render, dumbbell, barList } from "../charts.js";
-import { pageHead, kpis, chartPanel, sectionHead, callout, esc, pill, meter, searchInput, enhanceTable, disclosurePanel } from "./ui.js";
+import { pageHead, kpis, chartPanel, sectionHead, callout, esc, pill, meter, searchInput, enhanceTable, disclosurePanel, apiRequest, setButtonBusy, showToast, upgradeAllControls } from "./ui.js";
+
+function _renderSignalInterventionResult(interv, sigAnalysis) {
+  if (!interv && !sigAnalysis) {
+    return `<p class="caption" style="margin:6px 0 0">Run an optional signal timing or ROI-measured phase offset check to estimate risk reduction.</p>`;
+  }
+  const src = String(interv?.signal_source || sigAnalysis?.source_mode || "manual_phase_config");
+  const isRoi = Boolean(sigAnalysis?.measured_from_roi) || src === "visual_roi_heuristic";
+  const badgeText = isRoi ? "Measured from Supplied ROI (Visual Heuristic)" : `Signal Source: ${src}`;
+  const groups = Object.entries(sigAnalysis?.signal_groups || {}).map(([sg, info]) => {
+    const d = info.durations_s || {};
+    return `${esc(sg)}: ${esc(info.observations ?? 0)} samples (R ${esc(d.red ?? 0)}s / Y ${esc(d.yellow ?? 0)}s / G ${esc(d.green ?? 0)}s)`;
+  }).join(" | ");
+  return `
+    <div class="viol-row" style="margin-top:8px;cursor:default">
+      <div class="viol-row-top">
+        <span class="strong">${esc(interv?.intervention || "Signal Phase Offset")}</span>
+        ${pill("info", badgeText)}
+      </div>
+      <div class="viol-row-detail">
+        Events tested: <b>${esc(interv?.events_tested ?? 0)}</b> · Mean risk cut: <b>${esc(interv?.mean_risk_reduction_pts ?? 0)} pts</b>
+        · Fidelity: ${esc(interv?.simulation_fidelity || "signal_phase_offset_proxy")}
+        ${groups ? `<br><span>Timeline: ${groups}</span>` : ""}
+        ${interv?.assumptions ? `<br><span style="color:var(--muted)">${esc(interv.assumptions)}</span>` : ""}
+      </div>
+    </div>`;
+}
+
+function _buildSignalDisclosure(rawReport) {
+  const existingInterv = rawReport?.signal_intervention || null;
+  const existingSig = rawReport?.signal_analysis || null;
+  const srcLabel = existingSig?.measured_from_roi || existingInterv?.signal_source === "visual_roi_heuristic"
+    ? "Measured from Supplied ROI"
+    : (existingInterv?.signal_source || "Optional");
+  return disclosurePanel({
+    id: "whatif-signal-disclosure",
+    title: "Signal Timing & ROI Intervention (Advanced)",
+    subtitle: "Test an All-Red / Leading Pedestrian Interval (LPI) clearance delay using manual phase assumptions or a supplied signal-head ROI.",
+    badge: esc(srcLabel),
+    open: false,
+    bodyHtml: `
+      <div class="live-controls" style="gap:10px;margin-bottom:8px">
+        <div class="live-field" style="min-width:140px">
+          <label for="wf-sig-source">Signal Source</label>
+          <div class="select-wrap">
+            <select id="wf-sig-source">
+              <option value="manual_phase_config">Manual Phase Config</option>
+              <option value="visual_roi_heuristic">Supplied Signal ROI (Visual Heuristic)</option>
+            </select>
+          </div>
+        </div>
+        <div class="live-field" style="min-width:100px">
+          <label for="wf-sig-delay">Delay Offset (s)</label>
+          <input id="wf-sig-delay" class="live-input num" type="number" min="0.5" max="15" step="0.5" value="2.5" />
+        </div>
+        <div class="live-field" style="min-width:140px">
+          <label for="wf-sig-roi-box">Optional ROI [x1,y1,x2,y2]</label>
+          <input id="wf-sig-roi-box" class="live-input" type="text" placeholder="e.g. 40,20,80,120" />
+        </div>
+        <div class="live-field" style="min-width:105px">
+          <label for="wf-sig-roi-orient">ROI Orientation</label>
+          <div class="select-wrap">
+            <select id="wf-sig-roi-orient">
+              <option value="vertical">Vertical</option>
+              <option value="horizontal">Horizontal</option>
+            </select>
+          </div>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" id="wf-sig-eval-btn">Evaluate Signal Intervention</button>
+      </div>
+      <div id="wf-sig-result">${_renderSignalInterventionResult(existingInterv, existingSig)}</div>`,
+  });
+}
+
+function _bindSignalDisclosure(root, jobId) {
+  upgradeAllControls(root);
+  const btn = root.querySelector("#wf-sig-eval-btn");
+  const outEl = root.querySelector("#wf-sig-result");
+  const badgeEl = root.querySelector("#whatif-signal-disclosure .disclosure-badge");
+  btn?.addEventListener("click", async () => {
+    if (!jobId) {
+      showToast("Analyze a real video job first to evaluate signal interventions.", "warn");
+      return;
+    }
+    const srcSel = root.querySelector("#wf-sig-source")?.value || "manual_phase_config";
+    const delayS = Number(root.querySelector("#wf-sig-delay")?.value || 2.5);
+    const roiText = String(root.querySelector("#wf-sig-roi-box")?.value || "").trim();
+    const orient = root.querySelector("#wf-sig-roi-orient")?.value || "vertical";
+    let signalRois = null;
+    if (roiText) {
+      const nums = roiText.split(",").map((s) => Number(s.trim())).filter(Number.isFinite);
+      if (nums.length !== 4 || nums[2] <= nums[0] + 8 || nums[3] <= nums[1] + 8) {
+        showToast("ROI must be 4 pixel numbers: x1,y1,x2,y2 with x2 > x1 + 8 and y2 > y1 + 8.", "warn");
+        return;
+      }
+      signalRois = [{ signal_group: "SG1", bbox: nums, orientation: orient }];
+    }
+    setButtonBusy(btn, true, "Evaluating…");
+    try {
+      const resp = await apiRequest("/api/v1/signals/intervention", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          job_id: jobId,
+          delay_s: Number.isFinite(delayS) && delayS > 0 ? delayS : 2.5,
+          signal_source: signalRois ? "visual_roi_heuristic" : srcSel,
+          signal_rois: signalRois,
+        }),
+      });
+      if (outEl) outEl.innerHTML = _renderSignalInterventionResult(resp.signal_intervention, resp.signal_analysis);
+      if (badgeEl) {
+        const isRoi = Boolean(resp.signal_analysis?.measured_from_roi) || resp.signal_intervention?.signal_source === "visual_roi_heuristic";
+        badgeEl.textContent = isRoi ? "Measured from Supplied ROI" : String(resp.signal_intervention?.signal_source || srcSel);
+      }
+      showToast("Signal intervention evaluation updated.", "good");
+    } catch (err) {
+      if (outEl) outEl.innerHTML = `<p class="caption" style="color:var(--high)">${esc(err.message)}</p>`;
+      showToast(err.message, "error");
+    } finally {
+      setButtonBusy(btn, false);
+    }
+  });
+}
 
 export function renderWhatif(root) {
   const w = whatifOf();
@@ -10,6 +132,8 @@ export function renderWhatif(root) {
   const label = sc ? sc.label : "";
   const cuts = config().level_cuts || { medium: 30, high: 60 };
   const sub = `${esc(label)} — replayed 20% slower or yielded 1 s later to measure conflict mitigation`;
+  const activeJobId = isRealVideoMode() ? (dataSource().job_id || sc?.job_id || "") : "";
+  const rawReport = state.activeVideoReport || null;
 
   if (!sc) {
     root.innerHTML =
@@ -28,13 +152,17 @@ export function renderWhatif(root) {
         pageHead("What-If Mitigations", sub) +
         callout(notEvaluatedReason()
           ? `<b>This clip was not evaluated.</b> ${esc(notEvaluatedReason())}`
-          : "<b>No counterfactuals (0 conflicts flagged):</b> no assessed moment reached the conflict risk alert threshold.");
+          : "<b>No counterfactuals (0 conflicts flagged):</b> no assessed moment reached the conflict risk alert threshold.") +
+        (activeJobId ? _buildSignalDisclosure(rawReport) : "");
+      if (activeJobId) _bindSignalDisclosure(root, activeJobId);
       return;
     }
     root.innerHTML = pageHead("What-If Mitigations", sub) +
       `<div class="empty" role="status"><p style="font-weight:600;color:var(--ink);margin:0 0 6px">No what-if counterfactuals recorded for this video.</p>
        <p style="margin:0 0 14px">No conflict event in this clip required counterfactual mitigation rows.</p>
-       <a class="btn btn-secondary btn-sm" href="#/playground">Explore in Risk Calculator</a></div>`;
+       <a class="btn btn-secondary btn-sm" href="#/playground">Explore in Risk Calculator</a></div>` +
+      (activeJobId ? _buildSignalDisclosure(rawReport) : "");
+    if (activeJobId) _bindSignalDisclosure(root, activeJobId);
     return;
   }
 
@@ -112,9 +240,11 @@ export function renderWhatif(root) {
     });
   }
 
+  const sigDisclosure = _buildSignalDisclosure(rawReport);
+
   root.innerHTML =
     pageHead("What-If Mitigations", sub) + kpis(kpiItems, 0) +
-    `<div class="grid c32">${dumb.html}${by.html}</div>` + table + minCut;
+    `<div class="grid c32">${dumb.html}${by.html}</div>` + table + minCut + sigDisclosure;
 
   dumb.mount(root, render);
   by.mount(root, render);
@@ -122,4 +252,5 @@ export function renderWhatif(root) {
   const minTbl = root.querySelector("#whatif-min-table");
   if (minTbl) enhanceTable(minTbl);
   if (allTbl) enhanceTable(allTbl, { search: root.querySelector('#whatif-all-sec input[type="search"]') });
+  _bindSignalDisclosure(root, activeJobId);
 }

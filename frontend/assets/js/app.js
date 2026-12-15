@@ -24,6 +24,7 @@ import { renderIntersection } from "./views/intersection.js";
 import { renderOperations } from "./views/operations.js";
 import { renderPlayground } from "./views/playground.js";
 import { renderUpload } from "./views/upload.js";
+import { renderDemo } from "./views/demo.js";
 import { renderLive, stopLiveStream } from "./views/live.js";
 import { upgradeAllControls, pill, esc, cleanDisplayName } from "./views/ui.js";
 
@@ -52,6 +53,7 @@ const VIEWS = [
   { id: "whatif", label: "What-If Mitigations", shortLabel: "What-If", group: "Diagnostics", icon: "whatif", render: renderWhatif, sceneScoped: true, inToolsMenu: true },
   { id: "playground", label: "Risk Calculator", shortLabel: "Risk Calculator", group: "Diagnostics", icon: "playground", render: renderPlayground, sceneScoped: false, inToolsMenu: true },
   { id: "evidence", label: "Models & Compute", shortLabel: "Models", group: "Operations", icon: "evidence", render: renderEvidence, sceneScoped: false, inTopNav: true },
+  { id: "demo", label: "Project Video", shortLabel: "Project Video", group: "Diagnostics", icon: "live", render: renderDemo, sceneScoped: false, inToolsMenu: true },
   { id: "upload", label: "Video Analysis", shortLabel: "Analyze Video", group: "Monitor", icon: "upload", render: renderUpload, sceneScoped: false, inToolsMenu: false },
 ];
 

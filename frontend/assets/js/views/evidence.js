@@ -238,41 +238,80 @@ export function renderEvidence(root) {
         apiRequest("/api/v1/models"),
       ]);
       const hw = hwR.hardware || {};
+      const acc = hw.accelerator || {};
+      const accelName = String(acc.accelerator || (hw.cuda_available ? "cuda" : hw.mps_available ? "mps" : "cpu")).toUpperCase();
+      const gpuTier = String(hw.gpu_tier || acc.tier || (hw.cuda_available ? "cuda" : "cpu")).toUpperCase();
+      const vramVal = hw.vram_gb ?? acc.vram_gb;
+      const vramLabel = vramVal != null && Number(vramVal) > 0 ? `${vramVal} GB VRAM` : "No dedicated VRAM";
+      const precision = String(hw.precision || acc.precision || "float32");
+      const ortProvider = String(hw.preferred_ort_provider || acc.onnxruntime?.preferred_provider || "CPUExecutionProvider");
       const prof = hwR.active_profile || {};
       const mods = modR.models || [];
-      const hwBadge = hw.cuda_available ? `${hw.gpu_name || "CUDA GPU"}` : "CPU-Only · Colab Optional";
+      const riskMods = mods.filter((m) => m.model_type === "risk");
+      const detMods = mods.filter((m) => m.model_type === "detector");
+      const hwBadge = hw.cuda_available
+        ? `${hw.gpu_name || "CUDA GPU"} · ${gpuTier} · ${precision}`
+        : hw.mps_available
+          ? `Apple MPS · ${precision}`
+          : `CPU · ${ortProvider}`;
       const hwGridHtml = `
         <div class="diag-grid" style="margin-bottom:14px">
+          <div class="diag-card"><div class="diag-lbl">Runtime Accelerator</div><div class="diag-val">${esc(accelName)} (${esc(gpuTier)})</div><div class="diag-sub">${esc(vramLabel)} | Precision: ${esc(precision)}</div></div>
+          <div class="diag-card"><div class="diag-lbl">ONNX Runtime Provider</div><div class="diag-val">${esc(ortProvider)}</div><div class="diag-sub">${esc((hw.onnxruntime_providers || []).join(", ") || "CPU fallback")}</div></div>
           <div class="diag-card"><div class="diag-lbl">CPU / Threads</div><div class="diag-val">${esc(hw.cpu_logical ?? "—")} logical</div><div class="diag-sub">${esc(hw.processor || "CPU")}</div></div>
           <div class="diag-card"><div class="diag-lbl">System Memory</div><div class="diag-val num">${esc(hw.ram_total_gb ?? "—")} GB</div><div class="diag-sub">${esc(hw.ram_available_gb ?? "—")} GB free | Disk ${esc(hw.disk_free_gb ?? "—")} GB</div></div>
-          <div class="diag-card"><div class="diag-lbl">CUDA GPU</div><div class="diag-val">${hw.cuda_available ? esc(hw.gpu_name) : "None (CPU-Only)"}</div><div class="diag-sub">${hw.cuda_available ? `${hw.vram_gb} GB VRAM` : "Lightweight/Balanced recommended"}</div></div>
+          <div class="diag-card"><div class="diag-lbl">CUDA / MPS Device</div><div class="diag-val">${hw.cuda_available ? esc(hw.gpu_name || "CUDA") : hw.mps_available ? "Apple Silicon MPS" : "None (CPU-Only)"}</div><div class="diag-sub">${hw.cuda_available ? esc(`${vramLabel} (${hw.device || "cuda:0"})`) : "Lightweight/Balanced recommended"}</div></div>
           <div class="diag-card"><div class="diag-lbl">Active Profile</div><div class="diag-val">${esc(prof.name || "Balanced")}</div><div class="diag-sub">imgsz=${esc(prof.imgsz ?? "—")} | stride=${esc(prof.frame_stride ?? "—")}</div></div>
           <div class="diag-card"><div class="diag-lbl">Colab Offload</div><div class="diag-val">Optional</div><div class="diag-sub"><button type="button" class="btn btn-secondary btn-sm" id="colab-bundle-btn">Prepare Colab Job Spec</button></div></div>
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:end;margin-bottom:10px">
+          <div style="min-width:180px;flex:1">
+            <label for="ev-risk-select" style="display:block;font-size:12px;color:var(--muted);margin-bottom:4px">Risk Model (.pt / .joblib)</label>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <select id="ev-risk-select" class="live-input" aria-label="Select risk model" style="flex:1;min-width:140px">
+                ${riskMods.map((m) => `<option value="${esc(m.model_id)}"${m.is_active ? " selected" : ""}>${esc(m.model_id)} (${esc(m.backend)})</option>`).join("") || `<option value="">None registered</option>`}
+              </select>
+              <button type="button" class="btn btn-secondary btn-sm" id="ev-risk-act-btn"${riskMods.length ? "" : " disabled"}>Activate</button>
+            </div>
+          </div>
+          <div style="min-width:180px;flex:1">
+            <label for="ev-det-select" style="display:block;font-size:12px;color:var(--muted);margin-bottom:4px">Detector Model (.pt / .onnx)</label>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <select id="ev-det-select" class="live-input" aria-label="Select detector model" style="flex:1;min-width:140px">
+                ${detMods.map((m) => `<option value="${esc(m.model_id)}"${m.is_active ? " selected" : ""}>${esc(m.model_id)} (${esc(m.backend)})</option>`).join("") || `<option value="">None registered</option>`}
+              </select>
+              <button type="button" class="btn btn-secondary btn-sm" id="ev-det-act-btn"${detMods.length ? "" : " disabled"}>Activate</button>
+            </div>
+          </div>
         </div>
         <div id="colab-bundle-msg" class="caption" role="status" style="margin-bottom:4px"></div>`;
 
       slot.innerHTML = `
         <div class="table-wrap" style="margin-bottom:16px"><table class="data" aria-label="Registered machine learning and detector models">
-          <thead><tr><th>Model ID</th><th>Type</th><th>Version</th><th>Backend</th><th>Provenance</th><th>Status</th><th>SHA-256</th><th>Action</th></tr></thead>
+          <thead><tr><th>Model ID</th><th>Type</th><th>Format</th><th>Version</th><th>Backend</th><th>Provenance</th><th>Status</th><th>SHA-256</th><th>Action</th></tr></thead>
           <tbody>
-            ${mods.map((m) => `
+            ${mods.map((m) => {
+              const pStr = String(m.path || "");
+              const ext = pStr.includes(".") ? `.${pStr.split(".").pop().toLowerCase()}` : String(m.backend || "—");
+              return `
               <tr>
                 <td class="strong">${esc(m.model_id)}</td>
                 <td>${esc(m.model_type)}</td>
+                <td class="num">${esc(ext)}</td>
                 <td class="num">${esc(m.version)}</td>
                 <td>${esc(m.backend)}</td>
                 <td>${esc(m.provenance)}</td>
                 <td>${pill(m.is_active ? "good" : "info", m.is_active ? "ACTIVE" : "Registered")}</td>
                 <td class="num">${esc(String(m.sha256 || "").slice(0, 12))}</td>
                 <td>${m.is_active ? "—" : `<button type="button" class="btn btn-secondary btn-sm model-act-btn" data-id="${esc(m.model_id)}">Activate</button>`}</td>
-              </tr>
-            `).join("") || `<tr><td colspan="8">No registered models.</td></tr>`}
+              </tr>`;
+            }).join("") || `<tr><td colspan="9">No registered models.</td></tr>`}
           </tbody>
         </table></div>
         ${disclosurePanel({
           id: "colab-offload-disclosure",
-          title: "Hardware Probe & Colab GPU Offload",
-          subtitle: "Inspect local CPU/RAM/GPU capabilities and prepare a resumable Colab job manifest.",
+          title: "Hardware Probe, Model Selector & Colab GPU Offload",
+          subtitle: "Inspect accelerator tier, precision, ONNX Runtime provider, switch .pt/.joblib models, or prepare a Colab job manifest.",
           badge: esc(hwBadge),
           open: false,
           cls: "colab-offload-panel",
@@ -317,6 +356,30 @@ export function renderEvidence(root) {
           }
         });
       });
+
+      const bindSelectAct = (btnSel, selEl) => {
+        const btn = slot.querySelector(btnSel);
+        const sel = slot.querySelector(selEl);
+        btn?.addEventListener("click", async () => {
+          const mid = sel?.value;
+          if (!mid) return;
+          setButtonBusy(btn, true, "Activating…");
+          try {
+            await apiRequest("/api/v1/models/activate", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ model_id: mid }),
+            });
+            showToast(`Activated model ${mid}`, "good");
+            await loadComputeAndRegistry();
+          } catch (err) {
+            showToast(err.message, "error");
+            setButtonBusy(btn, false);
+          }
+        });
+      };
+      bindSelectAct("#ev-risk-act-btn", "#ev-risk-select");
+      bindSelectAct("#ev-det-act-btn", "#ev-det-select");
     } catch (err) {
       slot.innerHTML = `<div class="empty" style="padding:18px;text-align:left">
         <p style="margin:0 0 4px;font-weight:600;color:var(--ink)">Hardware &amp; Registry Probe Unavailable</p>
