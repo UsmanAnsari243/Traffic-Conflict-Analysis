@@ -1,13 +1,19 @@
 """Tests for SQLite persistence, SSRF/CORS/Auth/RateLimit security, hardware probes & model registry."""
 from pathlib import Path
-import time
 
 import pandas as pd
 import pytest
 
 from traffic_conflict.compute.hardware import detect_hardware, resolve_compute_profile
-from traffic_conflict.models.registry import activate_model, list_registered_models, register_model
-from traffic_conflict.risk.annotations import audit_trajectory_quality, load_conflict_annotations
+from traffic_conflict.models.registry import (
+    activate_model,
+    list_registered_models,
+    register_model,
+)
+from traffic_conflict.risk.annotations import (
+    audit_trajectory_quality,
+    load_conflict_annotations,
+)
 from traffic_conflict.server.security import (
     SlidingWindowRateLimiter,
     allowed_cors_origin,
@@ -23,10 +29,10 @@ from traffic_conflict.storage.db import (
     get_intersection,
     get_job,
     get_report,
+    save_report,
     upsert_camera,
     upsert_intersection,
     upsert_job,
-    save_report,
     verify_integrity,
 )
 
@@ -47,7 +53,7 @@ def test_sqlite_persistence_migrations_and_backup(tmp_path):
     assert cam["allow_private_network"] is True
     assert get_camera("cam_1", db_path=db)["name"] == "North Gate"
 
-    site = upsert_intersection({"id": "int_1", "name": "Main St & 5th", "stop_lines": [{"name": "NB", "p1": [0, -5], "p2": [4, -5]}]}, db_path=db)
+    upsert_intersection({"id": "int_1", "name": "Main St & 5th", "stop_lines": [{"name": "NB", "p1": [0, -5], "p2": [4, -5]}]}, db_path=db)
     assert len(get_intersection("int_1", db_path=db)["stop_lines"]) == 1
 
     bak = backup_database(tmp_path / "bak.sqlite", db_path=db)
@@ -140,6 +146,7 @@ def test_annotation_schema_and_quality_audit(tmp_path):
 
 def test_concurrent_job_upserts_do_not_collide(tmp_path):
     import threading
+
     from traffic_conflict.storage.db import get_job, upsert_job
 
     db = tmp_path / "jobs.sqlite"
@@ -150,7 +157,7 @@ def test_concurrent_job_upserts_do_not_collide(tmp_path):
         barrier.wait()
         try:
             upsert_job(job_id, {"status": "processing", "progress": 5}, db_path=db)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             errors.append(exc)
 
     for n in range(30):

@@ -9,11 +9,9 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
-import os
 import socketserver
 import threading
 import uuid
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import cv2
@@ -25,8 +23,6 @@ import scripts.run_video as run_video_cli
 from traffic_conflict.counterfactual.interventions import slow_down
 from traffic_conflict.metrics.ttc import psd_2d, psd_emergency_2d
 from traffic_conflict.models.registry import (
-    MODELS_ROOT,
-    activate_model,
     list_registered_models,
     register_model,
     sync_local_models,
@@ -36,22 +32,31 @@ from traffic_conflict.pipeline.camera_manager import CameraSession
 from traffic_conflict.risk.evt import (
     COMFORTABLE_DECEL_MPS2,
     EMERGENCY_DECEL_MPS2,
-    enrich_safety_indicators,
     evt_safety_summary,
 )
 from traffic_conflict.server import api_server
 from traffic_conflict.server.routes_platform import handle_v1_post
 from traffic_conflict.server.security import validate_stream_url
-from traffic_conflict.storage.db import get_camera, save_report, transaction, upsert_camera
-from traffic_conflict.tracking.tracker import _densify_strided_tracks, deduplicate_overlapping_tracks
+from traffic_conflict.storage.db import (
+    get_camera,
+    save_report,
+    transaction,
+    upsert_camera,
+)
+from traffic_conflict.tracking.tracker import (
+    _densify_strided_tracks,
+    deduplicate_overlapping_tracks,
+)
 from traffic_conflict.trajectory.calibration import (
     calibrate_camera_from_tracks,
     evaluate_calibration_quality,
     fit_homography,
 )
 from traffic_conflict.trajectory.motion import EGO_TRACK_ID
-from traffic_conflict.trajectory.uncertainty import VEHICLE_LENGTH_PRIOR_M, apparent_size_depth_and_sigma
-
+from traffic_conflict.trajectory.uncertainty import (
+    VEHICLE_LENGTH_PRIOR_M,
+    apparent_size_depth_and_sigma,
+)
 
 # ==============================================================================
 # 1. CLI (scripts/run_video.py)

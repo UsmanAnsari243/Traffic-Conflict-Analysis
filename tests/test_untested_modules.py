@@ -1,9 +1,7 @@
 """Small checks for modules and scripts that had no test."""
 import py_compile
 from pathlib import Path
-from types import SimpleNamespace
 
-import numpy as np
 import pandas as pd
 import pytest
 

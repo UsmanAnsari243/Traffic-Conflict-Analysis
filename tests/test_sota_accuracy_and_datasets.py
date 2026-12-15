@@ -92,6 +92,7 @@ def test_rts_kalman_smoother_suppresses_isolated_horizon_spike():
 
 def test_cockpit_accessory_purged_while_real_moving_and_parked_kept():
     from unittest.mock import patch
+
     from traffic_conflict.trajectory.calibration import default_homography
     from traffic_conflict.trajectory.motion import EGO_TRACK_ID, tracks_to_trajectories
 
@@ -157,8 +158,9 @@ def test_kinematic_adjust_suppresses_weak_obb_only_parallel_lane_false_positive(
 
 def test_coco_traffic_all_preset_and_roco_adapter(tmp_path):
     import cv2
-    import yaml
     import train_detector as td
+    import yaml
+
     from traffic_conflict.trajectory.benchmark_adapter import adapt_roco
 
     cfg_data = td.load_detector_dataset_cfg()

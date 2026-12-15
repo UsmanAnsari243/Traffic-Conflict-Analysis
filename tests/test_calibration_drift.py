@@ -3,7 +3,10 @@
 import cv2
 import numpy as np
 
-from traffic_conflict.trajectory.calibration import DriftMonitor, detect_calibration_drift
+from traffic_conflict.trajectory.calibration import (
+    DriftMonitor,
+    detect_calibration_drift,
+)
 
 H_PX, W = 360, 480
 

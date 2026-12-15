@@ -113,6 +113,6 @@ def test_the_id_check_alone_stops_a_path_that_would_otherwise_look_like_an_analy
     monkeypatch.setattr(retention, "_JOB_ID", __import__("re").compile(".*"))
     try:
         retention.delete_analysis(root, "..", db_path=dbp)
-    except Exception:
+    except Exception:  # noqa: BLE001, S110
         pass
     assert not (root / "report.json").is_file()

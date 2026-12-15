@@ -46,7 +46,7 @@ def test_retime_unwraps_heading_across_pi():
     from traffic_conflict.counterfactual.interventions import _retime
     tr = _traj(n=20)
     tr["heading"] = np.r_[np.full(10, np.pi - 0.05), np.full(10, -np.pi + 0.05)]
-    out_traj, _, retimed, _ = _retime(tr, track_id=1, t0=0.5, tau_of_t=lambda t: t - 0.15)
+    _, _, retimed, _ = _retime(tr, track_id=1, t0=0.5, tau_of_t=lambda t: t - 0.15)
     # Interpolating across +3.09 to -3.09 must stay near +-pi, NOT jump through 0
     assert np.all(np.abs(retimed["heading"]) > 2.5)
 

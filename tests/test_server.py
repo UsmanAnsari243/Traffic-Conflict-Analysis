@@ -1,14 +1,15 @@
 """Unit tests for the video upload and AI analysis API server."""
 import urllib.parse
 from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
 
 from traffic_conflict.server.api_server import (
+    REPORTS,
     _build_report_dict,
     generate_markdown_report,
-    REPORTS,
 )
 from traffic_conflict.trajectory.calibration import default_homography
 
@@ -69,6 +70,7 @@ def test_report_rating_uses_shared_tiers():
 def _handler(path="/", headers=None):
     import io
     from unittest.mock import MagicMock
+
     from traffic_conflict.server.api_server import TrafficApiHandler
     h = TrafficApiHandler.__new__(TrafficApiHandler)
     h.path = path
@@ -137,13 +139,13 @@ def test_kinematic_gate():
     inf = np.inf
     f = pd.DataFrame([
         # parked next to parked: model says 70 -> impossible
-        dict(distance=3.0, closing_speed=0.0, ttc_2d=inf, miss_distance=3.0, speed_a=0.0, speed_b=0.0),
+        {"distance": 3.0, "closing_speed": 0.0, "ttc_2d": inf, "miss_distance": 3.0, "speed_a": 0.0, "speed_b": 0.0},
         # adjacent-lane overtake: closing but will clear by 4.5 m -> capped below medium
-        dict(distance=12.0, closing_speed=3.0, ttc_2d=inf, miss_distance=4.5, speed_a=10.0, speed_b=13.0),
+        {"distance": 12.0, "closing_speed": 3.0, "ttc_2d": inf, "miss_distance": 4.5, "speed_a": 10.0, "speed_b": 13.0},
         # car pulling out across the path: model missed it, TTC 1.0 s -> floored to high
-        dict(distance=8.0, closing_speed=8.0, ttc_2d=1.0, miss_distance=0.5, speed_a=8.0, speed_b=2.0),
+        {"distance": 8.0, "closing_speed": 8.0, "ttc_2d": 1.0, "miss_distance": 0.5, "speed_a": 8.0, "speed_b": 2.0},
         # ordinary risky following, untouched
-        dict(distance=10.0, closing_speed=2.0, ttc_2d=4.0, miss_distance=0.2, speed_a=12.0, speed_b=10.0),
+        {"distance": 10.0, "closing_speed": 2.0, "ttc_2d": 4.0, "miss_distance": 0.2, "speed_a": 12.0, "speed_b": 10.0},
     ])
     r = kinematic_adjust(f, [70.0, 65.0, 5.0, 42.0])
     assert r[0] == 0.0
@@ -155,8 +157,8 @@ def test_kinematic_gate():
 def test_fast_close_pass_is_flagged():
     """Oncoming car passing 3.6 m (centre to centre) away at 150 km/h closing: no collision course, still a near miss."""
     from traffic_conflict.risk.scorer import kinematic_adjust
-    f = pd.DataFrame([dict(distance=18.0, closing_speed=42.0, ttc_2d=np.inf, miss_distance=3.6, t_closest=0.42,
-                           speed_a=6.0, speed_b=45.0)])
+    f = pd.DataFrame([{"distance": 18.0, "closing_speed": 42.0, "ttc_2d": np.inf, "miss_distance": 3.6, "t_closest": 0.42,
+                           "speed_a": 6.0, "speed_b": 45.0}])
     assert kinematic_adjust(f, [4.6])[0] >= 30
 
 
@@ -174,6 +176,7 @@ def test_api_upload_deduplicates_and_blocks_annotated(tmp_path, monkeypatch):
     import io
     import json
     from unittest.mock import MagicMock
+
     from traffic_conflict.server import api_server
     from traffic_conflict.server.api_server import TrafficApiHandler
 
@@ -211,6 +214,7 @@ def test_api_upload_multipart(tmp_path, monkeypatch):
     import io
     import json
     from unittest.mock import MagicMock
+
     from traffic_conflict.server import api_server
     from traffic_conflict.server.api_server import TrafficApiHandler
 
@@ -284,6 +288,7 @@ def test_api_export_report_endpoints():
     import io
     import json
     from unittest.mock import MagicMock
+
     from traffic_conflict.server.api_server import TrafficApiHandler
 
     test_id = "test_export_job"
@@ -329,6 +334,7 @@ def test_api_export_report_endpoints():
 
 def test_render_video_multi_vehicle_hud(tmp_path):
     import cv2
+
     from traffic_conflict.utils.visualization import render_video
 
     video_p = tmp_path / "render_src.mp4"
@@ -358,8 +364,10 @@ def test_render_video_multi_vehicle_hud(tmp_path):
 
 def test_empty_detections_on_blank_video_report_zero_vehicles(tmp_path, monkeypatch):
     """A video with 0 YOLO detections must report 0 vehicles/conflicts rather than inventing dummy boxes."""
-    import cv2
     from unittest.mock import MagicMock, patch
+
+    import cv2
+
     from traffic_conflict.server import api_server
 
     monkeypatch.setattr(api_server, "ROOT", tmp_path)
@@ -411,9 +419,8 @@ def test_empty_detections_on_blank_video_report_zero_vehicles(tmp_path, monkeypa
 def test_api_predict_and_disk_report_persistence(tmp_path, monkeypatch):
     import io
     import json
-    from unittest.mock import MagicMock
+
     from traffic_conflict.server import api_server
-    from traffic_conflict.server.api_server import TrafficApiHandler
 
     # 1. Test POST /api/predict
     body = json.dumps({
@@ -448,6 +455,7 @@ def test_streaming_multipart_upload_large_and_jobs_endpoint(tmp_path, monkeypatc
     import io
     import json
     from unittest.mock import MagicMock
+
     from traffic_conflict.server import api_server
     from traffic_conflict.server.api_server import TrafficApiHandler
 
@@ -462,7 +470,7 @@ def test_streaming_multipart_upload_large_and_jobs_endpoint(tmp_path, monkeypatc
         f"--{boundary}\r\n"
         'Content-Disposition: form-data; name="video"; filename="dashcam clip.mp4"\r\n'
         "Content-Type: video/mp4\r\n\r\n"
-    ).encode("utf-8") + binary_payload + f"\r\n--{boundary}--\r\n".encode("utf-8")
+    ).encode() + binary_payload + f"\r\n--{boundary}--\r\n".encode()
 
     handler = TrafficApiHandler.__new__(TrafficApiHandler)
     handler.headers = {
@@ -501,6 +509,7 @@ def test_upload_enforces_max_upload_bytes_413_and_cleans_part(tmp_path, monkeypa
     import io
     import json
     from unittest.mock import MagicMock
+
     from traffic_conflict.server import api_server
     from traffic_conflict.server.api_server import TrafficApiHandler
 
@@ -555,6 +564,7 @@ def test_upload_enforces_max_upload_bytes_413_and_cleans_part(tmp_path, monkeypa
 def test_calibrate_preview_perspective_projection_and_validation():
     import io
     import json
+
     from traffic_conflict.trajectory.calibration import fit_homography, pixels_to_metres
 
     # Trapezoidal perspective view (horizon narrowing at top)
@@ -614,6 +624,7 @@ def test_calibrate_preview_perspective_projection_and_validation():
 def test_reanalyze_analytics_updates_report_fast(tmp_path, monkeypatch):
     import io
     import json
+
     from traffic_conflict.server import api_server
 
     monkeypatch.setattr(api_server, "ROOT", tmp_path)
@@ -702,6 +713,7 @@ def test_predict_sandbox_extended_ssm_and_override_fields():
 def test_bounded_executor_fifo_and_disk_pruning(tmp_path, monkeypatch):
     import os
     import time
+
     from traffic_conflict.server import api_server
 
     monkeypatch.setattr(api_server, "ROOT", tmp_path)
@@ -813,9 +825,11 @@ def test_short_spike_shap_parity_traffic_analytics_and_markdown():
 
 
 def test_live_endpoints_telemetry_stream_security_and_stop(tmp_path, monkeypatch):
-    import cv2
     import json
     from unittest.mock import MagicMock, patch
+
+    import cv2
+
     from traffic_conflict.server import api_server
 
     monkeypatch.setattr(api_server, "ROOT", tmp_path)
@@ -882,8 +896,10 @@ def test_live_endpoints_telemetry_stream_security_and_stop(tmp_path, monkeypatch
 
 
 def test_run_pipeline_worker_uses_auto_estimate_homography(tmp_path, monkeypatch):
-    import cv2
     from unittest.mock import MagicMock, patch
+
+    import cv2
+
     from traffic_conflict.server import api_server
 
     monkeypatch.setattr(api_server, "ROOT", tmp_path)
@@ -1004,7 +1020,7 @@ def test_export_filename_and_upload_response_leak_nothing(monkeypatch):
 def test_upload_rejects_truncated_or_empty_video(tmp_path, monkeypatch, payload, closing):
     import io
     import json
-    from unittest.mock import MagicMock
+
     from traffic_conflict.server import api_server
 
     monkeypatch.setattr(api_server, "ROOT", tmp_path)
@@ -1023,7 +1039,9 @@ def test_upload_rejects_truncated_or_empty_video(tmp_path, monkeypatch, payload,
 
 def test_prewarmed_detector_is_claimable_by_a_worker(monkeypatch):
     import threading
+
     import ultralytics
+
     from traffic_conflict.server import api_server
 
     monkeypatch.setattr(ultralytics, "YOLO", lambda _path: object())
@@ -1041,6 +1059,7 @@ def test_prewarmed_detector_is_claimable_by_a_worker(monkeypatch):
 @pytest.mark.parametrize("error,status", [(KeyError("state"), 400), (ValueError("bad limit"), 400), (RuntimeError("boom"), 500)])
 def test_unexpected_route_errors_answer_with_json(monkeypatch, error, status):
     import json
+
     from traffic_conflict.server import api_server
 
     def explode(*_a, **_k):
@@ -1055,7 +1074,9 @@ def test_unexpected_route_errors_answer_with_json(monkeypatch, error, status):
 
 
 def test_studio_payload_reports_unknowns_as_unknown():
-    from traffic_conflict.server.studio_bridge import convert_video_report_to_studio_dashboard
+    from traffic_conflict.server.studio_bridge import (
+        convert_video_report_to_studio_dashboard,
+    )
 
     out = convert_video_report_to_studio_dashboard({"job_id": "sparse"}, baseline_dashboard={})
     source = out["data_source"]
@@ -1067,7 +1088,9 @@ def test_studio_payload_reports_unknowns_as_unknown():
 
 
 def test_clip_level_factors_are_not_attributed_to_events():
-    from traffic_conflict.server.studio_bridge import convert_video_report_to_studio_dashboard
+    from traffic_conflict.server.studio_bridge import (
+        convert_video_report_to_studio_dashboard,
+    )
 
     report = {"job_id": "clip", "video_duration_s": 4.0,
               "primary_factors": [{"factor": "TTC", "feature": "ttc_capped", "impact": "80% of SHAP risk attribution"}],

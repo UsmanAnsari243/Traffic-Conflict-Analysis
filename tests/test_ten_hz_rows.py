@@ -17,8 +17,8 @@ def _tracks(fps, seconds=4.0, gap=None):
         t = f / fps
         if gap and gap[0] <= t < gap[1]:
             continue
-        rows.append(dict(scene_id="s", frame=f, track_id=1, cls="car", conf=0.9,
-                         x1=600.0, y1=360.0 + 30 * t, x2=680.0, y2=420.0 + 30 * t))
+        rows.append({"scene_id": "s", "frame": f, "track_id": 1, "cls": "car", "conf": 0.9,
+                         "x1": 600.0, "y1": 360.0 + 30 * t, "x2": 680.0, "y2": 420.0 + 30 * t})
     return pd.DataFrame(rows)
 
 

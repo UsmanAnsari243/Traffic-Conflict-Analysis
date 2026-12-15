@@ -2,10 +2,15 @@
 import numpy as np
 import pandas as pd
 
-from traffic_conflict.analytics.history import build_historical_summary, record_audit_history
-from traffic_conflict.counterfactual.interventions import compare, evaluate_signal_intervention, simulate_follower_wave, slow_down
+from traffic_conflict.analytics.history import (
+    build_historical_summary,
+    record_audit_history,
+)
+from traffic_conflict.counterfactual.interventions import (
+    simulate_follower_wave,
+    slow_down,
+)
 from traffic_conflict.metrics.pairs import build_pairs
-from traffic_conflict.pipeline.run_pipeline import score_trajectories
 from traffic_conflict.trajectory.calibration import fit_homography, pixels_to_metres
 from traffic_conflict.utils.config import get
 
@@ -64,7 +69,7 @@ def test_historical_analytics_and_follower_wave_counterfactual(tmp_path):
         # Tight follower behind #2 inside corridor (-10m back)
         rows.append({"scene_id": "cf", "frame": k, "t": t, "track_id": 3, "cls": "car", "x": 5.0 + 1.5 * k, "y": 0.2, "vx": 15.0, "vy": 0.0, "speed": 15.0, "accel": 0.0, "heading": 0.0})
     df = pd.DataFrame(rows)
-    mod, meta = simulate_follower_wave(slow_down(df, 2, 1.0, 0.7), 2, 1.0)
+    _, meta = simulate_follower_wave(slow_down(df, 2, 1.0, 0.7), 2, 1.0)
     assert meta["simulation_fidelity"] == "headway_follower_reaction"
     assert 3 in meta["affected_followers"]
 

@@ -7,8 +7,6 @@ backend Studio Bridge + HTTP API contract checks.
 from __future__ import annotations
 
 import json
-from pathlib import Path
-from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -30,7 +28,10 @@ from traffic_conflict.metrics.ttc import (
 )
 from traffic_conflict.risk.evt import decluster_exceedances, evt_safety_summary
 from traffic_conflict.risk.features import add_features
-from traffic_conflict.risk.manifest import classify_scene_provenance, validate_scene_splits
+from traffic_conflict.risk.manifest import (
+    classify_scene_provenance,
+    validate_scene_splits,
+)
 from traffic_conflict.risk.scorer import kinematic_adjust, rule_score
 from traffic_conflict.server.studio_bridge import (
     compute_calibration_diagnostics,
@@ -39,15 +40,10 @@ from traffic_conflict.server.studio_bridge import (
 from traffic_conflict.tracking.tracker import (
     assign_sequential_display_ids,
     compute_horizon_crop_rect,
-    deduplicate_overlapping_tracks,
     filter_ego_and_static_clutter_tracks,
     fuse_multiscale_detections,
     stitch_fragmented_tracks,
     suppress_intra_frame_duplicates,
-)
-from traffic_conflict.trajectory.calibration import (
-    default_homography,
-    pinhole_homography,
 )
 from traffic_conflict.trajectory.motion import (
     _refine_moving_camera_lead_kinematics,
@@ -297,7 +293,7 @@ def test_s11_camera_accelerating_speed_up():
     v_ego = 2.0 + 1.0 * frames
     y_pose = np.cumsum(v_ego * 0.1)
     poses = pd.DataFrame({"tx": 0.0, "ty": y_pose, "a": 0.0}, index=frames)
-    xw, yw = _to_world(np.full(15, -3.2), 25.0 - y_pose, frames, poses)
+    _, yw = _to_world(np.full(15, -3.2), 25.0 - y_pose, frames, poses)
     assert np.std(yw) < 1e-6
 
 
@@ -470,7 +466,7 @@ def test_edge_cases_numeric_and_geometric():
     assert np.all(np.isfinite(fused_nan["y_fused"]))
 
     # 6. Missing calibration
-    pc, vc, val = compute_measurement_validity(np.array([0.4]), np.array([0.4]), n_obs=10, calibration_status="uncalibrated")
+    pc, _, val = compute_measurement_validity(np.array([0.4]), np.array([0.4]), n_obs=10, calibration_status="uncalibrated")
     assert val[0] == "uncalibrated" and float(pc[0]) <= 0.55
 
     # 7. Singular homography (all zeros / rank-1)
@@ -569,6 +565,7 @@ def test_api_videos_and_studio_endpoints_contract(tmp_path, monkeypatch):
     """Verify /api/videos, /api/videos/<id>/studio, and /api/studio-report contracts."""
     import io
     from unittest.mock import MagicMock
+
     from traffic_conflict.server import api_server
     from traffic_conflict.server.api_server import TrafficApiHandler
 

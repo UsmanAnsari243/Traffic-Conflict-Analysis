@@ -119,7 +119,8 @@ def test_calibration_drift_and_multi_camera_isolation(tmp_path, monkeypatch):
         current_fps = 10.0
         ego_speed_kmh = None
         camera_mode = "static"
-        latest_tracks = [{"id": 1, "cls": "car", "speed_kmh": 30.0, "distance_m": 12.0, "risk": 0.0, "level": "safe"}]
+        def __init__(self) -> None:
+            self.latest_tracks = [{"id": 1, "cls": "car", "speed_kmh": 30.0, "distance_m": 12.0, "risk": 0.0, "level": "safe"}]
 
         def process_frame(self, frame, timestamp=None):
             return frame, []

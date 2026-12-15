@@ -131,7 +131,10 @@ def test_auto_estimate_homography_from_lanes_and_fallback(tmp_path):
 
 
 def test_auto_estimate_homography_from_tracks():
-    from traffic_conflict.trajectory.calibration import auto_estimate_homography, homography_horizon_y
+    from traffic_conflict.trajectory.calibration import (
+        auto_estimate_homography,
+        homography_horizon_y,
+    )
 
     w, h = 800, 450
     vp_x, vp_y = 260.0, 140.0
@@ -148,7 +151,12 @@ def test_auto_estimate_homography_from_tracks():
 
 def test_depth_anchor_cpu_fallback_and_mocked_transformers():
     from unittest.mock import MagicMock, patch
-    from traffic_conflict.trajectory.calibration import DepthAnchor, estimate_depth_scales, monocular_depth_available
+
+    from traffic_conflict.trajectory.calibration import (
+        DepthAnchor,
+        estimate_depth_scales,
+        monocular_depth_available,
+    )
 
     # Without transformers installed locally, returns False / None cleanly
     assert monocular_depth_available() is False
@@ -194,16 +202,16 @@ def test_fuse_rider_tracks_fuses_cyclist_and_keeps_pedestrian():
     # Person 10 riding directly on top of bicycle 20 across 5 frames (matching displacement)
     for f in range(5):
         dx = f * 6.0
-        rows.append(dict(scene_id="s", frame=f, track_id=20, cls="bicycle", conf=0.82,
-                         x1=100.0 + dx, y1=200.0, x2=150.0 + dx, y2=260.0))
-        rows.append(dict(scene_id="s", frame=f, track_id=10, cls="person", conf=0.88,
-                         x1=108.0 + dx, y1=160.0, x2=142.0 + dx, y2=235.0))
+        rows.append({"scene_id": "s", "frame": f, "track_id": 20, "cls": "bicycle", "conf": 0.82,
+                         "x1": 100.0 + dx, "y1": 200.0, "x2": 150.0 + dx, "y2": 260.0})
+        rows.append({"scene_id": "s", "frame": f, "track_id": 10, "cls": "person", "conf": 0.88,
+                         "x1": 108.0 + dx, "y1": 160.0, "x2": 142.0 + dx, "y2": 235.0})
     # Pedestrian 30 walking opposite direction across parked motorcycle 40 -> must NOT fuse
     for f in range(5):
-        rows.append(dict(scene_id="s", frame=f, track_id=40, cls="motorcycle", conf=0.85,
-                         x1=400.0, y1=210.0, x2=460.0, y2=270.0))
-        rows.append(dict(scene_id="s", frame=f, track_id=30, cls="person", conf=0.80,
-                         x1=395.0 + f * 15.0, y1=180.0, x2=435.0 + f * 15.0, y2=265.0))
+        rows.append({"scene_id": "s", "frame": f, "track_id": 40, "cls": "motorcycle", "conf": 0.85,
+                         "x1": 400.0, "y1": 210.0, "x2": 460.0, "y2": 270.0})
+        rows.append({"scene_id": "s", "frame": f, "track_id": 30, "cls": "person", "conf": 0.80,
+                         "x1": 395.0 + f * 15.0, "y1": 180.0, "x2": 435.0 + f * 15.0, "y2": 265.0})
 
     fused = fuse_rider_tracks(pd.DataFrame(rows))
     assert set(fused["track_id"].unique()) == {20, 30, 40}
@@ -214,7 +222,8 @@ def test_fuse_rider_tracks_fuses_cyclist_and_keeps_pedestrian():
 
 
 def test_get_device_spec_and_resolve_exported_weights(tmp_path):
-    from unittest.mock import MagicMock, patch
+    from unittest.mock import patch
+
     from traffic_conflict.tracking.tracker import get_device_spec, resolve_weights
 
     with patch("traffic_conflict.tracking.tracker.torch.cuda.is_available", return_value=False):

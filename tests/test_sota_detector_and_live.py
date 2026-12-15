@@ -139,7 +139,10 @@ def test_dynamic_class_resolution_multiscale_fusion_and_category_voting():
 
 
 def test_dynamic_horizon_retains_tilted_highway_vehicles():
-    from traffic_conflict.trajectory.calibration import _trapezoid_homography_from_vp, homography_horizon_y
+    from traffic_conflict.trajectory.calibration import (
+        _trapezoid_homography_from_vp,
+        homography_horizon_y,
+    )
     from traffic_conflict.trajectory.motion import tracks_to_trajectories
 
     w, h = 768, 432
@@ -228,6 +231,7 @@ def test_colab_notebook_valid_json_and_cells():
 
 def test_stitch_fragmented_tracks_lateral_cutin_vru_gate_and_no_demo_api(tmp_path, monkeypatch):
     import io
+
     from traffic_conflict.risk.scorer import kinematic_adjust
     from traffic_conflict.server import api_server
     from traffic_conflict.tracking.tracker import stitch_fragmented_tracks

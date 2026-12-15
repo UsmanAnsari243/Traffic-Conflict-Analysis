@@ -3,7 +3,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from traffic_conflict.counterfactual.interventions import compare, delay, simulate_follower_wave, slow_down
+from traffic_conflict.counterfactual.interventions import (
+    compare,
+    delay,
+    simulate_follower_wave,
+    slow_down,
+)
 from traffic_conflict.metrics.pairs import build_pairs
 
 

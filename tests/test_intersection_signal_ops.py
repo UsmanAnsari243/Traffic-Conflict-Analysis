@@ -2,8 +2,14 @@
 import numpy as np
 import pandas as pd
 
-from traffic_conflict.analytics.intersection import compare_intersection_reports, diagnose_intersection
-from traffic_conflict.analytics.signals import analyze_signal_safety, classify_signal_roi_hsv
+from traffic_conflict.analytics.intersection import (
+    compare_intersection_reports,
+    diagnose_intersection,
+)
+from traffic_conflict.analytics.signals import (
+    analyze_signal_safety,
+    classify_signal_roi_hsv,
+)
 
 
 def _synthetic_intersection_tracks():
@@ -76,6 +82,7 @@ def test_signal_roi_classification_and_stop_line_screening():
 
 def test_empty_site_is_not_scored_or_given_zero_speeds():
     import pandas as pd
+
     from traffic_conflict.analytics.history import record_audit_history
     from traffic_conflict.analytics.intersection import diagnose_intersection
     from traffic_conflict.utils.io import TRAJ_COLUMNS

@@ -9,7 +9,7 @@ from traffic_conflict.risk.manifest import topology_holdout_split, topology_of
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-import train_risk  # noqa: E402
+import train_risk
 
 TRAIN = ["near_miss_s1", "safe_interaction_s4", "highway_cutin_s1", "arterial_cross_s101"]
 VAL = ["near_miss_s2", "highway_cutin_s104"]
@@ -43,4 +43,4 @@ def test_only_the_canonical_model_updates_the_canonical_manifest():
     assert train_risk.manifest_target(ROOT / "models/risk/gbm.joblib") is None
     other = ROOT / "models/risk_phase6/gbm.joblib"
     assert train_risk.manifest_target(other) == other.with_suffix(".manifest.json")
-    assert train_risk.manifest_target(ROOT / "models/risk/gbm_ttc.joblib") != None   # noqa: E711
+    assert train_risk.manifest_target(ROOT / "models/risk/gbm_ttc.joblib") != None

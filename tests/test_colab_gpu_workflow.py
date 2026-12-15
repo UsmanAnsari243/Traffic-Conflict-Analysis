@@ -49,7 +49,7 @@ def _synthetic_risk_df(n_rows: int = 96, seed: int = 0) -> pd.DataFrame:
     [
         (True, "NVIDIA A100-SXM4-40GB", 40.0, (8, 0), "a100", "bfloat16", True, False),
         (True, "NVIDIA L4", 24.0, (8, 9), "l4", "bfloat16", True, False),
-        (True, "NVIDIA H100 PCIe", 80.0, (9, 0), "cuda_other", "bfloat16", True, False),
+        (True, "NVIDIA H100 PCIe", 80.0, (9, 0), "h100", "bfloat16", True, False),
         (True, "Tesla T4", 15.0, (7, 5), "t4", "float16", False, True),
         (False, None, 0.0, None, "cpu", "float32", False, False),
     ],
@@ -418,9 +418,13 @@ def test_colab_notebook_structure_and_zero_unconditional_downloads() -> None:
     joined = "\n".join(code_sources)
 
     assert "traffic_conflict.compute.colab_gpu" in joined
+    assert "detect_runtime_accelerator" in joined
     assert "traffic_conflict.risk.gpu_trainer" in joined
     assert "scripts/colab_train_and_serve.py" in joined
     assert "ARTIFACT_DIR" in joined
+    assert "--deploy-pt" in joined
+    assert "--ngsim-dir" in joined
+    assert "--zenodo-dir" in joined
     assert "DOWNLOAD_WEIGHTS = False" in joined
     assert "DOWNLOAD_DATASETS = False" in joined
     assert "ensure_detector_weights(" not in joined
@@ -431,6 +435,78 @@ def test_colab_notebook_structure_and_zero_unconditional_downloads() -> None:
         compile(cell, "colab", "exec")
     assert "resume=False" not in joined
     assert '"--branch"' in joined
+
+
+def test_colab_deploy_pt_and_ngsim_zenodo_passthrough(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import colab_train_and_serve as cts
+
+    from traffic_conflict.models import registry
+    from traffic_conflict.risk.gpu_trainer import save_pt_risk_model
+
+    args = cts.parse_args([
+        "--retrain",
+        "--backend", "pytorch_mlp",
+        "--deploy-pt",
+        "--ngsim-dir", "data/real/ngsim",
+        "--zenodo-dir", "data/real/zenodo",
+    ])
+    assert args.backend == "pytorch_mlp"
+    assert args.deploy_pt is True
+    assert args.ngsim_dir == "data/real/ngsim"
+    assert args.zenodo_dir == "data/real/zenodo"
+
+    commands: list[list[str]] = []
+    art_dir = tmp_path / "art"
+    monkeypatch.setenv("ARTIFACT_DIR", str(art_dir))
+    monkeypatch.setenv("TCA_DB_PATH", str(tmp_path / "reg.sqlite"))
+    monkeypatch.setattr(cts, "ROOT", tmp_path)
+    monkeypatch.setattr(registry, "ROOT", tmp_path)
+    monkeypatch.setattr(registry, "MODELS_ROOT", (tmp_path / "models").resolve())
+    (tmp_path / "models" / "risk").mkdir(parents=True)
+
+    def _fake_run(cmd, *_args, **_kwargs):
+        cmd_s = [str(c) for c in cmd]
+        commands.append(cmd_s)
+        if "scripts/train_risk.py" in cmd_s:
+            out_p = Path(cmd_s[cmd_s.index("--out") + 1])
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            model = TabularRiskMLP(len(EXTENDED_FEATURES))
+            with torch.no_grad():
+                w = torch.zeros(len(EXTENDED_FEATURES))
+                w[EXTENDED_FEATURES.index("closing_speed")] = 1.5
+                w[EXTENDED_FEATURES.index("ttc_capped")] = -1.5
+                model.net[0].weight[0].copy_(w)
+                model.net[-1].weight.fill_(1.0)
+            save_pt_risk_model(out_p, model, list(EXTENDED_FEATURES), write_metadata=True)
+        return 0
+
+    monkeypatch.setattr(cts, "_run_cmd", _fake_run)
+    cts.retrain_pipeline(
+        backend="pytorch_mlp",
+        ngsim_dir="data/real/ngsim",
+        zenodo_dir="data/real/zenodo",
+        deploy_pt=True,
+    )
+
+    train_cmds = [c for c in commands if "scripts/train_risk.py" in c]
+    assert len(train_cmds) == 2
+    for tc in train_cmds:
+        assert "--ngsim-dir" in tc and "data/real/ngsim" in tc
+        assert "--zenodo-dir" in tc and "data/real/zenodo" in tc
+        assert "--backend" in tc and "pytorch_mlp" in tc
+        assert tc[tc.index("--out") + 1].endswith(".pt")
+
+    deployed_pt = tmp_path / "models" / "risk" / "mlp_gpu.pt"
+    deployed_json = tmp_path / "models" / "risk" / "mlp_gpu.json"
+    assert deployed_pt.is_file()
+    assert deployed_json.is_file()
+    meta = json.loads(deployed_json.read_text(encoding="utf-8"))
+    assert meta["license"] == "AGPL-3.0"
+    active = registry.active_model("risk")
+    assert active is not None and active["path"].replace("\\", "/").endswith("models/risk/mlp_gpu.pt")
 
 
 def test_resume_rejects_different_inputs(tmp_path):

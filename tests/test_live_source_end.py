@@ -8,7 +8,9 @@ import numpy as np
 import pytest
 
 from traffic_conflict.pipeline.camera_manager import CameraSession
-from traffic_conflict.pipeline.camera_manager import live_source_lost as _live_source_lost
+from traffic_conflict.pipeline.camera_manager import (
+    live_source_lost as _live_source_lost,
+)
 
 
 @pytest.mark.parametrize("source, frames_read, frame_count", [

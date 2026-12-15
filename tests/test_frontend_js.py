@@ -18,7 +18,7 @@ def run_module(tmp_path, module, body):
         'import * as M from "./mod.mjs";\n' + body + "\nprocess.stdout.write(JSON.stringify(result));\n",
         encoding="utf-8")
     done = subprocess.run([NODE, str(tmp_path / "run.mjs")], capture_output=True, text=True,
-                          encoding="utf-8", timeout=60)
+                          encoding="utf-8", timeout=60, check=False)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)
 
@@ -494,7 +494,7 @@ process.stdout.write(JSON.stringify(result));
 '''
     (tmp_path / "run_live.mjs").write_text(harness, encoding="utf-8")
     done = subprocess.run([NODE, str(tmp_path / "run_live.mjs")], capture_output=True, text=True,
-                          encoding="utf-8", timeout=30)
+                          encoding="utf-8", timeout=30, check=False)
     assert done.returncode == 0, done.stderr
     out = json.loads(done.stdout)
 

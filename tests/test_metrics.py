@@ -3,8 +3,14 @@ import pandas as pd
 
 from traffic_conflict.metrics.pairs import build_pairs
 from traffic_conflict.metrics.pet import pet
-from traffic_conflict.metrics.ttc import (collision_probability_2d, drac_2d, mttc_2d,
-                                          time_to_collision, ttc_2d, ttc_obb_2d)
+from traffic_conflict.metrics.ttc import (
+    collision_probability_2d,
+    drac_2d,
+    mttc_2d,
+    time_to_collision,
+    ttc_2d,
+    ttc_obb_2d,
+)
 
 
 def test_ttc_closing():

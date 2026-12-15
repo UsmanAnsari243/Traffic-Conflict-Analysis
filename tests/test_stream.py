@@ -3,6 +3,7 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
+
 from traffic_conflict.pipeline.stream import LiveConflictDetector
 
 
@@ -35,7 +36,10 @@ def test_pixel_to_world():
     detector.homography = None
     detector._frame_size = (640, 480)
     # no calibration: the same generic road perspective as uploaded videos (not a flat 5 cm/pixel)
-    from traffic_conflict.trajectory.calibration import default_homography, pixels_to_metres
+    from traffic_conflict.trajectory.calibration import (
+        default_homography,
+        pixels_to_metres,
+    )
     gx, gy = detector.pixel_to_world(100.0, 400.0)
     ex, ey = pixels_to_metres(default_homography(640, 480), [[100.0, 400.0]])[0]
     assert (gx, gy) == (pytest.approx(ex, abs=1e-4), pytest.approx(ey, abs=1e-4))
@@ -120,10 +124,10 @@ def test_stream_detector_fuses_rider_enriches_indicators_and_tags_vru():
 
 
 def test_export_detector_cli_and_mocked_export(tmp_path):
-    import sys
     import hashlib
 
-    from scripts.export_detector import main as export_main, parse_args
+    from scripts.export_detector import main as export_main
+    from scripts.export_detector import parse_args
 
     args = parse_args(["--weights", "models/detector/yolo26n.pt", "--format", "openvino", "--half", "--dynamic"])
     assert args.format == "openvino" and args.half is True and args.dynamic is True

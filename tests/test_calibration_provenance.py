@@ -1,6 +1,5 @@
 """B-02 / N-D-6: every trajectory row says how the camera was really calibrated."""
 
-import numpy as np
 import pandas as pd
 import pytest
 

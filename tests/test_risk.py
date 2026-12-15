@@ -1,10 +1,21 @@
 import hashlib
+
 import numpy as np
 import pandas as pd
 
 from traffic_conflict.risk.events import extract_events
-from traffic_conflict.risk.features import EXTENDED_FEATURES, FEATURES, add_features, add_future_label
-from traffic_conflict.risk.scorer import MLScorer, kinematic_adjust, risk_level, rule_score
+from traffic_conflict.risk.features import (
+    EXTENDED_FEATURES,
+    FEATURES,
+    add_features,
+    add_future_label,
+)
+from traffic_conflict.risk.scorer import (
+    MLScorer,
+    kinematic_adjust,
+    risk_level,
+    rule_score,
+)
 
 
 def sha_of(path):
@@ -104,8 +115,8 @@ def test_scorer_backends_and_legacy_model_compat(tmp_path):
 
 def test_kinematic_adjust_uses_ttc_obb_and_extract_events_default_threshold():
     f = pd.DataFrame([
-        dict(distance=6.0, closing_speed=6.0, ttc_2d=np.inf, ttc_obb=1.0, miss_distance=1.5, speed_a=6.0, speed_b=0.0),
-        dict(distance=12.0, closing_speed=3.0, ttc_2d=np.inf, ttc_obb=np.inf, miss_distance=4.5, speed_a=10.0, speed_b=13.0),
+        {"distance": 6.0, "closing_speed": 6.0, "ttc_2d": np.inf, "ttc_obb": 1.0, "miss_distance": 1.5, "speed_a": 6.0, "speed_b": 0.0},
+        {"distance": 12.0, "closing_speed": 3.0, "ttc_2d": np.inf, "ttc_obb": np.inf, "miss_distance": 4.5, "speed_a": 10.0, "speed_b": 13.0},
     ])
     adj = kinematic_adjust(f, [12.0, 55.0])
     assert adj[0] >= 60.0

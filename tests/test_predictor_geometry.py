@@ -2,7 +2,10 @@
 import numpy as np
 import pytest
 
-from traffic_conflict.trajectory.predictor import predict_pair_interaction, predict_single_trajectory
+from traffic_conflict.trajectory.predictor import (
+    predict_pair_interaction,
+    predict_single_trajectory,
+)
 
 
 def _car(x, y, vx, vy):

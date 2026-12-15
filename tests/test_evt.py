@@ -3,7 +3,9 @@ import numpy as np
 import pandas as pd
 
 from traffic_conflict.risk.evt import enrich_safety_indicators, evt_safety_summary
-from traffic_conflict.server.api_server import _build_report_dict, _build_timeline, _build_bev_map
+from traffic_conflict.server.api_server import (
+    _build_report_dict,
+)
 from traffic_conflict.tracking.tracker import resolve_weights
 
 
@@ -98,19 +100,20 @@ def test_resolve_weights_finds_yolo26():
 
 def test_deduplicate_overlapping_tracks_drops_duplicate():
     import pandas as pd
+
     from traffic_conflict.tracking.tracker import deduplicate_overlapping_tracks
 
     rows = []
     # Longer primary track (8 frames, conf 0.65) vs shorter duplicate (5 frames, conf 0.90)
     for f in range(8):
-        rows.append(dict(scene_id="s", frame=f, track_id=1, cls="car", conf=0.65, x1=100.0, y1=100.0, x2=200.0, y2=180.0))
+        rows.append({"scene_id": "s", "frame": f, "track_id": 1, "cls": "car", "conf": 0.65, "x1": 100.0, "y1": 100.0, "x2": 200.0, "y2": 180.0})
     for f in range(5):
-        rows.append(dict(scene_id="s", frame=f, track_id=2, cls="car", conf=0.90, x1=102.0, y1=101.0, x2=202.0, y2=181.0))
+        rows.append({"scene_id": "s", "frame": f, "track_id": 2, "cls": "car", "conf": 0.90, "x1": 102.0, "y1": 101.0, "x2": 202.0, "y2": 181.0})
 
     # Equal-length tracks resolved by higher median confidence (nested box with IoS >= 0.72 and IoU >= 0.30)
     for f in range(10, 15):
-        rows.append(dict(scene_id="s", frame=f, track_id=10, cls="car", conf=0.85, x1=300.0, y1=100.0, x2=420.0, y2=200.0))
-        rows.append(dict(scene_id="s", frame=f, track_id=11, cls="truck", conf=0.45, x1=310.0, y1=110.0, x2=395.0, y2=185.0))
+        rows.append({"scene_id": "s", "frame": f, "track_id": 10, "cls": "car", "conf": 0.85, "x1": 300.0, "y1": 100.0, "x2": 420.0, "y2": 200.0})
+        rows.append({"scene_id": "s", "frame": f, "track_id": 11, "cls": "truck", "conf": 0.45, "x1": 310.0, "y1": 110.0, "x2": 395.0, "y2": 185.0})
 
     df = pd.DataFrame(rows)
     out = deduplicate_overlapping_tracks(df)
@@ -121,14 +124,15 @@ def test_deduplicate_overlapping_tracks_drops_duplicate():
 
 def test_deduplicate_overlapping_tracks_keeps_adjacent_and_single_crossover():
     import pandas as pd
+
     from traffic_conflict.tracking.tracker import deduplicate_overlapping_tracks
 
     rows = []
     for f in range(5):
-        rows.append(dict(scene_id="s", frame=f, track_id=1, cls="car", conf=0.8, x1=0.0, y1=100.0, x2=100.0, y2=180.0))
-        rows.append(dict(scene_id="s", frame=f, track_id=2, cls="car", conf=0.8, x1=150.0, y1=100.0, x2=250.0, y2=180.0))
+        rows.append({"scene_id": "s", "frame": f, "track_id": 1, "cls": "car", "conf": 0.8, "x1": 0.0, "y1": 100.0, "x2": 100.0, "y2": 180.0})
+        rows.append({"scene_id": "s", "frame": f, "track_id": 2, "cls": "car", "conf": 0.8, "x1": 150.0, "y1": 100.0, "x2": 250.0, "y2": 180.0})
     # Single-frame crossover overlap with track 1 (1 shared frame < min_shared=3)
-    rows.append(dict(scene_id="s", frame=2, track_id=3, cls="car", conf=0.8, x1=2.0, y1=100.0, x2=102.0, y2=180.0))
+    rows.append({"scene_id": "s", "frame": 2, "track_id": 3, "cls": "car", "conf": 0.8, "x1": 2.0, "y1": 100.0, "x2": 102.0, "y2": 180.0})
 
     df = pd.DataFrame(rows)
     out = deduplicate_overlapping_tracks(df)

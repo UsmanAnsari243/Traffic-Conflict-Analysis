@@ -3,7 +3,10 @@
 import pandas as pd
 import pytest
 
-from traffic_conflict.trajectory.benchmark_adapter import adapt_ind_highd, adapt_interaction
+from traffic_conflict.trajectory.benchmark_adapter import (
+    adapt_ind_highd,
+    adapt_interaction,
+)
 
 
 @pytest.mark.parametrize("adapt, frame_col", [(adapt_ind_highd, "frame"), (adapt_interaction, "frame_id")])

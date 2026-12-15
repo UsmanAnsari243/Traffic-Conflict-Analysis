@@ -6,8 +6,8 @@ from traffic_conflict.classification.conflict_types import classify
 
 
 def _pair(**over):
-    row = dict(a=1, b=2, risk=80.0, heading_diff=90.0, abs_lat=3.0, lateral_closing=0.0, speed_a=8.0, speed_b=8.0,
-               motion_regime_a="moving_general", motion_regime_b="moving_general")
+    row = {"a": 1, "b": 2, "risk": 80.0, "heading_diff": 90.0, "abs_lat": 3.0, "lateral_closing": 0.0, "speed_a": 8.0, "speed_b": 8.0,
+               "motion_regime_a": "moving_general", "motion_regime_b": "moving_general"}
     row.update(over)
     return classify(pd.DataFrame([row])).iloc[0]
 

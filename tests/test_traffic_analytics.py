@@ -33,7 +33,7 @@ def _make_track(
         rows.append({
             "scene_id": scene_id,
             "source": source,
-            "frame": int(round(t / dt)),
+            "frame": round(t / dt),
             "t": t,
             "track_id": track_id,
             "cls": cls,

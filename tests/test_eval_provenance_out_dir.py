@@ -265,11 +265,11 @@ def test_evaluate_compare_and_export_out_dir_provenance_e2e(tmp_path, monkeypatc
     dash_bad = json.loads(dash_out.read_text(encoding="utf-8"))
     assert dash_bad["evidence"]["auxiliary_results_provenance"] == "mismatch"
 
-    # Real protected repo evaluation/results stays untouched & historical provenance resolves to unverified_historical_artifacts
+    # Canonical evaluation/results matches its synced auxiliary_results_sha256 provenance
     if cm_before is not None:
         assert _sha256(canon_cm) == cm_before
         real_ev = export_dashboard_data.build_evidence(ROOT / "evaluation/results")
         assert real_ev is not None
-        assert real_ev["auxiliary_results_provenance"] == "unverified_historical_artifacts"
+        assert real_ev["auxiliary_results_provenance"] == "verified_matched"
     if manifest_before is not None:
         assert _sha256(canon_manifest) == manifest_before

@@ -2,12 +2,15 @@
 
 import pandas as pd
 
-from traffic_conflict.tracking.tracker import deduplicate_overlapping_tracks, fuse_rider_tracks
+from traffic_conflict.tracking.tracker import (
+    deduplicate_overlapping_tracks,
+    fuse_rider_tracks,
+)
 
 
 def _rows(tid, cls, frames, x=lambda f: 100.0, conf=0.8, box=(40.0, 80.0), y=160.0):
-    return [dict(scene_id="s", frame=f, track_id=tid, cls=cls, conf=conf, x1=x(f), y1=y, x2=x(f) + box[0],
-                 y2=y + box[1]) for f in frames]
+    return [{"scene_id": "s", "frame": f, "track_id": tid, "cls": cls, "conf": conf, "x1": x(f), "y1": y, "x2": x(f) + box[0],
+                 "y2": y + box[1]} for f in frames]
 
 
 def test_a_pedestrian_walking_past_a_parked_bicycle_is_kept():
@@ -19,7 +22,7 @@ def test_a_pedestrian_walking_past_a_parked_bicycle_is_kept():
 
 def test_a_new_id_on_the_same_car_continues_the_track():
     car = lambda f: 100.0 + 2.0 * f
-    first = _rows(1, "car", range(0, 100), x=car, conf=0.9, box=(80.0, 60.0))
+    first = _rows(1, "car", range(100), x=car, conf=0.9, box=(80.0, 60.0))
     second = _rows(2, "car", range(97, 147), x=car, conf=0.6, box=(80.0, 60.0))
     out = deduplicate_overlapping_tracks(pd.DataFrame(first + second))
     assert set(out.track_id) == {1}

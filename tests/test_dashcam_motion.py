@@ -10,8 +10,12 @@ import pandas as pd
 import pytest
 
 from traffic_conflict.trajectory.calibration import default_homography
-from traffic_conflict.trajectory.motion import (EGO_TRACK_ID, filter_ego_tracks, is_ego_box,
-                                                tracks_to_trajectories)
+from traffic_conflict.trajectory.motion import (
+    EGO_TRACK_ID,
+    filter_ego_tracks,
+    is_ego_box,
+    tracks_to_trajectories,
+)
 
 W, H_PX, FPS, SECONDS = 640, 360, 30, 4.0
 EGO_V = 12.0          # m/s (43 km/h)
@@ -47,12 +51,12 @@ def _render(path, include_hood=False):
             cv2.fillPoly(frame, [pix.astype(np.int32)], colour)
             x1, y1 = pix.min(0)
             x2, y2 = pix.max(0)
-            rows.append(dict(scene_id="dash", frame=f, track_id=tid, cls="car", conf=0.9,
-                             x1=x1, y1=y1 - 0.6 * (x2 - x1), x2=x2, y2=y2))   # box taller than footprint, like YOLO
+            rows.append({"scene_id": "dash", "frame": f, "track_id": tid, "cls": "car", "conf": 0.9,
+                             "x1": x1, "y1": y1 - 0.6 * (x2 - x1), "x2": x2, "y2": y2})   # box taller than footprint, like YOLO
         if include_hood:
             cv2.rectangle(frame, (0, int(0.9 * H_PX)), (W, H_PX), (30, 30, 30), -1)
-            rows.append(dict(scene_id="dash", frame=f, track_id=9, cls="car", conf=0.8,
-                             x1=0, y1=0.9 * H_PX, x2=W, y2=H_PX))
+            rows.append({"scene_id": "dash", "frame": f, "track_id": 9, "cls": "car", "conf": 0.8,
+                             "x1": 0, "y1": 0.9 * H_PX, "x2": W, "y2": H_PX})
         writer.write(frame)
     writer.release()
     return pd.DataFrame(rows)
@@ -144,8 +148,8 @@ def test_static_camera_parked_car_is_locked(tmp_path):
             cv2.fillPoly(frame, [pix.astype(np.int32)], (40, 40, 200))
             (x1, y1), (x2, y2) = pix.min(0), pix.max(0)
             j = rng.normal(0, 0.7, 2)
-            rows.append(dict(scene_id="cctv", frame=f, track_id=tid, cls="car", conf=0.9,
-                             x1=x1 + j[0], y1=y1, x2=x2 + j[0], y2=y2 + j[1]))
+            rows.append({"scene_id": "cctv", "frame": f, "track_id": tid, "cls": "car", "conf": 0.9,
+                             "x1": x1 + j[0], "y1": y1, "x2": x2 + j[0], "y2": y2 + j[1]})
         writer.write(frame)
     writer.release()
     info = {}
@@ -249,8 +253,8 @@ def test_repeated_frames_are_retimed():
 
 def test_metric_scale_from_vehicle_width():
     """A road perspective that is 3x too large is corrected from the 1.8 m width of the cars."""
-    from traffic_conflict.trajectory.motion import estimate_metric_scale
     from traffic_conflict.trajectory.calibration import pixels_to_metres
+    from traffic_conflict.trajectory.motion import estimate_metric_scale
     Hm = default_homography(W, H_PX)
     rows = []
     for tid, (y2, xc) in enumerate([(260, 320), (300, 200), (330, 450)], start=1):
@@ -265,6 +269,7 @@ def test_metric_scale_from_vehicle_width():
 
 def test_filter_ego_tracks_drops_motorcycle_bottom_fairing():
     import pandas as pd
+
     from traffic_conflict.trajectory.motion import filter_ego_tracks
 
     w, h = 768, 432
@@ -409,6 +414,7 @@ def test_ego_anchor_and_ego_speed_known_flags(tmp_path):
 def test_vfr_timestamps_retimed_to_10hz_contract(tmp_path):
     """Variable frame-rate POS_MSEC timestamps are detected and retimed cleanly to 10 Hz."""
     from unittest.mock import patch
+
     from traffic_conflict.trajectory.motion import frame_times
     from traffic_conflict.utils.io import validate_trajectories
 

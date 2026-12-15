@@ -16,8 +16,8 @@ def _following_tracks(frames: int = 60) -> pd.DataFrame:
     rows = []
     for f in range(frames):
         for tid, y2 in ((1, 300.0 - 0.2 * f), (2, 232.0 - 0.02 * f)):
-            rows.append(dict(scene_id="s", frame=f, track_id=tid, cls="car", conf=0.9,
-                             x1=300.0, y1=y2 - 45.0, x2=344.0, y2=y2))
+            rows.append({"scene_id": "s", "frame": f, "track_id": tid, "cls": "car", "conf": 0.9,
+                             "x1": 300.0, "y1": y2 - 45.0, "x2": 344.0, "y2": y2})
     return pd.DataFrame(rows)
 
 
@@ -43,8 +43,8 @@ def test_a_road_user_far_from_the_camera_is_flagged_and_reported():
     anchor = pixels_to_metres(H, [[W / 2, H_PX]])[0]
     far_point = pixels_to_metres(H, [[322.0, 180.0]])[0]
     assert np.hypot(*(far_point - anchor)) > 120.0
-    tracks = pd.DataFrame([dict(scene_id="s", frame=f, track_id=1, cls="car", conf=0.9,
-                                x1=312.0, y1=160.0, x2=332.0, y2=180.0) for f in range(30)])
+    tracks = pd.DataFrame([{"scene_id": "s", "frame": f, "track_id": 1, "cls": "car", "conf": 0.9,
+                                "x1": 312.0, "y1": 160.0, "x2": 332.0, "y2": 180.0} for f in range(30)])
     info = {}
     traj = tracks_to_trajectories(tracks, H, FPS, frame_dims=(W, H_PX), info=info, horizon_frac=0.3)
 

@@ -28,9 +28,9 @@ def _scene(first_id, second_id):
         states = [(rng.uniform(-12, 12), rng.uniform(-12, 12), rng.uniform(-9, 9), rng.uniform(-9, 9), c)
                   for c in ("car", "truck")]
         for tid, (x, y, vx, vy, cls) in zip((first_id, second_id), states):
-            rows.append(dict(scene_id="s", source="test", frame=k, t=k / 10, track_id=tid, cls=cls, x=x, y=y,
-                             vx=vx, vy=vy, speed=np.hypot(vx, vy), accel=0.0, heading=np.arctan2(vy, vx),
-                             u=0.0, v=0.0))
+            rows.append({"scene_id": "s", "source": "test", "frame": k, "t": k / 10, "track_id": tid, "cls": cls, "x": x, "y": y,
+                             "vx": vx, "vy": vy, "speed": np.hypot(vx, vy), "accel": 0.0, "heading": np.arctan2(vy, vx),
+                             "u": 0.0, "v": 0.0})
     return pd.DataFrame(rows)
 
 
@@ -45,7 +45,10 @@ def test_pair_features_survive_swapping_the_track_ids():
 
 
 def test_model_features_and_conflict_type_survive_swapping_the_track_ids():
-    from traffic_conflict.classification.conflict_types import classify, classify_subtype
+    from traffic_conflict.classification.conflict_types import (
+        classify,
+        classify_subtype,
+    )
     from traffic_conflict.risk.features import FEATURES, add_features
 
     both = []

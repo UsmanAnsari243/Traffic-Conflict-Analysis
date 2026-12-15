@@ -1,7 +1,6 @@
 """Start-up token gate, request limits, and one run with a real detector when its weight is present."""
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 from traffic_conflict.server import api_server

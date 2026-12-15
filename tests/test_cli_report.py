@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-import run_video  # noqa: E402
+import run_video
 
 
 def test_video_run_writes_report_json(tmp_path, monkeypatch):

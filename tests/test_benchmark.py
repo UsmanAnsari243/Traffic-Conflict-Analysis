@@ -5,7 +5,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
-from traffic_conflict.trajectory.benchmark_adapter import adapt_ind_highd, generate_benchmark_suite
+
+from traffic_conflict.trajectory.benchmark_adapter import (
+    adapt_ind_highd,
+    generate_benchmark_suite,
+)
 from traffic_conflict.utils.io import validate_trajectories
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,7 +21,7 @@ def test_generate_benchmark_suite(tmp_path):
     assert "benchmark_junction_crossing" in suite
     assert "benchmark_highway_cut_in" in suite
 
-    for name, (traj, gt) in suite.items():
+    for traj, gt in suite.values():
         validate_trajectories(traj)
         assert len(traj) > 0
         assert len(gt) > 0

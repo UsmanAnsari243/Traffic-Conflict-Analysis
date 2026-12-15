@@ -7,7 +7,10 @@ import pandas as pd
 import pytest
 
 from traffic_conflict.pipeline.stream import LiveConflictDetector
-from traffic_conflict.server.api_server import _build_report_dict, generate_markdown_report
+from traffic_conflict.server.api_server import (
+    _build_report_dict,
+    generate_markdown_report,
+)
 from traffic_conflict.storage.db import get_report, list_reports, save_report
 
 
