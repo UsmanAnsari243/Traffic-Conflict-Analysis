@@ -14,6 +14,7 @@ import os
 import platform
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 from datetime import UTC, datetime
@@ -27,6 +28,7 @@ from sklearn.metrics import precision_recall_curve
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+from traffic_conflict.compute.experiment_tracker import ExperimentTracker
 from traffic_conflict.models.trust import record_created
 from traffic_conflict.risk.annotations import audit_trajectory_quality
 from traffic_conflict.risk.dataset import (
@@ -48,6 +50,10 @@ from traffic_conflict.risk.manifest import (
     validate_scene_splits,
 )
 from traffic_conflict.risk.scorer import MLScorer
+from traffic_conflict.risk.temporal_model import (
+    score_temporal_df,
+    train_temporal_risk_model,
+)
 from traffic_conflict.trajectory.benchmark_adapter import (
     adapt_ind_highd,
     adapt_ngsim,
@@ -311,6 +317,14 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--label", default="label", choices=["label", "label_ssm"])
     ap.add_argument("--out", default=default_out)
     ap.add_argument("--backend", default="auto", choices=["auto", "hist_gbm", "gbm", "lightgbm", "pytorch_mlp"])
+    ap.add_argument("--model-type", default=None, choices=["gbm", "mlp_gpu", "temporal_gru"],
+                    help="High-level model family selector: gbm, mlp_gpu, or temporal_gru (optional; preserves --backend defaults when omitted)")
+    ap.add_argument("--corpus-manifest", type=str, default=None,
+                    help="Optional corpus_manifest.json for multi-source corpus splits, feature directories, and usage_scope provenance")
+    ap.add_argument("--epochs", type=int, default=12, help="Training epochs for temporal_gru / neural risk models")
+    ap.add_argument("--seq-len", type=int, default=10, help="Causal sequence window length for temporal_gru")
+    ap.add_argument("--resume", action="store_true", default=False,
+                    help="Resume temporal_gru training from the latest checkpoint when available")
     ap.add_argument("--features", default="extended", choices=["extended", "core"])
     ap.add_argument("--include-extra", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--ind-dir", type=str, default=None, help="optional directory of inD/highD track CSVs")
@@ -324,6 +338,16 @@ def main(argv: list[str] | None = None) -> None:
                     help="train without one road network and test only on it, e.g. highway_cutin (needs --out)")
     args = ap.parse_args(argv)
 
+    if args.model_type == "mlp_gpu":
+        args.backend = "pytorch_mlp"
+        if args.out == default_out:
+            args.out = str(Path(default_out).with_name("mlp_gpu.pt").as_posix())
+    elif args.model_type == "temporal_gru":
+        if args.out == default_out:
+            args.out = str(Path(default_out).with_name("temporal_risk.pt").as_posix())
+        elif Path(args.out).suffix.lower() not in (".pt", ".pth"):
+            raise SystemExit("--model-type temporal_gru requires a .pt output path via --out")
+
     if args.backend == "pytorch_mlp" and args.out == default_out:
         args.out = str(Path(default_out).with_name("mlp_gpu.pt").as_posix())
     elif args.backend == "pytorch_mlp" and Path(args.out).suffix.lower() not in (".pt", ".pth"):
@@ -331,6 +355,8 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.holdout_topology and manifest_target(Path(args.out)) is None:
         raise SystemExit("--holdout-topology changes what the model is; give a new --out path")
+    if args.corpus_manifest and manifest_target(Path(args.out)) is None:
+        raise SystemExit("--corpus-manifest changes what the model is; give a new --out path")
 
     fdir = default_path("features", "data/processed/features/scenes") or FEATURE_DIR
     train_scenes = list(scenes_for("train"))
@@ -387,6 +413,39 @@ def main(argv: list[str] | None = None) -> None:
         val_parts.extend(zn_va)
         real_test_scenes.extend(zn_te)
 
+    corpus_usage_scope = "agpl_commercial_clean"
+    corpus_commercial_ok = True
+    corpus_manifest_sha256: str | None = None
+    if args.corpus_manifest:
+        cm_path = Path(args.corpus_manifest)
+        if not cm_path.is_file():
+            raise FileNotFoundError(f"Corpus manifest not found: {cm_path}")
+        corpus_manifest_sha256 = _sha256(cm_path)
+        cm_data = json.loads(cm_path.read_text(encoding="utf-8"))
+        corpus_usage_scope = str(cm_data.get("usage_scope") or "non_commercial_research")
+        corpus_commercial_ok = bool(cm_data.get("commercial_use_allowed", False))
+        cm_dirs = [Path(d) for d in (cm_data.get("trajectory_feature_dirs") or []) if Path(d).is_dir()]
+        real_dirs.extend(cm_dirs)
+        cm_splits = cm_data.get("splits") or {}
+
+        def _load_corpus_split(scene_list: list[str]) -> list[pd.DataFrame]:
+            parts: list[pd.DataFrame] = []
+            for sid in scene_list:
+                for cand_d in cm_dirs:
+                    pq = cand_d / f"{sid}.parquet"
+                    if pq.is_file():
+                        df_c = ensure_feature_columns(pd.read_parquet(pq), EXTENDED_FEATURES, copy=False)
+                        if not df_c.empty and "label" in df_c.columns:
+                            if "label_ssm" not in df_c.columns:
+                                df_c["label_ssm"] = df_c["label"]
+                            parts.append(df_c)
+                        break
+            return parts
+
+        train_parts.extend(_load_corpus_split(list(cm_splits.get("train") or [])))
+        val_parts.extend(_load_corpus_split(list(cm_splits.get("val") or [])))
+        real_test_scenes.extend(list(cm_splits.get("test") or []))
+
     all_train_scenes = train_scenes + extra_tr
     all_val_scenes = val_scenes + extra_va
     all_test_scenes = list(dict.fromkeys(test_scenes + extra_te + real_test_scenes))
@@ -405,10 +464,51 @@ def main(argv: list[str] | None = None) -> None:
     feature_cols = EXTENDED_FEATURES if args.features == "extended" else FEATURES
     train_weights = _stratified_weights(train, max_boost=4.0, vru_boost=2.2)
     val_weights = _stratified_weights(val, max_boost=5.0, vru_boost=1.8)
-    scorer = MLScorer(backend=args.backend, feature_cols=feature_cols).fit(train, sample_weight=train_weights)
-    scorer.calibrate(val, sample_weight=val_weights)
 
-    val_scores = scorer.score(val)
+    out_path = Path(args.out)
+    if not out_path.is_absolute():
+        out_path = ROOT / out_path
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    if args.archive_previous:
+        archive_previous_model(out_path)
+
+    if args.model_type == "temporal_gru":
+        art_root = (
+            Path(os.environ["ARTIFACT_DIR"]).expanduser()
+            if os.environ.get("ARTIFACT_DIR", "").strip()
+            else out_path.parent / "_temporal_artifacts"
+        )
+        t_res = train_temporal_risk_model(
+            train,
+            val,
+            feature_cols=feature_cols,
+            label_col="label",
+            seq_len=int(args.seq_len),
+            artifact_dir=art_root,
+            epochs=int(args.epochs),
+            resume=bool(args.resume),
+            model_filename=out_path.name,
+            deploy_path=out_path,
+            usage_scope=corpus_usage_scope,
+        )
+        scorer_backend = "temporal_gru"
+        scorer_cols = list(feature_cols)
+        val_scores = score_temporal_df(
+            t_res["model"],
+            val,
+            feature_cols=scorer_cols,
+            iso=t_res.get("iso"),
+            seq_len=int(args.seq_len),
+            device="cpu",
+        )
+    else:
+        scorer = MLScorer(backend=args.backend, feature_cols=feature_cols).fit(train, sample_weight=train_weights)
+        scorer.calibrate(val, sample_weight=val_weights)
+        scorer_backend = scorer.backend
+        scorer_cols = list(scorer.feature_cols)
+        val_scores = scorer.score(val)
+
     p, r, thr = precision_recall_curve(val.label, val_scores, sample_weight=val_weights)
     f1 = 2 * p * r / (p + r + 1e-9)
     best = float(thr[np.argmax(f1[:-1])]) if len(thr) else 30.0
@@ -430,22 +530,15 @@ def main(argv: list[str] | None = None) -> None:
     n_syn = sum(1 for pr in train_prov if pr == "synthetic_sumo")
     n_real = sum(1 for pr in train_prov if pr == "real_world_trajectory")
 
-    out_path = Path(args.out)
-    if not out_path.is_absolute():
-        out_path = ROOT / out_path
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-
-    if args.archive_previous:
-        archive_previous_model(out_path)
-
-    # Preserve extension (.pt / .joblib) on atomic temp path so MLScorer.save() dispatches cleanly
-    temp_model_path = out_path.with_name(f".{out_path.stem}.tmp{out_path.suffix}")
-    try:
-        scorer.save(temp_model_path)
-        os.replace(temp_model_path, out_path)
-    finally:
-        if temp_model_path.exists():
-            temp_model_path.unlink(missing_ok=True)
+    if args.model_type != "temporal_gru":
+        # Preserve extension (.pt / .joblib) on atomic temp path so MLScorer.save() dispatches cleanly
+        temp_model_path = out_path.with_name(f".{out_path.stem}.tmp{out_path.suffix}")
+        try:
+            scorer.save(temp_model_path)
+            os.replace(temp_model_path, out_path)
+        finally:
+            if temp_model_path.exists():
+                temp_model_path.unlink(missing_ok=True)
 
     model_sha256 = _sha256(out_path)
     dataset_manifest_path = ROOT / (manifest_target(Path(args.out)) or "data/manifests/dataset_manifest.json")
@@ -484,8 +577,8 @@ def main(argv: list[str] | None = None) -> None:
         "runtime_versions": _runtime_versions(),
         "threshold": best,
         "label": args.label,
-        "backend": scorer.backend,
-        "feature_cols": scorer.feature_cols,
+        "backend": scorer_backend,
+        "feature_cols": scorer_cols,
         "train_scenes": all_train_scenes,
         "val_scenes": all_val_scenes,
         "test_scenes": all_test_scenes,
@@ -498,6 +591,9 @@ def main(argv: list[str] | None = None) -> None:
         "training_run_id": training_run_id,
         "artifact_sha256": model_sha256,
         "dataset_manifest_sha256": dataset_manifest_sha256,
+        "corpus_manifest_sha256": corpus_manifest_sha256,
+        "usage_scope": corpus_usage_scope,
+        "commercial_use_allowed": bool(corpus_commercial_ok),
         "feature_scene_hashes": feature_scene_hashes,
         "training_code_hashes": training_code_hashes,
         "git_revision": git_revision,
@@ -505,8 +601,9 @@ def main(argv: list[str] | None = None) -> None:
         "threshold": best,
         "val_f1": float(f1[:-1].max()) if len(f1) > 1 else 0.0,
         "label": args.label,
-        "backend": scorer.backend,
-        "feature_cols": scorer.feature_cols,
+        "backend": scorer_backend,
+        "model_format": "temporal_gru" if args.model_type == "temporal_gru" else scorer_backend,
+        "feature_cols": scorer_cols,
         "train_scenes": all_train_scenes,
         "val_scenes": all_val_scenes,
         "test_scenes": all_test_scenes,
@@ -526,8 +623,41 @@ def main(argv: list[str] | None = None) -> None:
     temp_meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
     record_created(out_path)          # loading checks the registry for this hash
     os.replace(temp_meta_path, meta_path)
+
+    if os.environ.get("ARTIFACT_DIR", "").strip() or os.environ.get("TCA_DB_PATH", "").strip() or args.corpus_manifest or args.model_type:
+        try:
+            track_art_dir = (
+                Path(os.environ["ARTIFACT_DIR"]).expanduser()
+                if os.environ.get("ARTIFACT_DIR", "").strip()
+                else out_path.parent
+            )
+            ExperimentTracker(artifact_dir=track_art_dir).log_run(
+                model_type=args.model_type or scorer_backend,
+                metrics={
+                    "pr_auc": val_metrics.get("pr_auc"),
+                    "roc_auc": val_metrics.get("roc_auc"),
+                    "f1": val_metrics.get("f1"),
+                    "ece": val_metrics.get("ece"),
+                    "brier_score": val_metrics.get("brier_score"),
+                },
+                run_id=training_run_id,
+                dataset_manifest_sha256=corpus_manifest_sha256 or dataset_manifest_sha256,
+                config={
+                    "label": args.label,
+                    "backend": scorer_backend,
+                    "model_type": args.model_type,
+                    "features": args.features,
+                    "epochs": int(args.epochs),
+                    "seq_len": int(args.seq_len),
+                },
+                usage_scope=corpus_usage_scope,
+                artifact_path=out_path,
+            )
+        except (OSError, sqlite3.Error, ValueError, TypeError, RuntimeError) as exc:
+            print(f"[warn] experiment tracking skipped: {exc}")
+
     print(
-        f"saved {args.out} (backend={scorer.backend}, features={len(scorer.feature_cols)}); "
+        f"saved {args.out} (backend={scorer_backend}, features={len(scorer_cols)}); "
         f"label={args.label}; best threshold {best:.1f} (val F1 {meta['val_f1']:.2f}, "
         f"PR-AUC {val_metrics['pr_auc']:.3f}, ROC-AUC {val_metrics['roc_auc']:.3f}, ECE {val_metrics['ece']:.4f}); "
         f"train rows {len(train):,} across {len(meta['train_scenes'])} scenes "

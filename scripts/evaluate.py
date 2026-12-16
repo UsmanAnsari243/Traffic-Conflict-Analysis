@@ -29,6 +29,10 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 from evaluation.baselines.ttc_pet_baseline import ttc_baseline
 from evaluation.metrics import best_threshold, event_eval, scores
+from traffic_conflict.evaluation.dashcam_eval import (
+    evaluate_dashcam_events,
+    load_dashcam_events,
+)
 from traffic_conflict.risk.dataset import FEATURE_DIR, load_features
 from traffic_conflict.risk.events import extract_events
 from traffic_conflict.risk.features import EXTENDED_FEATURES, ensure_feature_columns
@@ -125,6 +129,10 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--pt-model-sha256", default=None, help="Expected SHA-256 of --pt-model")
     ap.add_argument("--baseline-model", type=Path, default=None, help="Optional archived legacy baseline .joblib/.pt to benchmark against")
     ap.add_argument("--real-dir", type=Path, action="append", default=None, help="Optional real-data parquet directory (e.g., data/real/ngsim)")
+    ap.add_argument("--dashcam-events", type=Path, default=None, help="Optional dashcam_events.parquet for frame-level DoTA/DAD/CCD event evaluation")
+    ap.add_argument("--dashcam-preds", type=Path, default=None, help="Optional frame predictions (.parquet or .csv) with (clip_id, t_s, risk_score)")
+    ap.add_argument("--dashcam-threshold", type=float, default=30.0, help="Alert threshold for --dashcam-events evaluation")
+    ap.add_argument("--dashcam-only", action="store_true", help="Run only --dashcam-events evaluation and write dashcam_eval.{json,csv}")
     args, _ = ap.parse_known_args(argv)
     if args.model and not args.out_dir:
         ap.error("--model requires an experiment --out-dir")
@@ -133,6 +141,36 @@ def main(argv: list[str] | None = None) -> None:
 
     out_dir = Path(args.out_dir) if args.out_dir else default_out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    def _run_dashcam_eval() -> dict | None:
+        if not args.dashcam_events:
+            return None
+        ev_df = load_dashcam_events(args.dashcam_events)
+        if args.dashcam_preds is not None:
+            p_path = Path(args.dashcam_preds)
+            preds_df = pd.read_csv(p_path) if p_path.suffix.lower() == ".csv" else pd.read_parquet(p_path)
+        else:
+            preds_df = pd.DataFrame(columns=["clip_id", "t_s", "risk_score"])
+        res = evaluate_dashcam_events(
+            ev_df,
+            preds_df,
+            threshold=float(args.dashcam_threshold),
+        )
+        (out_dir / "dashcam_eval.json").write_text(json.dumps(res, indent=2), encoding="utf-8")
+        flat_row = {k: v for k, v in res.items() if not isinstance(v, dict)}
+        pd.DataFrame([flat_row]).to_csv(out_dir / "dashcam_eval.csv", index=False)
+        print(
+            f"\n== Dashcam Event Eval ({res['clips_total']} clips): "
+            f"event_recall={res['event_recall']:.3f}, median_lead_s={res['median_lead_s']}, "
+            f"FA/min={res['false_alarms_per_min']:.3f}, PR-AUC={res['pr_auc']:.3f}"
+        )
+        return res
+
+    if args.dashcam_only:
+        if not args.dashcam_events:
+            ap.error("--dashcam-only requires --dashcam-events")
+        _run_dashcam_eval()
+        return
     fdir = Path(args.feature_dir) if args.feature_dir else (default_path("features", "data/processed/features/scenes") or FEATURE_DIR)
     model_path = args.model or (models_risk_dir / "gbm.joblib")
     model_meta_path = model_path.with_suffix(".json")
@@ -360,10 +398,14 @@ def main(argv: list[str] | None = None) -> None:
                 break
         else:
             feature_scene_hashes[scene] = None
-    result_files = (
+    result_files = [
         "risk_vs_baseline.csv", "risk_vs_baseline_sumo_labels.csv", "event_level_vs_sumo.csv",
         *written_calibrations, "classification_check.csv",
-    )
+    ]
+    dashcam_res = _run_dashcam_eval()
+    if dashcam_res is not None:
+        comp_report["dashcam_eval"] = dashcam_res
+        result_files.append("dashcam_eval.csv")
     result_hashes = {name: _sha256(out_dir / name) for name in result_files if (out_dir / name).is_file()}
     auxiliary_hashes = dict(result_hashes)
     evaluation_code_paths = [

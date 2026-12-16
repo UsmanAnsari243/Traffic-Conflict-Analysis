@@ -158,16 +158,28 @@ def _clean_real_world_kinematics(traj: pd.DataFrame) -> pd.DataFrame:
     """Suppress 10 Hz quantization/edge jitter via quadratic Savitzky-Golay and drop glitched camera-handoff tracks."""
     if traj is None or traj.empty:
         return traj
+    if "track_id" not in traj.columns:
+        return traj.iloc[0:0].copy()
     cleaned_parts: list[pd.DataFrame] = []
     step_s = 0.1
+    kin_cols = [c for c in ("x", "y", "t", "vx", "vy", "speed", "accel") if c in traj.columns]
     for _, grp in traj.groupby("track_id", sort=True):
-        g = grp.sort_values("frame").copy()
+        g = grp.sort_values("frame").copy() if "frame" in grp.columns else grp.copy()
+        if any(
+            not np.all(np.isfinite(pd.to_numeric(g[c], errors="coerce").to_numpy(dtype=float)))
+            for c in kin_cols
+        ):
+            continue
         n = len(g)
-        if n >= 5:
+        if n >= 5 and {"x", "y"} <= set(g.columns):
             win = min(11, n if n % 2 == 1 else n - 1)
             if win >= 5:
-                x = savgol_filter(g["x"].to_numpy(dtype=float), win, 2)
-                y = savgol_filter(g["y"].to_numpy(dtype=float), win, 2)
+                x_raw = pd.to_numeric(g["x"], errors="coerce").to_numpy(dtype=float)
+                y_raw = pd.to_numeric(g["y"], errors="coerce").to_numpy(dtype=float)
+                if not (np.all(np.isfinite(x_raw)) and np.all(np.isfinite(y_raw))):
+                    continue
+                x = savgol_filter(x_raw, win, 2)
+                y = savgol_filter(y_raw, win, 2)
                 vx = np.gradient(x, step_s)
                 vy = np.gradient(y, step_s)
                 speed = np.hypot(vx, vy)
@@ -182,7 +194,13 @@ def _clean_real_world_kinematics(traj: pd.DataFrame) -> pd.DataFrame:
                 g["heading"] = np.round(heading, 4)
         spd_arr = pd.to_numeric(g["speed"], errors="coerce").to_numpy(dtype=float)
         acc_arr = pd.to_numeric(g["accel"], errors="coerce").to_numpy(dtype=float)
-        if np.any(spd_arr > 55.0) or np.any(spd_arr < -0.1) or np.any(np.abs(acc_arr) > 18.0):
+        if (
+            not np.all(np.isfinite(spd_arr))
+            or not np.all(np.isfinite(acc_arr))
+            or np.any(spd_arr > 55.0)
+            or np.any(spd_arr < -0.1)
+            or np.any(np.abs(acc_arr) > 18.0)
+        ):
             continue
         cleaned_parts.append(g)
     if not cleaned_parts:

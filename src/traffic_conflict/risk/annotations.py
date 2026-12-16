@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 
@@ -21,6 +22,7 @@ def audit_trajectory_quality(df: pd.DataFrame) -> dict[str, Any]:
             "non_monotonic_timestamps": None,
             "impossible_speed_rows": None,
             "impossible_accel_rows": None,
+            "non_finite_rows": None,
             "class_distribution": {},
             "checked_checks": [],
             "issues": ["empty_dataframe"],
@@ -70,6 +72,18 @@ def audit_trajectory_quality(df: pd.DataFrame) -> dict[str, Any]:
             if impossible_accel > 0:
                 issues.append(f"impossible_accel_rows:{impossible_accel}")
 
+    kinematic_cols = [c for c in ("x", "y", "vx", "vy", "t", "speed", "accel") if c in cols]
+    non_finite_rows: int | None = None
+    if kinematic_cols:
+        checked_checks.append("finite_kinematics")
+        bad_mask = np.zeros(n, dtype=bool)
+        for col in kinematic_cols:
+            vals = pd.to_numeric(df[col], errors="coerce").to_numpy(dtype=float)
+            bad_mask |= ~np.isfinite(vals)
+        non_finite_rows = int(bad_mask.sum())
+        if non_finite_rows > 0:
+            issues.append(f"non_finite_rows:{non_finite_rows}")
+
     cls_dist: dict[str, int] = {}
     if "cls" in cols:
         cls_dist = {str(k): int(v) for k, v in df["cls"].astype(str).value_counts().items()}
@@ -94,6 +108,7 @@ def audit_trajectory_quality(df: pd.DataFrame) -> dict[str, Any]:
         "non_monotonic_timestamps": non_mono,
         "impossible_speed_rows": impossible_speed,
         "impossible_accel_rows": impossible_accel,
+        "non_finite_rows": non_finite_rows,
         "class_distribution": cls_dist,
         "checked_checks": checked_checks,
         "issues": issues,

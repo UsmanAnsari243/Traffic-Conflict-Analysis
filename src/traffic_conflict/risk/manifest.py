@@ -40,6 +40,9 @@ REAL_TRAJECTORY_PREFIXES = (
     "ngsim_",
     "songdo_",
     "zenodo_",
+    "av2_",
+    "waymo_",
+    "nuscenes_",
 )
 
 

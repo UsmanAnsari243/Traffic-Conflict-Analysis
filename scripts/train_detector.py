@@ -11,9 +11,11 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -32,6 +34,7 @@ from traffic_conflict.compute.colab_gpu import (
     detect_runtime_accelerator,
     resolve_artifact_dir,
 )
+from traffic_conflict.compute.experiment_tracker import ExperimentTracker
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 
@@ -249,6 +252,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description="Fine-tune a SOTA YOLO traffic detector on real road datasets.")
     ap.add_argument("--dataset", default="all", choices=["kitti", "visdrone", "coco_traffic", "hybrid", "all", "custom"])
     ap.add_argument("--custom-yaml", type=str, default=None, help="Path to custom YOLO data.yaml when --dataset custom")
+    ap.add_argument("--corpus-manifest", type=str, default=None, help="Optional corpus_manifest.json to resolve detector data.yaml, usage_scope, and provenance SHA-256")
     ap.add_argument("--arch", default="auto", help="Model backbone: auto, yolo26s.pt, yolo26m.pt, yolo26l.pt, rtdetr-l.pt")
     ap.add_argument("--epochs", type=int, default=40)
     ap.add_argument("--imgsz", type=int, default=960)
@@ -266,6 +270,69 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return ap.parse_args(argv)
 
 
+def _resolve_corpus_detector_yaml(
+    corpus_manifest_path: Path,
+    *,
+    dataset_arg: str,
+    custom_yaml: str | None,
+) -> tuple[Path | None, dict[str, Any]]:
+    """Resolve detector data.yaml and provenance metadata from a corpus_manifest.json."""
+    if not corpus_manifest_path.is_file():
+        raise FileNotFoundError(f"Corpus manifest not found: {corpus_manifest_path}")
+    manifest_bytes = corpus_manifest_path.read_bytes()
+    manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
+    manifest = json.loads(manifest_bytes.decode("utf-8"))
+    meta_info: dict[str, Any] = {
+        "corpus_manifest_path": str(corpus_manifest_path.resolve()),
+        "dataset_manifest_sha256": manifest_sha,
+        "usage_scope": str(manifest.get("usage_scope") or "non_commercial_research"),
+        "commercial_use_allowed": bool(manifest.get("commercial_use_allowed", False)),
+    }
+    if custom_yaml:
+        return Path(custom_yaml).resolve(), meta_info
+
+    yamls = manifest.get("detector_data_yamls") or {}
+    if not yamls:
+        return None, meta_info
+    if dataset_arg in yamls:
+        return Path(yamls[dataset_arg]).resolve(), meta_info
+    if len(yamls) == 1:
+        only_yaml = next(iter(yamls.values()))
+        return Path(only_yaml).resolve(), meta_info
+
+    # Merge multiple dataset data.yaml entries into one unified YOLO YAML
+    train_dirs: list[str] = []
+    val_dirs: list[str] = []
+    for y_path_str in yamls.values():
+        yp = Path(y_path_str)
+        if not yp.is_file():
+            continue
+        yc = yaml.safe_load(yp.read_text(encoding="utf-8")) or {}
+        base = Path(yc.get("path") or yp.parent)
+        for key, bucket in (("train", train_dirs), ("val", val_dirs)):
+            entry = yc.get(key)
+            if not entry:
+                continue
+            items = entry if isinstance(entry, list) else [entry]
+            for it in items:
+                p = Path(it)
+                bucket.append(str((p if p.is_absolute() else (base / p)).resolve()))
+    merged_yaml = resolve_artifact_dir() / "datasets" / "corpus_detector_data.yaml"
+    merged_yaml.parent.mkdir(parents=True, exist_ok=True)
+    merged_yaml.write_text(
+        yaml.safe_dump(
+            {
+                "train": train_dirs,
+                "val": val_dirs,
+                "names": {0: "person", 1: "bicycle", 2: "car", 3: "motorcycle", 4: "bus", 5: "truck"},
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    return merged_yaml, meta_info
+
+
 def main(argv: list[str] | None = None) -> int:
     from ultralytics import YOLO
 
@@ -274,7 +341,22 @@ def main(argv: list[str] | None = None) -> int:
     cfg_data = load_detector_dataset_cfg()
     train_cfg = cfg_data.get("training") or {}
 
-    if args.dataset == "custom":
+    corpus_meta: dict[str, Any] = {
+        "dataset_manifest_sha256": None,
+        "usage_scope": "non_commercial_research" if args.dataset in ("kitti", "visdrone", "hybrid", "all") else "agpl_commercial_clean",
+        "commercial_use_allowed": args.dataset == "coco_traffic",
+    }
+    corpus_yaml: Path | None = None
+    if args.corpus_manifest:
+        corpus_yaml, corpus_meta = _resolve_corpus_detector_yaml(
+            Path(args.corpus_manifest),
+            dataset_arg=args.dataset,
+            custom_yaml=args.custom_yaml,
+        )
+
+    if corpus_yaml is not None:
+        data_yaml = corpus_yaml
+    elif args.dataset == "custom":
         if not args.custom_yaml or not Path(args.custom_yaml).is_file():
             raise FileNotFoundError("--dataset custom requires a valid --custom-yaml file.")
         data_yaml = Path(args.custom_yaml).resolve()
@@ -368,10 +450,15 @@ def main(argv: list[str] | None = None) -> int:
     }
 
     meta = {
+        "license": "AGPL-3.0",
         "weights": str(out_pt.relative_to(ROOT)) if out_pt.is_relative_to(ROOT) else str(out_pt),
         "backbone": Path(backbone).name,
         "dataset": args.dataset,
         "data_yaml": str(data_yaml),
+        "dataset_manifest_sha256": corpus_meta.get("dataset_manifest_sha256"),
+        "usage_scope": corpus_meta.get("usage_scope", "non_commercial_research"),
+        "commercial_use_allowed": bool(corpus_meta.get("commercial_use_allowed", False)),
+        "gpu_profile": gpu_profile,
         "epochs": int(args.epochs),
         "imgsz": int(args.imgsz),
         "classes": best_model.names,
@@ -381,6 +468,28 @@ def main(argv: list[str] | None = None) -> int:
     meta_path = out_pt.with_suffix(".json")
     meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
     print(f"Saved fine-tuned SOTA traffic detector -> {out_pt} ({metrics_payload})")
+
+    if os.environ.get("ARTIFACT_DIR", "").strip() or os.environ.get("TCA_DB_PATH", "").strip() or args.corpus_manifest:
+        try:
+            ExperimentTracker(artifact_dir=art_dir).log_run(
+                model_type="detector",
+                metrics={
+                    "map50": metrics_payload["mAP50"],
+                    "map50_95": metrics_payload["mAP50_95"],
+                },
+                dataset_manifest_sha256=corpus_meta.get("dataset_manifest_sha256"),
+                config={
+                    "dataset": args.dataset,
+                    "backbone": Path(backbone).name,
+                    "epochs": int(args.epochs),
+                    "imgsz": int(args.imgsz),
+                },
+                gpu_profile=gpu_profile,
+                usage_scope=str(corpus_meta.get("usage_scope") or "non_commercial_research"),
+                artifact_path=out_pt,
+            )
+        except (OSError, sqlite3.Error, ValueError, TypeError, RuntimeError) as exc:
+            print(f"[warn] experiment tracking skipped: {exc}")
 
     if args.export_onnx:
         export_kwargs: dict[str, Any] = {

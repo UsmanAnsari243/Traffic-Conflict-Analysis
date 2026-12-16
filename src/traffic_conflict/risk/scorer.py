@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+from typing import Any
 
 import joblib
 import numpy as np
@@ -95,6 +96,126 @@ def _prior_shift(prob: np.ndarray, keep_rate: float) -> np.ndarray:
     return (p * keep_rate) / np.maximum(p * keep_rate + (1.0 - p), 1e-12)
 
 
+def _build_causal_sequences_fallback(
+    df: pd.DataFrame,
+    feature_cols: list[str],
+    seq_len: int = 10,
+) -> np.ndarray:
+    """Build causal [N, T, F] windows aligned to df row order without leaking across pairs or future frames."""
+    prepared = ensure_feature_columns(df, feature_cols)[feature_cols]
+    arr = prepared.apply(pd.to_numeric, errors="coerce").to_numpy(dtype=np.float32, copy=True)
+    arr = np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0)
+    n_rows, n_feat = arr.shape
+    t_len = max(1, int(seq_len))
+    if n_rows == 0:
+        return np.zeros((0, t_len, n_feat), dtype=np.float32)
+
+    if {"scene_id", "track_id_a", "track_id_b"} <= set(df.columns):
+        group_cols = ["scene_id", "track_id_a", "track_id_b"]
+    elif {"scene_id", "pair_id"} <= set(df.columns):
+        group_cols = ["scene_id", "pair_id"]
+    elif "pair_id" in df.columns:
+        group_cols = ["pair_id"]
+    else:
+        return np.repeat(arr[:, None, :], t_len, axis=1)
+
+    order_col = "frame" if "frame" in df.columns else ("t" if "t" in df.columns else None)
+    windows = np.zeros((n_rows, t_len, n_feat), dtype=np.float32)
+    work = df[group_cols].copy()
+    work["_pos"] = np.arange(n_rows, dtype=np.int64)
+    if order_col is not None:
+        work["_ord"] = pd.to_numeric(df[order_col], errors="coerce").fillna(0.0).to_numpy()
+    for _, grp in work.groupby(group_cols, sort=False):
+        if order_col is not None:
+            grp = grp.sort_values(["_ord", "_pos"], kind="mergesort")
+        pos_idx = grp["_pos"].to_numpy(dtype=np.int64)
+        for k, orig_i in enumerate(pos_idx):
+            start = max(0, k - t_len + 1)
+            seq_idx = pos_idx[start : k + 1]
+            seq = arr[seq_idx]
+            if len(seq) < t_len:
+                pad = np.repeat(seq[:1], t_len - len(seq), axis=0)
+                seq = np.concatenate([pad, seq], axis=0)
+            windows[orig_i] = seq
+    return windows
+
+
+def _load_temporal_gru_fallback(obj: dict[str, Any]):
+    """Reconstruct a compatible GRU scorer when temporal_model.py is not yet present."""
+    import torch
+    from torch import nn
+
+    extra = obj.get("extra") if isinstance(obj.get("extra"), dict) else {}
+    raw_cols = obj.get("feature_cols") or extra.get("feature_cols") or EXTENDED_FEATURES
+    feature_cols = [str(c) for c in raw_cols]
+    in_features = int(obj.get("in_features") or len(feature_cols))
+    hidden_dim = int(obj.get("hidden_dim", extra.get("hidden_dim", 64)))
+    num_layers = max(1, int(obj.get("num_layers", extra.get("num_layers", 2))))
+    seq_len = max(1, int(obj.get("seq_len", extra.get("seq_len", 10))))
+    dropout = float(obj.get("dropout", extra.get("dropout", 0.15)))
+    use_attention = bool(obj.get("use_attention", extra.get("use_attention", True)))
+
+    class _FallbackTemporalGRU(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.in_features = in_features
+            self.hidden_dim = hidden_dim
+            self.num_layers = num_layers
+            self.seq_len = seq_len
+            self.dropout = dropout
+            self.use_attention = use_attention
+            self.register_buffer("feature_mean", torch.zeros(in_features, dtype=torch.float32))
+            self.register_buffer("feature_std", torch.ones(in_features, dtype=torch.float32))
+            self.input_proj = nn.Sequential(
+                nn.Linear(in_features, hidden_dim),
+                nn.LayerNorm(hidden_dim),
+                nn.SiLU(),
+            )
+            self.gru = nn.GRU(
+                hidden_dim,
+                hidden_dim,
+                num_layers=num_layers,
+                batch_first=True,
+                bidirectional=False,
+                dropout=dropout if num_layers > 1 else 0.0,
+            )
+            self.attn_proj = nn.Linear(hidden_dim, 1)
+            self.drop = nn.Dropout(dropout)
+            self.head = nn.Linear(hidden_dim, 1)
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            if x.dim() == 2:
+                x = x.unsqueeze(1)
+            normed = (x - self.feature_mean) / self.feature_std.clamp_min(1e-6)
+            h_in = self.input_proj(normed)
+            h_seq, _ = self.gru(h_in)
+            last_hidden = h_seq[:, -1, :]
+            if self.use_attention and h_seq.size(1) > 1:
+                attn_weights = torch.softmax(self.attn_proj(h_seq), dim=1)
+                attn_ctx = (h_seq * attn_weights).sum(dim=1)
+                context = 0.5 * last_hidden + 0.5 * attn_ctx
+            else:
+                context = last_hidden
+            return self.head(self.drop(context)).squeeze(-1)
+
+    model = _FallbackTemporalGRU()
+    model.load_state_dict(obj["model_state_dict"], strict=True)
+    model.eval()
+    model._tc_feature_cols = list(feature_cols)
+    return model, {
+        "feature_cols": feature_cols,
+        "seq_len": seq_len,
+        "hidden_dim": hidden_dim,
+        "num_layers": num_layers,
+        "dropout": dropout,
+        "use_attention": use_attention,
+        "neg_keep_rate": float(obj.get("neg_keep_rate", 1.0)),
+        "iso": obj.get("iso"),
+        "backend": "temporal_gru",
+        "device": "cpu",
+    }
+
+
 class MLScorer:
     """Gradient-boosting conflict scorer.
 
@@ -110,6 +231,8 @@ class MLScorer:
         self.neg_keep_rate: float = 1.0
         self.iso = None
         self.device: str = "cpu"
+        self.model_format: str | None = None
+        self.seq_len: int = 1
         if self.backend == "pytorch_mlp":
             if self.feature_cols is not None:
                 from .gpu_trainer import TabularRiskMLP
@@ -265,6 +388,51 @@ class MLScorer:
 
     def _raw_proba(self, f: pd.DataFrame) -> np.ndarray:
         cols = self._resolve_feature_cols()
+        if getattr(self, "model_format", None) == "onnx":
+            return self.model.predict_proba(f)
+
+        if getattr(self, "model_format", None) == "temporal_gru" or self.backend == "temporal_gru":
+            if not len(f):
+                return np.zeros(0, dtype=float)
+            seq_len = int(getattr(self, "seq_len", 10) or 10)
+            try:
+                from .temporal_model import build_temporal_sequences
+
+                x_seq, _ = build_temporal_sequences(f, cols, seq_len=seq_len)
+            except ImportError:
+                x_seq = _build_causal_sequences_fallback(f, cols, seq_len=seq_len)
+
+            import torch
+
+            if not len(x_seq):
+                return np.zeros(0, dtype=float)
+            batch_size = 2048
+            was_training = bool(getattr(self.model, "training", False))
+            self.model.eval()
+            probs_seq: list[np.ndarray] = []
+            try:
+                with torch.no_grad():
+                    model_device = next(self.model.parameters()).device
+                    try:
+                        for start in range(0, len(x_seq), batch_size):
+                            xb = torch.from_numpy(x_seq[start : start + batch_size]).to(model_device)
+                            logits = self.model(xb)
+                            probs_seq.append(torch.sigmoid(logits).detach().cpu().numpy())
+                    except (RuntimeError, ValueError, TypeError):
+                        if model_device.type == "cpu":
+                            raise
+                        self.model = self.model.to("cpu")
+                        self.device = "cpu"
+                        probs_seq.clear()
+                        for start in range(0, len(x_seq), batch_size):
+                            xb = torch.from_numpy(x_seq[start : start + batch_size])
+                            logits = self.model(xb)
+                            probs_seq.append(torch.sigmoid(logits).detach().cpu().numpy())
+            finally:
+                self.model.train(was_training)
+            raw = np.concatenate(probs_seq, axis=0).astype(float).reshape(-1)
+            return _prior_shift(raw, float(getattr(self, "neg_keep_rate", 1.0)))
+
         X = ensure_feature_columns(f, cols)[cols]
         if self.model is not None and not hasattr(self.model, "predict_proba"):
             import torch
@@ -364,8 +532,68 @@ class MLScorer:
         data = read_verified(path, expected_sha256)
         s = cls.__new__(cls)
         s.path, s.sha256 = Path(path), hashlib.sha256(data).hexdigest()
+        s.model_format = None
+        s.seq_len = 1
 
-        if s.path.suffix.lower() in (".pt", ".pth"):
+        suffix = s.path.suffix.lower()
+        if suffix == ".onnx":
+            from ..compute.ort_runtime import OrtRiskRunner
+
+            sidecar: dict[str, Any] = {}
+            for cand in (Path(f"{s.path}.json"), s.path.with_suffix(".json")):
+                if cand.is_file():
+                    try:
+                        parsed = json.loads(cand.read_text(encoding="utf-8"))
+                        if isinstance(parsed, dict) and (
+                            str(parsed.get("format", "")).startswith("onnx")
+                            or "onnx" in str(parsed.get("backend", ""))
+                        ):
+                            sidecar = parsed
+                            break
+                    except (OSError, ValueError):
+                        continue
+            runner = OrtRiskRunner(
+                data,
+                feature_cols=sidecar.get("feature_cols"),
+                iso=sidecar.get("iso"),
+                neg_keep_rate=float(sidecar.get("neg_keep_rate", 1.0)),
+                output_kind=str(sidecar.get("output_kind", "logits")),
+            )
+            s.model = runner
+            s.iso = runner.iso
+            s.feature_cols = list(runner.feature_cols)
+            s.backend = str(sidecar.get("backend") or "onnx_mlp")
+            s.neg_keep_rate = float(runner.neg_keep_rate)
+            s.device = "gpu" if any(p in runner.active_providers for p in ("CUDAExecutionProvider", "DmlExecutionProvider")) else "cpu"
+            s.model_format = "onnx"
+            return s
+
+        if suffix in (".pt", ".pth"):
+            import torch
+
+            header = torch.load(io.BytesIO(data), map_location="cpu", weights_only=True)
+            is_temporal = isinstance(header, dict) and (
+                header.get("model_format") == "temporal_gru"
+                or header.get("format") in ("temporal_gru", "tca_temporal_gru_v1")
+                or header.get("backend") == "temporal_gru"
+            )
+            if is_temporal:
+                try:
+                    from .temporal_model import load_temporal_risk_model_bytes
+
+                    model, meta = load_temporal_risk_model_bytes(data)
+                except ImportError:
+                    model, meta = _load_temporal_gru_fallback(header)
+                s.model = model
+                s.iso = meta.get("iso")
+                s.feature_cols = list(meta["feature_cols"])
+                s.backend = str(meta.get("backend") or "temporal_gru")
+                s.neg_keep_rate = float(meta.get("neg_keep_rate", 1.0))
+                s.device = str(meta.get("device") or "cpu")
+                s.model_format = "temporal_gru"
+                s.seq_len = int(meta.get("seq_len", 10))
+                return s
+
             model, meta = load_pt_risk_model_bytes(data)
             s.model = model
             s.iso = meta.get("iso")
@@ -373,6 +601,7 @@ class MLScorer:
             s.backend = str(meta.get("backend") or "pytorch_mlp")
             s.neg_keep_rate = float(meta.get("neg_keep_rate", 1.0))
             s.device = str(meta.get("device") or "cpu")
+            s.model_format = "pytorch_mlp"
             return s
 
         obj = joblib.load(io.BytesIO(data))          # the bytes that were hashed, not a second read
