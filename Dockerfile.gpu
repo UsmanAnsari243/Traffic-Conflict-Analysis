@@ -1,0 +1,55 @@
+# CUDA 12.x + Python 3.11 GPU runtime image for Remote GPU Inference Server & Training
+FROM nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04
+
+LABEL org.opencontainers.image.title="Traffic Conflict Analysis (CUDA GPU)" \
+      org.opencontainers.image.description="CUDA 12.x + Python 3.11 GPU worker with onnxruntime-gpu for remote inference and model training." \
+      org.opencontainers.image.licenses="AGPL-3.0" \
+      org.opencontainers.image.source="https://github.com/UsmanAnsari243/Traffic-Conflict-Analysis"
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PATH="/opt/venv/bin:${PATH}" \
+    TCA_REMOTE_HOST=0.0.0.0 \
+    TCA_REMOTE_PORT=8100 \
+    TCA_LOG_FORMAT=json
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    software-properties-common \
+    curl \
+    ffmpeg \
+    libglib2.0-0 \
+    libgomp1 \
+    && add-apt-repository -y ppa:deadsnakes/ppa \
+    && apt-get update && apt-get install -y --no-install-recommends \
+    python3.11 \
+    python3.11-venv \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+RUN python3.11 -m venv /opt/venv && \
+    /opt/venv/bin/pip install --no-cache-dir --upgrade pip
+
+ARG TORCH_INDEX=cu124
+RUN pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/${TORCH_INDEX}
+
+COPY requirements.txt requirements-gpu.txt scripts/use_headless_opencv.py ./
+RUN pip install --no-cache-dir -r requirements.txt -r requirements-gpu.txt && \
+    pip uninstall -y onnxruntime && \
+    pip install --no-cache-dir --force-reinstall --no-deps "onnxruntime-gpu>=1.19" && \
+    python use_headless_opencv.py && \
+    rm -f use_headless_opencv.py
+
+# .dockerignore excludes models/**, outputs/**, data/raw/videos/, non-commercial corpora, and secrets
+COPY . .
+
+RUN useradd --create-home --uid 10001 app && chown -R app:app /app /opt/venv
+USER app
+
+EXPOSE 8100
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD python -c "import json,sys,urllib.request as u; sys.exit(0 if json.load(u.urlopen('http://127.0.0.1:8100/health', timeout=4)).get('status') == 'ok' else 1)"
+
+CMD ["python", "scripts/remote_gpu_server.py", "--host", "0.0.0.0", "--port", "8100"]

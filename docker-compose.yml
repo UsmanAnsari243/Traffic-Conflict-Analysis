@@ -7,6 +7,8 @@ services:
     environment:
       TCA_HOST: 0.0.0.0
       TCA_API_TOKEN: ${TCA_API_TOKEN:?Set TCA_API_TOKEN before starting the network-exposed container}
+      TCA_LOG_FORMAT: ${TCA_LOG_FORMAT:-json}
+      TCA_ALLOW_PRIVATE_REMOTE: ${TCA_ALLOW_PRIVATE_REMOTE:-0}
     ports:
       # Local-only by default. Publish through a TLS/auth reverse proxy for remote access.
       - "127.0.0.1:${TCA_PORT:-8000}:8000"
@@ -14,13 +16,48 @@ services:
       - ./data:/app/data
       - ./outputs:/app/outputs
       - ./configs:/app/configs
-      # The image contains no model weights: the detector and risk model come from this folder.
+      # Model weights and non-commercial artifacts are mounted externally, never baked into images.
       - ./models:/app/models
     healthcheck:
-      test: ["CMD", "python", "-c", "import json,sys,urllib.request as u; sys.exit(0 if json.load(u.urlopen('http://127.0.0.1:8000/health', timeout=4)).get('ready') else 1)"]
+      test: ["CMD", "python", "-c", "import json,sys,urllib.request as u; sys.exit(0 if json.load(u.urlopen('http://127.0.0.1:8000/livez', timeout=4)).get('status') == 'alive' else 1)"]
       interval: 30s
       timeout: 5s
       start_period: 15s
       retries: 3
     restart: unless-stopped
     command: python src/traffic_conflict/server/api_server.py 8000
+
+  gpu-worker:
+    profiles: ["gpu-worker"]
+    build:
+      context: .
+      dockerfile: Dockerfile.gpu
+    container_name: traffic_conflict_gpu_worker
+    environment:
+      TCA_REMOTE_HOST: 0.0.0.0
+      TCA_REMOTE_PORT: 8100
+      TCA_API_TOKEN: ${TCA_API_TOKEN:?Set TCA_API_TOKEN before starting the GPU worker}
+      TCA_LOG_FORMAT: ${TCA_LOG_FORMAT:-json}
+    ports:
+      # Bind to localhost by default; use a TLS reverse proxy or Tailscale/LAN firewall for remote clients.
+      - "127.0.0.1:${TCA_REMOTE_PORT:-8100}:8100"
+    volumes:
+      # Model weights and non-commercial datasets remain external to the image via volume mounts.
+      - ./models:/app/models
+      - ./configs:/app/configs
+      - ./outputs:/app/outputs
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json,sys,urllib.request as u; sys.exit(0 if json.load(u.urlopen('http://127.0.0.1:8100/health', timeout=4)).get('status') == 'ok' else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    restart: unless-stopped
+    command: python scripts/remote_gpu_server.py --host 0.0.0.0 --port 8100
