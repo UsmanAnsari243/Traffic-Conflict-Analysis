@@ -233,10 +233,18 @@ export function renderEvidence(root) {
     const slot = root.querySelector("#compute-hw-slot");
     if (!slot) return;
     try {
-      const [hwR, modR] = await Promise.all([
+      const [hwR, modR, licR] = await Promise.all([
         apiRequest("/api/v1/system/hardware"),
         apiRequest("/api/v1/models"),
+        apiRequest("/api/v1/system/license").catch(() => null),
       ]);
+      const metaBox = typeof document !== "undefined" ? document.getElementById("agpl-notice-meta") : null;
+      if (metaBox && licR) {
+        metaBox.innerHTML = `
+          <span>License: <code>${esc(licR.spdx_id || "AGPL-3.0-or-later")}</code></span>
+          <span>Scope: <code>${esc(licR.usage_scope || "agpl_commercial_clean")}</code></span>
+          <span>Source: <code>${esc(licR.corresponding_source?.license_file || "LICENSE")}</code></span>`;
+      }
       const hw = hwR.hardware || {};
       const acc = hw.accelerator || {};
       const accelName = String(acc.accelerator || (hw.cuda_available ? "cuda" : hw.mps_available ? "mps" : "cpu")).toUpperCase();

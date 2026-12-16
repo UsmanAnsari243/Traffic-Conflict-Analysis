@@ -1279,3 +1279,181 @@ details.disclosure-inline:not([open])::details-content {
 .demo-chapters .chip-btn:hover { background: var(--accent-soft); }
 .demo-chapters .chip-btn:focus-visible, .demo-frame video:focus-visible { outline: 3px solid var(--accent-btn); outline-offset: 2px; }
 .demo-ts { color: var(--accent-text); font-variant-numeric: tabular-nums; margin-right: 6px; }
+
+/* ======================= AGPL-3.0 Footer & Popover Notice ======================= */
+.app-foot {
+  max-width: var(--maxw);
+  width: 100%;
+  margin: 0 auto;
+  padding: 10px var(--gutter) 24px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--muted);
+}
+.license-popover {
+  max-width: min(560px, calc(100vw - 24px));
+  padding: 20px 22px;
+  margin: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 18px 44px rgba(26, 24, 22, 0.22);
+}
+.license-popover::backdrop {
+  background: rgba(26, 24, 22, 0.35);
+}
+.license-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.license-popover-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+/* ======================= Driver / Operator Live HUD, Radar & TTS ======================= */
+.driver-hud {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.speed-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--good-border);
+  background: var(--good-soft);
+  color: var(--good-ink);
+}
+.speed-banner.sev-caution {
+  border-color: var(--medium-border);
+  background: var(--medium-soft);
+  color: var(--medium-ink);
+}
+.speed-banner.sev-urgent,
+.speed-banner.sev-critical {
+  border-color: var(--high-border);
+  background: var(--high-soft);
+  color: var(--high-ink);
+}
+.speed-banner-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.speed-banner-action {
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+.speed-banner-sub {
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+.speed-banner-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.radar-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.radar-sector {
+  padding: 10px 12px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.radar-sector.sev-caution {
+  border-color: var(--medium-border);
+  background: var(--medium-soft);
+}
+.radar-sector.sev-urgent,
+.radar-sector.sev-critical {
+  border-color: var(--high-border);
+  background: var(--high-soft);
+}
+.radar-sector-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-2);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.radar-sector-dist {
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--ink);
+}
+.radar-sector-meta {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.tts-controls-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+  align-items: end;
+}
+.tts-counters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.dcalib-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+.dcalib-canvas {
+  width: 100%;
+  max-width: 480px;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border-strong);
+  background: #1a1816;
+  cursor: crosshair;
+  display: block;
+}
+@media (max-width: 720px) {
+  .radar-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .dcalib-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -38,6 +38,9 @@
         </svg>
         <span id="generated-at">—</span>
       </div>
+      <div style="padding:0 16px 14px">
+        <button type="button" class="btn btn-ghost btn-sm" id="sidebar-license-btn" popovertarget="agpl-notice-popover" style="width:100%;justify-content:center">AGPL-3.0 Legal Notice</button>
+      </div>
     </aside>
 
     <div class="workspace" id="workspace">
@@ -104,6 +107,32 @@
       <main class="main" id="main" tabindex="-1">
         <div class="view" id="view" role="region" aria-label="Active workspace view"></div>
       </main>
+
+      <footer class="app-foot" id="app-foot" aria-label="Legal and source notice">
+        <span class="app-foot-copy">Traffic Conflict AI — GNU AGPL-3.0-or-later (No Warranty, Sections 15–16)</span>
+        <button type="button" class="btn btn-ghost btn-sm" id="agpl-notice-btn" popovertarget="agpl-notice-popover">
+          AGPL-3.0 Section 13 &amp; Source Notice
+        </button>
+      </footer>
+    </div>
+  </div>
+
+  <div id="agpl-notice-popover" class="license-popover" popover="auto" role="dialog" aria-labelledby="agpl-notice-title">
+    <div class="license-popover-head">
+      <h2 id="agpl-notice-title" style="margin:0;font-size:16px">AGPL-3.0 Appropriate Legal Notices (Section 13)</h2>
+      <button type="button" class="btn btn-ghost btn-sm" popovertarget="agpl-notice-popover" popovertargetaction="hide" aria-label="Close legal notice">Close</button>
+    </div>
+    <p style="margin:8px 0;font-size:13px;color:var(--ink-2)">
+      Traffic Conflict Analysis is free software licensed under the <strong>GNU Affero General Public License v3.0 (AGPL-3.0-or-later)</strong>.
+      There is <strong>NO WARRANTY</strong> for this program to the extent permitted by applicable law (AGPL-3.0 Sections 15 &amp; 16).
+    </p>
+    <p style="margin:8px 0;font-size:12.5px;color:var(--muted)">
+      <strong>Corresponding Source (Section 13):</strong> Users interacting with this application over a network are entitled to receive the Corresponding Source code free of charge via the packaged repository source tree (<code>LICENSE</code>, <code>src/</code>, <code>scripts/</code>, <code>frontend/</code>, <code>configs/</code>) or via <code>GET /api/v1/system/license</code>.
+    </p>
+    <div id="agpl-notice-meta" class="license-popover-meta">
+      <span>License: <code>AGPL-3.0-or-later</code></span>
+      <span>Fonts: Montserrat (SIL OFL 1.1, local)</span>
+      <span>Charts: ECharts (Apache-2.0, local)</span>
     </div>
   </div>
 

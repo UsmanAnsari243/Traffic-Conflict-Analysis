@@ -1,6 +1,6 @@
-// Live Camera / RTSP / Uploaded Clip Monitor — in-browser MJPEG HUD & 700ms telemetry polling.
+// Live Camera / RTSP / Uploaded Clip Monitor — Driver HUD Radar, Anti-Annoyance TTS, Remote GPU Proxy & 3-Click Calibration.
 import { showStream } from "../auth.js";
-import { pageHead, sectionHead, pill, esc, cleanDisplayName, apiRequest, setButtonBusy, showToast, askInlineConfirm, upgradeAllControls } from "./ui.js";
+import { pageHead, sectionHead, pill, esc, cleanDisplayName, apiRequest, setButtonBusy, showToast, askInlineConfirm, upgradeAllControls, keyboardPointer } from "./ui.js";
 
 let _pollTimer = null;
 let _isStreaming = false;
@@ -35,6 +35,26 @@ function resetLiveTelemetry(root, tracksMsg = "Start the stream to list active t
   if (activeAlertsEl) {
     activeAlertsEl.style.display = "none";
     activeAlertsEl.innerHTML = "";
+  }
+  const banner = root.querySelector("#live-speed-banner");
+  const actionLbl = root.querySelector("#live-action-label");
+  const actionSub = root.querySelector("#live-action-sub");
+  const recSpeedEl = root.querySelector("#live-rec-speed");
+  if (banner) {
+    banner.classList.remove("sev-caution", "sev-urgent", "sev-critical");
+  }
+  if (actionLbl) actionLbl.textContent = "CLEAR";
+  if (actionSub) actionSub.textContent = "No active forward hazard advisories.";
+  if (recSpeedEl) recSpeedEl.style.display = "none";
+  for (const z of ["left-front", "front", "right-front"]) {
+    const card = root.querySelector(`#radar-${z}`);
+    const badge = root.querySelector(`#radar-sev-${z}`);
+    const dist = root.querySelector(`#radar-dist-${z}`);
+    const meta = root.querySelector(`#radar-meta-${z}`);
+    if (card) card.classList.remove("sev-caution", "sev-urgent", "sev-critical");
+    if (badge) badge.innerHTML = pill("good", "CLEAR");
+    if (dist) dist.textContent = "—";
+    if (meta) meta.textContent = "No closing hazard";
   }
 }
 
@@ -192,6 +212,156 @@ export function renderLive(root) {
           <p class="caption" style="margin:0">Loading hardware &amp; model registry…</p>
         </div>
       </details>
+
+      <details class="disclosure-panel" id="live-remote-disclosure" style="margin-top:10px;margin-bottom:0">
+        <summary class="disclosure-summary" style="padding:10px 14px;min-block-size:44px">
+          <span class="disclosure-summary-copy">
+            <span class="disclosure-title" style="font-size:13.5px">Remote GPU Inference Server (Thin Client Proxy)</span>
+            <span class="disclosure-sub">Offload live frames to a friend&apos;s GPU PC or Colab worker via local API proxy with automatic CPU ONNX fallback.</span>
+          </span>
+          <span class="disclosure-badge" id="remote-status-badge">Local CPU</span>
+        </summary>
+        <div class="disclosure-body" id="live-remote-body" style="padding:12px 14px">
+          <div class="live-controls" style="margin-bottom:10px">
+            <label id="remote-enable-lbl" style="display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--ink-2);cursor:pointer">
+              <input type="checkbox" id="remote-enable-chk" />
+              Enable Remote GPU Inference
+            </label>
+            <div class="live-field live-field-wide">
+              <label for="remote-url-input">Remote GPU Server URL (proxied locally)</label>
+              <input type="text" id="remote-url-input" class="live-input" placeholder="http://192.168.1.50:8100" />
+            </div>
+            <div class="live-field">
+              <label for="remote-transport-sel">Transport</label>
+              <div class="select-wrap">
+                <select id="remote-transport-sel" aria-label="Remote inference transport">
+                  <option value="http">HTTP /api/v1/infer/frame</option>
+                  <option value="ws">WebSocket /ws/v1/infer</option>
+                </select>
+              </div>
+            </div>
+            <div class="live-field live-field-wide">
+              <label for="remote-token-input">Remote API Token (write-only)</label>
+              <input type="password" id="remote-token-input" class="live-input" autocomplete="off" placeholder="Write-only token (leave blank to keep stored)" />
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            <button type="button" class="btn btn-secondary btn-sm" id="remote-test-btn">Test Connection</button>
+            <button type="button" class="btn btn-primary btn-sm" id="remote-save-btn">Save Remote Config</button>
+            <span id="remote-token-status" class="caption" style="margin:0">Token not configured</span>
+          </div>
+          <p id="remote-test-result" class="caption" role="status" style="margin:8px 0 0"></p>
+        </div>
+      </details>
+
+      <details class="disclosure-panel" id="live-dashcam-calib-disclosure" style="margin-top:10px;margin-bottom:0">
+        <summary class="disclosure-summary" style="padding:10px 14px;min-block-size:44px">
+          <span class="disclosure-summary-copy">
+            <span class="disclosure-title" style="font-size:13.5px">Quick 3-Click Dashcam Calibration Wizard</span>
+            <span class="disclosure-sub">Click horizon center, near-left lane edge, and near-right lane edge to fit metric ground homography.</span>
+          </span>
+          <span class="disclosure-badge" id="dcalib-badge">Auto / Uncalibrated</span>
+        </summary>
+        <div class="disclosure-body" style="padding:12px 14px">
+          <div class="dcalib-grid">
+            <div>
+              <canvas id="dcalib-canvas" class="dcalib-canvas" width="480" height="270" aria-label="Dashcam 3-click horizon and lane calibration canvas"></canvas>
+              <p id="dcalib-step-msg" class="caption" role="status" style="margin:8px 0 0">Step 1/3: Click the horizon vanishing point, then left lane edge, then right lane edge.</p>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:10px">
+              <div class="live-field">
+                <label for="dcalib-cam-id">Target Camera ID</label>
+                <input type="text" id="dcalib-cam-id" class="live-input" value="live-view" />
+              </div>
+              <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px">
+                <div class="live-field">
+                  <label for="dcalib-lane-width">Lane Width (m)</label>
+                  <input type="number" id="dcalib-lane-width" class="live-input" value="3.5" min="1.5" max="12" step="0.1" />
+                </div>
+                <div class="live-field">
+                  <label for="dcalib-lookahead">Lookahead (m)</label>
+                  <input type="number" id="dcalib-lookahead" class="live-input" value="25" min="6" max="120" step="1" />
+                </div>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button type="button" class="btn btn-secondary btn-sm" id="dcalib-preset-btn">Use Standard Dashcam Preset</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="dcalib-reset-btn">Reset Clicks</button>
+                <button type="button" class="btn btn-primary btn-sm" id="dcalib-apply-btn">Apply Calibration</button>
+              </div>
+              <p id="dcalib-result" class="caption" role="status" style="margin:0"></p>
+            </div>
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <section class="panel pad-lg" style="margin-bottom:20px" id="live-driver-hud">
+      ${sectionHead(
+        "Driver Guidance & 3-Sector Directional Radar",
+        "Forward-facing Left-Front, Front, and Right-Front hazard sectors with anti-annoyance TTS speech scheduling."
+      )}
+      <div class="driver-hud">
+        <div class="speed-banner" id="live-speed-banner" role="status" aria-live="polite">
+          <div class="speed-banner-main">
+            <div class="speed-banner-action" id="live-action-label">CLEAR</div>
+            <div class="speed-banner-sub" id="live-action-sub">No active forward hazard advisories.</div>
+          </div>
+          <div class="speed-banner-badges">
+            <span class="pill info num" id="live-rec-speed" style="display:none">— km/h</span>
+            <span id="live-backend-badge">${pill("info", "Local CPU")}</span>
+          </div>
+        </div>
+
+        <div class="radar-grid" id="live-radar-sectors" aria-label="Directional hazard radar">
+          <div class="radar-sector" id="radar-left-front" data-zone="left-front">
+            <div class="radar-sector-head"><span>Left-Front</span><span id="radar-sev-left-front">${pill("good", "CLEAR")}</span></div>
+            <div class="radar-sector-dist num" id="radar-dist-left-front">—</div>
+            <div class="radar-sector-meta num" id="radar-meta-left-front">No closing hazard</div>
+          </div>
+          <div class="radar-sector" id="radar-front" data-zone="front">
+            <div class="radar-sector-head"><span>Front</span><span id="radar-sev-front">${pill("good", "CLEAR")}</span></div>
+            <div class="radar-sector-dist num" id="radar-dist-front">—</div>
+            <div class="radar-sector-meta num" id="radar-meta-front">No closing hazard</div>
+          </div>
+          <div class="radar-sector" id="radar-right-front" data-zone="right-front">
+            <div class="radar-sector-head"><span>Right-Front</span><span id="radar-sev-right-front">${pill("good", "CLEAR")}</span></div>
+            <div class="radar-sector-dist num" id="radar-dist-right-front">—</div>
+            <div class="radar-sector-meta num" id="radar-meta-right-front">No closing hazard</div>
+          </div>
+        </div>
+      </div>
+
+      <div id="live-tts-panel" style="border-top:1px solid var(--border);padding-top:12px">
+        <div class="tts-controls-grid">
+          <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--ink-2);cursor:pointer;min-block-size:40px">
+            <input type="checkbox" id="tts-enable-chk" checked />
+            Spoken TTS Alerts
+          </label>
+          <div class="live-field">
+            <label for="tts-preset-sel">TTS Sensitivity</label>
+            <div class="select-wrap">
+              <select id="tts-preset-sel" aria-label="TTS sensitivity preset">
+                <option value="Conservative">Conservative</option>
+                <option value="Balanced" selected>Balanced</option>
+                <option value="Alert-Only">Alert-Only</option>
+              </select>
+            </div>
+          </div>
+          <div class="live-field">
+            <label for="tts-cooldown-range">Cooldown: <span id="tts-cooldown-val" class="num">10</span> s</label>
+            <input type="range" id="tts-cooldown-range" min="3" max="20" step="1" value="10" aria-label="TTS alert cooldown seconds" />
+          </div>
+          <div style="display:flex;gap:8px;align-items:center">
+            <button type="button" class="btn btn-secondary btn-sm" id="tts-test-btn">Test Voice</button>
+            <span id="tts-voice-status" class="caption" style="margin:0">Gesture primes audio</span>
+          </div>
+        </div>
+        <div class="tts-counters num">
+          <span>Spoken: <strong id="tts-spoken-count">0</strong></span>
+          <span>Suppressed (anti-nag): <strong id="tts-suppressed-count">0</strong></span>
+          <span>Preempted: <strong id="tts-preempted-count">0</strong></span>
+        </div>
+      </div>
     </section>
 
     <div class="grid c32" style="align-items:start">
@@ -299,6 +469,347 @@ export function renderLive(root) {
   const tracksWrapEl = root.querySelector("#live-tracks-wrap");
   const activeAlertsEl = root.querySelector("#live-active-alerts");
   const recentListEl = root.querySelector("#live-recent-list");
+
+  // Browser TTS state with strict user-gesture priming & empty getVoices() headless guard
+  const ttsEnableChk = root.querySelector("#tts-enable-chk");
+  const ttsPresetSel = root.querySelector("#tts-preset-sel");
+  const ttsCooldownRange = root.querySelector("#tts-cooldown-range");
+  const ttsCooldownVal = root.querySelector("#tts-cooldown-val");
+  const ttsTestBtn = root.querySelector("#tts-test-btn");
+  const ttsVoiceStatus = root.querySelector("#tts-voice-status");
+  const ttsSpokenEl = root.querySelector("#tts-spoken-count");
+  const ttsSuppressedEl = root.querySelector("#tts-suppressed-count");
+  const ttsPreemptedEl = root.querySelector("#tts-preempted-count");
+  const _spokenEventIds = new Set();
+  let _ttsPrimed = false;
+  let _voicesBound = false;
+
+  function getSpeechSynthesis() {
+    if (typeof window === "undefined" || !("speechSynthesis" in window) || !window.speechSynthesis) {
+      return null;
+    }
+    return window.speechSynthesis;
+  }
+
+  function primeBrowserSpeech() {
+    _ttsPrimed = true;
+    const synth = getSpeechSynthesis();
+    if (!synth) {
+      if (ttsVoiceStatus) ttsVoiceStatus.textContent = "Speech API unavailable";
+      return null;
+    }
+    try {
+      const voices = typeof synth.getVoices === "function" ? synth.getVoices() : [];
+      if (!voices.length && !_voicesBound && typeof synth.addEventListener === "function") {
+        _voicesBound = true;
+        synth.addEventListener("voiceschanged", () => {
+          try {
+            const loaded = typeof synth.getVoices === "function" ? synth.getVoices() : [];
+            if (ttsVoiceStatus && root.isConnected && loaded.length) {
+              ttsVoiceStatus.textContent = `${loaded.length} voice(s) ready`;
+            }
+          } catch { /* ignore headless voiceschanged errors */ }
+        });
+      }
+      if (ttsVoiceStatus) {
+        ttsVoiceStatus.textContent = voices.length ? `${voices.length} voice(s) ready` : "Default voice (headless safe)";
+      }
+    } catch {
+      if (ttsVoiceStatus) ttsVoiceStatus.textContent = "Speech guarded";
+    }
+    return synth;
+  }
+
+  function speakBrowserUtterance(text, { preempt = false, force = false } = {}) {
+    if (!text) return;
+    if (!force && (!ttsEnableChk?.checked || !_ttsPrimed)) return;
+    const synth = getSpeechSynthesis();
+    if (!synth || typeof SpeechSynthesisUtterance === "undefined") return;
+    try {
+      if (preempt && typeof synth.cancel === "function") {
+        synth.cancel();
+      }
+      const utt = new SpeechSynthesisUtterance(String(text));
+      const voices = typeof synth.getVoices === "function" ? synth.getVoices() : [];
+      if (voices.length) {
+        const en = voices.find((v) => String(v.lang || "").toLowerCase().startsWith("en"));
+        if (en) utt.voice = en;
+      }
+      utt.rate = 1.05;
+      if (typeof synth.speak === "function") {
+        synth.speak(utt);
+      }
+    } catch { /* never throw in headless browsers */ }
+  }
+
+  async function syncTtsSettingsToServer() {
+    try {
+      await apiRequest("/api/v1/live/tts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          enabled: Boolean(ttsEnableChk?.checked ?? true),
+          preset: String(ttsPresetSel?.value || "Balanced"),
+          cooldown_override_s: Number(ttsCooldownRange?.value || 10),
+        }),
+      });
+    } catch { /* offline / mocked tests ignore */ }
+  }
+
+  ttsEnableChk?.addEventListener("change", () => {
+    primeBrowserSpeech();
+    if (!ttsEnableChk.checked) {
+      const synth = getSpeechSynthesis();
+      try { synth?.cancel?.(); } catch { /* ignore */ }
+    }
+    syncTtsSettingsToServer();
+  });
+
+  ttsPresetSel?.addEventListener("change", () => {
+    primeBrowserSpeech();
+    syncTtsSettingsToServer();
+  });
+
+  ttsCooldownRange?.addEventListener("input", () => {
+    if (ttsCooldownVal) ttsCooldownVal.textContent = String(ttsCooldownRange.value);
+  });
+
+  ttsCooldownRange?.addEventListener("change", () => {
+    syncTtsSettingsToServer();
+  });
+
+  ttsTestBtn?.addEventListener("click", () => {
+    primeBrowserSpeech();
+    speakBrowserUtterance("Traffic conflict voice guidance ready.", { preempt: true, force: true });
+    if (ttsVoiceStatus) ttsVoiceStatus.textContent = "Test utterance queued";
+  });
+
+  // Remote GPU Inference Config UI (write-only token via /api/v1/remote/*)
+  const remoteEnableChk = root.querySelector("#remote-enable-chk");
+  const remoteUrlInput = root.querySelector("#remote-url-input");
+  const remoteTransportSel = root.querySelector("#remote-transport-sel");
+  const remoteTokenInput = root.querySelector("#remote-token-input");
+  const remoteTokenStatus = root.querySelector("#remote-token-status");
+  const remoteStatusBadge = root.querySelector("#remote-status-badge");
+  const remoteTestBtn = root.querySelector("#remote-test-btn");
+  const remoteSaveBtn = root.querySelector("#remote-save-btn");
+  const remoteTestResult = root.querySelector("#remote-test-result");
+
+  function applyRemoteStateUi(cfg) {
+    if (!root.isConnected || !cfg) return;
+    if (remoteEnableChk) remoteEnableChk.checked = Boolean(cfg.enabled);
+    if (remoteUrlInput && cfg.url != null && !remoteUrlInput.value) {
+      remoteUrlInput.value = String(cfg.url);
+    }
+    if (remoteTransportSel && cfg.transport) {
+      remoteTransportSel.value = String(cfg.transport);
+      upgradeAllControls(remoteTransportSel.parentElement || remoteTransportSel);
+    }
+    if (remoteTokenStatus) {
+      remoteTokenStatus.textContent = cfg.token_configured
+        ? `Token stored (${cfg.token_masked || "****"})`
+        : "No token stored";
+    }
+    if (remoteStatusBadge) {
+      if (!cfg.enabled) remoteStatusBadge.textContent = "Local CPU";
+      else if (cfg.circuit_state === "open") remoteStatusBadge.textContent = "Fallback Local (Circuit Open)";
+      else if (cfg.last_rtt_ms != null) remoteStatusBadge.textContent = `Remote GPU · ${cfg.last_rtt_ms} ms`;
+      else remoteStatusBadge.textContent = "Remote GPU Enabled";
+    }
+  }
+
+  async function loadRemoteConfig() {
+    try {
+      const cfg = await apiRequest("/api/v1/remote/config");
+      applyRemoteStateUi(cfg);
+    } catch { /* offline / static mode */ }
+  }
+  loadRemoteConfig();
+
+  remoteTestBtn?.addEventListener("click", async () => {
+    const url = (remoteUrlInput?.value || "").trim();
+    const tok = (remoteTokenInput?.value || "").trim();
+    const transport = remoteTransportSel?.value || "http";
+    if (!url) {
+      if (remoteTestResult) remoteTestResult.textContent = "Enter a remote GPU server URL first.";
+      return;
+    }
+    setButtonBusy(remoteTestBtn, true, "Testing…");
+    try {
+      const res = await apiRequest("/api/v1/remote/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url, api_token: tok || undefined, transport }),
+      });
+      if (remoteTestResult) {
+        const gpu = res.capabilities?.gpu_name || res.capabilities?.gpu_tier || "Remote worker";
+        remoteTestResult.textContent = `Connected to ${gpu} (${res.rtt_ms} ms RTT).`;
+      }
+      if (remoteStatusBadge) remoteStatusBadge.textContent = `Remote Ready · ${res.rtt_ms} ms`;
+      showToast(`Remote GPU reachable (${res.rtt_ms} ms)`, "good");
+    } catch (err) {
+      if (remoteTestResult) remoteTestResult.textContent = `Probe failed: ${err.message}`;
+      showToast(err.message, "error");
+    } finally {
+      setButtonBusy(remoteTestBtn, false);
+    }
+  });
+
+  remoteSaveBtn?.addEventListener("click", async () => {
+    const enabled = Boolean(remoteEnableChk?.checked);
+    const url = (remoteUrlInput?.value || "").trim();
+    const tok = (remoteTokenInput?.value || "").trim();
+    const transport = remoteTransportSel?.value || "http";
+    setButtonBusy(remoteSaveBtn, true, "Saving…");
+    try {
+      const res = await apiRequest("/api/v1/remote/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled, url, api_token: tok || undefined, transport }),
+      });
+      if (remoteTokenInput) remoteTokenInput.value = "";
+      applyRemoteStateUi(res);
+      if (remoteTestResult) remoteTestResult.textContent = enabled ? "Remote GPU inference configured." : "Switched to local CPU inference.";
+      showToast(enabled ? "Remote GPU inference enabled" : "Local CPU inference active", "good");
+    } catch (err) {
+      if (remoteTestResult) remoteTestResult.textContent = `Save failed: ${err.message}`;
+      showToast(err.message, "error");
+    } finally {
+      setButtonBusy(remoteSaveBtn, false);
+    }
+  });
+
+  // Quick 3-click Dashcam Calibration Wizard
+  const dcalibCanvas = root.querySelector("#dcalib-canvas");
+  const dcalibStepMsg = root.querySelector("#dcalib-step-msg");
+  const dcalibCamId = root.querySelector("#dcalib-cam-id");
+  const dcalibLaneW = root.querySelector("#dcalib-lane-width");
+  const dcalibLookahead = root.querySelector("#dcalib-lookahead");
+  const dcalibPresetBtn = root.querySelector("#dcalib-preset-btn");
+  const dcalibResetBtn = root.querySelector("#dcalib-reset-btn");
+  const dcalibApplyBtn = root.querySelector("#dcalib-apply-btn");
+  const dcalibResult = root.querySelector("#dcalib-result");
+  const dcalibBadge = root.querySelector("#dcalib-badge");
+  let dcalibClicks = [];
+
+  function drawDcalibCanvas() {
+    if (!dcalibCanvas || typeof dcalibCanvas.getContext !== "function") return;
+    const ctx = dcalibCanvas.getContext("2d");
+    if (!ctx) return;
+    const w = dcalibCanvas.width || 480;
+    const h = dcalibCanvas.height || 270;
+    ctx.fillStyle = "#1a1816";
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = "rgba(255,255,255,0.16)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, h * 0.42);
+    ctx.lineTo(w, h * 0.42);
+    ctx.stroke();
+
+    if (streamImg && streamImg.naturalWidth > 0 && streamImg.style.display !== "none") {
+      try { ctx.drawImage(streamImg, 0, 0, w, h); } catch { /* ignore tainted draw */ }
+    }
+
+    const labels = ["1: Horizon", "2: Left Lane", "3: Right Lane"];
+    const colors = ["#f59e0b", "#22c55e", "#38bdf8"];
+    dcalibClicks.forEach((pt, idx) => {
+      ctx.fillStyle = colors[idx] || "#fff";
+      ctx.beginPath();
+      ctx.arc(pt[0], pt[1], 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.font = "11px sans-serif";
+      ctx.fillText(labels[idx] || String(idx + 1), pt[0] + 8, pt[1] + 4);
+    });
+    if (dcalibClicks.length >= 3) {
+      const [vp, lPt, rPt] = dcalibClicks;
+      ctx.strokeStyle = "#f59e0b";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(lPt[0], lPt[1]);
+      ctx.lineTo(vp[0], vp[1]);
+      ctx.lineTo(rPt[0], rPt[1]);
+      ctx.closePath();
+      ctx.stroke();
+    }
+  }
+
+  if (dcalibCanvas && typeof dcalibCanvas.getContext === "function") {
+    keyboardPointer(dcalibCanvas);
+    drawDcalibCanvas();
+    dcalibCanvas.addEventListener("click", (e) => {
+      if (dcalibClicks.length >= 3) dcalibClicks = [];
+      const rect = dcalibCanvas.getBoundingClientRect();
+      const scaleX = (dcalibCanvas.width || 480) / Math.max(rect.width || 480, 1);
+      const scaleY = (dcalibCanvas.height || 270) / Math.max(rect.height || 270, 1);
+      const x = Math.round((e.clientX - rect.left) * scaleX);
+      const y = Math.round((e.clientY - rect.top) * scaleY);
+      dcalibClicks.push([x, y]);
+      drawDcalibCanvas();
+      if (dcalibStepMsg) {
+        if (dcalibClicks.length === 1) dcalibStepMsg.textContent = "Step 2/3: Click the near-left lane boundary.";
+        else if (dcalibClicks.length === 2) dcalibStepMsg.textContent = "Step 3/3: Click the near-right lane boundary.";
+        else dcalibStepMsg.textContent = "3 points captured. Click Apply Calibration to fit ground homography.";
+      }
+    });
+  }
+
+  dcalibPresetBtn?.addEventListener("click", () => {
+    dcalibClicks = [[240, 112], [120, 240], [360, 240]];
+    drawDcalibCanvas();
+    if (dcalibStepMsg) dcalibStepMsg.textContent = "Standard dashcam trapezoid loaded. Click Apply Calibration.";
+  });
+
+  dcalibResetBtn?.addEventListener("click", () => {
+    dcalibClicks = [];
+    drawDcalibCanvas();
+    if (dcalibStepMsg) dcalibStepMsg.textContent = "Step 1/3: Click the horizon vanishing point, then left lane edge, then right lane edge.";
+    if (dcalibResult) dcalibResult.textContent = "";
+  });
+
+  dcalibApplyBtn?.addEventListener("click", async () => {
+    if (dcalibClicks.length < 3) {
+      dcalibClicks = [[240, 112], [120, 240], [360, 240]];
+      drawDcalibCanvas();
+    }
+    const cid = (dcalibCamId?.value || "live-view").trim() || "live-view";
+    setButtonBusy(dcalibApplyBtn, true, "Calibrating…");
+    try {
+      const res = await apiRequest(`/api/v1/cameras/${encodeURIComponent(cid)}/calibrate-dashcam`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clicks: dcalibClicks,
+          lane_width_m: Number(dcalibLaneW?.value || 3.5),
+          lookahead_m: Number(dcalibLookahead?.value || 25),
+          img_w: dcalibCanvas?.width || 480,
+          img_h: dcalibCanvas?.height || 270,
+        }),
+      });
+      if (dcalibBadge) dcalibBadge.textContent = `Calibrated (${res.reprojection_error_m} m err)`;
+      if (dcalibResult) dcalibResult.textContent = `Homography fitted for ${cid} (err=${res.reprojection_error_m} m).`;
+      showToast(`Dashcam calibrated for ${cid}`, "good");
+    } catch (err) {
+      if (dcalibResult) dcalibResult.textContent = `Calibration rejected: ${err.message}`;
+      showToast(err.message, "error");
+    } finally {
+      setButtonBusy(dcalibApplyBtn, false);
+    }
+  });
+
+  // Populate AGPL-3.0 Section 13 notice metadata from local API
+  (async () => {
+    try {
+      const lic = await apiRequest("/api/v1/system/license");
+      const metaBox = typeof document !== "undefined" ? document.getElementById("agpl-notice-meta") : null;
+      if (metaBox && lic) {
+        metaBox.innerHTML = `
+          <span>License: <code>${esc(lic.spdx_id || "AGPL-3.0-or-later")}</code></span>
+          <span>Scope: <code>${esc(lic.usage_scope || "agpl_commercial_clean")}</code></span>
+          <span>Source: <code>${esc(lic.corresponding_source?.license_file || "LICENSE")}</code></span>`;
+      }
+    } catch { /* offline / mocked tests ignore */ }
+  })();
 
   async function loadUploadedClips() {
     if (!uploadedSel) return;
@@ -704,6 +1215,104 @@ export function renderLive(root) {
       if (stateSlot) stateSlot.innerHTML = pill("high", "Error");
     } else if (_isStreaming && isRunning !== false && stateSlot) {
       stateSlot.innerHTML = pill("good", "Live");
+    }
+
+    // Update Driver HUD: Speed Action Banner + 3-Sector Directional Radar + TTS counters/utterances
+    const guidance = data.guidance && typeof data.guidance === "object" ? data.guidance : null;
+    const bannerEl = root.querySelector("#live-speed-banner");
+    const actionLbl = root.querySelector("#live-action-label");
+    const actionSub = root.querySelector("#live-action-sub");
+    const recSpeedEl = root.querySelector("#live-rec-speed");
+    const backendBadgeEl = root.querySelector("#live-backend-badge");
+
+    const sev = String(guidance?.highest_severity || "clear").toLowerCase();
+    const act = String(guidance?.action || "none").toLowerCase();
+    const actionTitles = {
+      brake_now: "BRAKE NOW",
+      slow_down: "SLOW DOWN",
+      ease_off: "EASE OFF",
+      monitor: "CAUTION",
+      none: "CLEAR",
+    };
+    if (bannerEl) {
+      bannerEl.classList.remove("sev-caution", "sev-urgent", "sev-critical");
+      if (sev === "caution" || sev === "urgent" || sev === "critical") {
+        bannerEl.classList.add(`sev-${sev}`);
+      }
+    }
+    if (actionLbl) actionLbl.textContent = actionTitles[act] || sev.toUpperCase();
+    if (actionSub) actionSub.textContent = String(guidance?.instruction || "Clear ahead");
+    if (recSpeedEl) {
+      if (guidance?.recommended_speed_kmh != null && Number.isFinite(Number(guidance.recommended_speed_kmh))) {
+        recSpeedEl.style.display = "inline-flex";
+        recSpeedEl.textContent = `${Math.round(Number(guidance.recommended_speed_kmh))} km/h`;
+      } else {
+        recSpeedEl.style.display = "none";
+      }
+    }
+    if (backendBadgeEl) {
+      const bk = String(data.inference_backend || "local_cpu");
+      const rtt = data.remote_rtt_ms != null ? ` · ${Number(data.remote_rtt_ms).toFixed(0)} ms` : "";
+      if (bk === "remote_gpu" || bk === "remote") {
+        backendBadgeEl.innerHTML = pill("good", `Remote GPU${rtt}`);
+      } else if (bk === "fallback_local") {
+        backendBadgeEl.innerHTML = pill("medium", "Fallback Local");
+      } else {
+        backendBadgeEl.innerHTML = pill("info", "Local CPU");
+      }
+    }
+
+    const zones = guidance?.zones && typeof guidance.zones === "object" ? guidance.zones : {};
+    for (const z of ["left-front", "front", "right-front"]) {
+      const info = zones[z] || {};
+      const zSev = String(info.severity || "clear").toLowerCase();
+      const card = root.querySelector(`#radar-${z}`);
+      const sevSlot = root.querySelector(`#radar-sev-${z}`);
+      const distSlot = root.querySelector(`#radar-dist-${z}`);
+      const metaSlot = root.querySelector(`#radar-meta-${z}`);
+      if (card) {
+        card.classList.remove("sev-caution", "sev-urgent", "sev-critical");
+        if (zSev === "caution" || zSev === "urgent" || zSev === "critical") {
+          card.classList.add(`sev-${zSev}`);
+        }
+      }
+      if (sevSlot) {
+        const pLvl = zSev === "critical" || zSev === "urgent" ? "high" : zSev === "caution" ? "medium" : "good";
+        sevSlot.innerHTML = pill(pLvl, zSev.toUpperCase());
+      }
+      if (distSlot) {
+        distSlot.textContent = info.closest_m != null && Number.isFinite(Number(info.closest_m))
+          ? `${Number(info.closest_m).toFixed(1)} m`
+          : "—";
+      }
+      if (metaSlot) {
+        if (info.cls) {
+          const cs = info.closing_speed_mps != null && Number.isFinite(Number(info.closing_speed_mps))
+            ? ` · ${Number(info.closing_speed_mps) >= 0 ? "+" : ""}${Number(info.closing_speed_mps).toFixed(1)} m/s`
+            : "";
+          metaSlot.textContent = `${String(info.cls)} (${info.count || 1})${cs}`;
+        } else {
+          metaSlot.textContent = "No closing hazard";
+        }
+      }
+    }
+
+    const ttsStats = data.tts_stats && typeof data.tts_stats === "object" ? data.tts_stats : null;
+    if (ttsStats) {
+      if (ttsSpokenEl) ttsSpokenEl.textContent = String(ttsStats.spoken_count ?? 0);
+      if (ttsSuppressedEl) ttsSuppressedEl.textContent = String(ttsStats.suppressed_count ?? 0);
+      if (ttsPreemptedEl) ttsPreemptedEl.textContent = String(ttsStats.preempted_count ?? 0);
+    }
+
+    const ttsEvents = Array.isArray(data.tts_events) ? data.tts_events : [];
+    for (const ev of ttsEvents) {
+      if (!ev || !ev.event_id || _spokenEventIds.has(ev.event_id)) continue;
+      _spokenEventIds.add(ev.event_id);
+      if (_spokenEventIds.size > 100) {
+        const first = _spokenEventIds.values().next().value;
+        _spokenEventIds.delete(first);
+      }
+      speakBrowserUtterance(ev.text, { preempt: Boolean(ev.preempts_active) });
     }
 
     if (tracksWrapEl) {
