@@ -10,6 +10,17 @@ from __future__ import annotations
 
 import numpy as np
 
+from .fast_ops import (
+    collision_probability_2d_vec,
+    delta_v_2d_vec,
+    drac_2d_vec,
+    mttc_2d_vec,
+    psd_2d_vec,
+    ttc_2d_vec,
+    ttc_obb_2d_vec,
+    ttc_uncertainty_2d_vec,
+)
+
 COMFORTABLE_DECEL_MPS2 = 3.4  # AASHTO standard comfortable design braking threshold (Allen et al., 1978)
 EMERGENCY_DECEL_MPS2 = 6.0  # Dry-pavement emergency crash-avoidance braking threshold
 
@@ -90,17 +101,7 @@ def ttc_2d(dx, dy, dvx, dvy, radius=2.5):
       diverging grazing passes.
     - Guards against zero relative speed (:math:`a \\le 10^{-9}`) and negative discriminant.
     """
-    dx, dy, dvx, dvy, rad = map(np.asarray, (dx, dy, dvx, dvy, radius))
-    a = dvx**2 + dvy**2
-    b = 2 * (dx * dvx + dy * dvy)
-    c = dx**2 + dy**2 - rad**2
-    disc = b**2 - 4 * a * c
-    with np.errstate(divide="ignore", invalid="ignore"):
-        t = (-b - np.sqrt(np.maximum(disc, 0.0))) / (2 * a)
-    ttc = np.where((disc >= 0) & (a > 1e-9) & (t >= 0), t, np.inf)
-    # When c <= 0, return 0.0 if closing (b <= 0) or deeply overlapping; if diverging at outer margin, inf
-    deep_or_closing = (c <= 0) & ((b <= 0) | ((dx**2 + dy**2) <= (0.85 * rad) ** 2))
-    return np.where(deep_or_closing, 0.0, ttc)
+    return ttc_2d_vec(dx, dy, dvx, dvy, radius=radius)
 
 
 def ttc_obb_2d(dx, dy, dvx, dvy, heading_a, heading_b, len_a=4.5, wid_a=1.8, len_b=4.5, wid_b=1.8,
@@ -110,12 +111,20 @@ def ttc_obb_2d(dx, dy, dvx, dvy, heading_a, heading_b, len_a=4.5, wid_a=1.8, len
     The ellipse in ``_ttc_obb_in_frame`` is aligned with one of the two, so it is evaluated in both frames and
     the earlier time is taken.
     """
-    one = _ttc_obb_in_frame(dx, dy, dvx, dvy, heading_a, heading_b, len_a, wid_a, len_b, wid_b,
-                            dist_sigma_m, carriageway_separated)
-    other = _ttc_obb_in_frame(-np.asarray(dx), -np.asarray(dy), -np.asarray(dvx), -np.asarray(dvy),
-                              heading_b, heading_a, len_b, wid_b, len_a, wid_a,
-                              dist_sigma_m, carriageway_separated)
-    return np.minimum(one, other)
+    return ttc_obb_2d_vec(
+        dx,
+        dy,
+        dvx,
+        dvy,
+        heading_a,
+        heading_b,
+        len_a=len_a,
+        wid_a=wid_a,
+        len_b=len_b,
+        wid_b=wid_b,
+        dist_sigma_m=dist_sigma_m,
+        carriageway_separated=carriageway_separated,
+    )
 
 
 def _ttc_obb_in_frame(
@@ -261,31 +270,16 @@ def mttc_2d(distance, closing_speed, rel_accel, ttc_2d_val, miss_distance, radiu
     - Zero-clearance (:math:`d_{\\text{eff}} \\le 0`) only yields ``0.0`` when closing (:math:`v_{\\text{close}} > 0`)
       and not flagged as ``carriageway_separated`` or high horizon uncertainty.
     """
-    dist, v_close, a_close, t2d, miss, rad = map(
-        np.asarray, (distance, closing_speed, rel_accel, ttc_2d_val, miss_distance, radius)
+    return mttc_2d_vec(
+        distance,
+        closing_speed,
+        rel_accel,
+        ttc_2d_val,
+        miss_distance,
+        radius=radius,
+        dist_sigma_m=dist_sigma_m,
+        carriageway_separated=carriageway_separated,
     )
-    d_eff = np.maximum(dist - rad, 0.0)
-    on_corridor = np.isfinite(t2d) | ((miss < rad * 1.25) & (v_close > 0.5))
-    if carriageway_separated is not None:
-        sep = np.asarray(carriageway_separated, dtype=bool)
-        on_corridor = on_corridor & (~sep)
-
-    # Solve 0.5 * a_close * t^2 + v_close * t - d_eff = 0
-    disc = v_close**2 + 2.0 * a_close * d_eff
-    with np.errstate(divide="ignore", invalid="ignore"):
-        sq = np.sqrt(np.maximum(disc, 0.0))
-        t1 = (-v_close + sq) / a_close
-        t2 = (-v_close - sq) / a_close
-    t_quad = np.where((t1 >= 0) & ((t2 < 0) | (t1 <= t2)), t1, np.where(t2 >= 0, t2, np.inf))
-    t_lin = np.where(v_close > 0.1, d_eff / np.maximum(v_close, 0.1), np.inf)
-    mttc = np.where(np.abs(a_close) < 1e-3, t_lin, np.where(disc >= 0, t_quad, np.inf))
-
-    valid_zero = (d_eff <= 0) & ((v_close > 0.0) | (t2d == 0.0))
-    if dist_sigma_m is not None:
-        sig = np.asarray(dist_sigma_m, dtype=float)
-        valid_zero = valid_zero & ~((sig > 1.8) & (dist > rad * 0.85))
-    mttc = np.where(valid_zero, 0.0, mttc)
-    return np.where(on_corridor, mttc, np.inf)
 
 
 def drac_2d(distance, closing_speed, ttc_2d_val, miss_distance, radius=2.5):
@@ -302,11 +296,7 @@ def drac_2d(distance, closing_speed, ttc_2d_val, miss_distance, radius=2.5):
     Units: :math:`\\text{m/s}^2`. Values exceeding :math:`3.4\\text{ m/s}^2` (AASHTO comfortable limit) indicate
     significant braking demand; values exceeding :math:`6.0\\text{ m/s}^2` indicate emergency crash-avoidance braking.
     """
-    dist, v_close, t2d, miss, rad = map(np.asarray, (distance, closing_speed, ttc_2d_val, miss_distance, radius))
-    d_eff = np.maximum(dist - rad, 0.25)
-    on_corridor = np.isfinite(t2d) | (miss < rad * 1.35)
-    raw = (np.maximum(v_close, 0.0) ** 2) / (2.0 * d_eff)
-    return np.where(on_corridor & (v_close > 0.2), raw, 0.0)
+    return drac_2d_vec(distance, closing_speed, ttc_2d_val, miss_distance, radius=radius)
 
 
 def psd_2d_array(
@@ -316,12 +306,7 @@ def psd_2d_array(
     decel_mps2: float = COMFORTABLE_DECEL_MPS2,
 ) -> np.ndarray:
     """Vectorized 2D Proportion of Stopping Distance (PSD) for arrays or scalars."""
-    dist, v_close, rad = map(np.asarray, (distance, closing_speed, radius))
-    closing = np.maximum(v_close.astype(float), 0.0)
-    d_avail = np.maximum(dist.astype(float) - rad, 0.1)
-    d_stop = (closing**2) / (2.0 * max(float(decel_mps2), 0.5))
-    raw = np.where(closing > 0.5, d_avail / np.maximum(d_stop, 0.2), 99.0)
-    return np.round(np.clip(raw, 0.0, 99.0), 3)
+    return psd_2d_vec(distance, closing_speed, radius=radius, decel_mps2=decel_mps2)
 
 
 def psd_2d(distance, closing_speed, radius=2.5, acceptable_decel: float = COMFORTABLE_DECEL_MPS2):
@@ -370,12 +355,7 @@ def delta_v_2d(rel_speed, mass_a=1500.0, mass_b=1500.0):
     mass_a, mass_b : float or array_like
         Masses of road users A and B (:math:`\\text{kg}`).
     """
-    rv = np.asarray(rel_speed, dtype=float)
-    ma = np.asarray(mass_a, dtype=float)
-    mb = np.asarray(mass_b, dtype=float)
-    heavier = np.maximum(ma, mb)
-    dv_mps = rv * (heavier / np.maximum(ma + mb, 1.0))
-    return np.round(dv_mps * 3.6, 1)
+    return delta_v_2d_vec(rel_speed, mass_a=mass_a, mass_b=mass_b)
 
 
 def ttc_uncertainty_2d(distance, closing_speed, dist_sigma_m=0.25, vel_sigma_mps=0.20, ttc_val=None):
@@ -417,28 +397,13 @@ def ttc_uncertainty_2d(distance, closing_speed, dist_sigma_m=0.25, vel_sigma_mps
         ``(ttc_sigma_s, ttc_confidence)`` where ``ttc_sigma_s`` is in seconds (capped at 30.0 s for finite TTC,
         ``np.inf`` when TTC is infinite) and ``ttc_confidence`` is in :math:`[0, 1]`.
     """
-    d = np.asarray(distance, dtype=float)
-    vc = np.asarray(closing_speed, dtype=float)
-    sd = np.maximum(np.asarray(dist_sigma_m, dtype=float), 0.0)
-    sv = np.maximum(np.asarray(vel_sigma_mps, dtype=float), 0.0)
-
-    if ttc_val is None:
-        with np.errstate(divide="ignore", invalid="ignore"):
-            ttc = np.where(vc > 0.1, np.maximum(d, 0.0) / np.maximum(vc, 0.1), np.inf)
-    else:
-        ttc = np.asarray(ttc_val, dtype=float)
-
-    rel_d = sd / np.maximum(d, 0.5)
-    rel_v = sv / np.maximum(np.abs(vc), 0.5)
-    rel_err = np.hypot(rel_d, rel_v)
-
-    ttc_eff = np.where(np.isfinite(ttc), np.maximum(ttc, 0.15), np.nan)
-    with np.errstate(invalid="ignore"):
-        sigma_ttc = np.where(np.isfinite(ttc), np.clip(ttc_eff * rel_err, 0.0, 30.0), np.inf)
-
-    conf = np.exp(-0.35 * np.clip(rel_err, 0.0, 10.0)) * np.exp(-0.15 * np.maximum(sd - 0.5, 0.0))
-    conf = np.clip(np.nan_to_num(conf, nan=0.5), 0.0, 1.0)
-    return sigma_ttc, conf
+    return ttc_uncertainty_2d_vec(
+        distance,
+        closing_speed,
+        dist_sigma_m=dist_sigma_m,
+        vel_sigma_mps=vel_sigma_mps,
+        ttc_val=ttc_val,
+    )
 
 
 def collision_probability_2d(ttc_2d_val, miss_distance, t_closest, closing_speed,
@@ -454,11 +419,11 @@ def collision_probability_2d(ttc_2d_val, miss_distance, t_closest, closing_speed
         P_{\\text{time}} = \\exp\\left(-\\frac{\\max(t_{\\text{eff}}, 0)}{2.2}\\right), \\quad
         P_{\\text{coll}} = P_{\\text{lat}} \\cdot P_{\\text{time}}
     """
-    t2d, miss, tc, v_close, rad = map(np.asarray, (ttc_2d_val, miss_distance, t_closest, closing_speed, radius))
-    clearance = np.maximum(miss - rad, 0.0)
-    p_lat = np.exp(-0.5 * (clearance / max(sigma_lat, 1e-3)) ** 2)
-    t_eff = np.where(np.isfinite(t2d), t2d, np.where(v_close > 0.5, tc, np.inf))
-    p_time = np.where(np.isfinite(t_eff), np.exp(-np.maximum(t_eff, 0.0) / 2.2), 0.0)
-    overlap = (t2d == 0.0)
-    prob = np.where(overlap, 1.0, np.where(v_close > 0.2, p_lat * p_time, 0.0))
-    return np.clip(prob, 0.0, 1.0)
+    return collision_probability_2d_vec(
+        ttc_2d_val,
+        miss_distance,
+        t_closest,
+        closing_speed,
+        radius=radius,
+        sigma_lat=sigma_lat,
+    )

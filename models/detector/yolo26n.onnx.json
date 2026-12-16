@@ -1,0 +1,13 @@
+{
+  "format": "onnx_fp32",
+  "precision": "fp32",
+  "opset": 17,
+  "backend": "onnx",
+  "license": "AGPL-3.0",
+  "usage_scope": "agpl_commercial_clean",
+  "artifact_sha256": "182b583c880ad95f3595bdeb143750459ef875aa322a8f4ff2300a5d22b1f446",
+  "source_model_sha256": "9b09cc8bf347f0fc8a5f7657480587f25db09b34bf33b0652110fb03a8ad4fef",
+  "parity_max_abs_diff": 0.0,
+  "imgsz": 640,
+  "dynamic": true
+}

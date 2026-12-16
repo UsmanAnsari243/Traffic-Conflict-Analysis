@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import pickle
 import time
 from datetime import UTC, datetime
@@ -17,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[3]
 MODELS_ROOT = (ROOT / "models").resolve()
 MAX_MODEL_BYTES = 500 * 1024 * 1024
 ALLOWED_MODEL_EXTENSIONS: dict[str, frozenset[str]] = {
-    "risk": frozenset({".joblib", ".pt"}),
+    "risk": frozenset({".joblib", ".pt", ".onnx"}),
     "detector": frozenset({".pt", ".onnx", ".engine"}),
 }
 
@@ -107,19 +108,26 @@ def _model_type(path: Path) -> str:
     suffix = path.suffix.lower()
     if suffix in (".joblib", ".pkl"):
         return "risk"
+    parent_name = path.parent.name.lower()
+    if parent_name == "risk":
+        return "risk"
+    if parent_name == "detector":
+        return "detector"
+    try:
+        resolved = path.resolve(strict=False)
+        risk_root = (MODELS_ROOT / "risk").resolve(strict=False)
+        det_root = (MODELS_ROOT / "detector").resolve(strict=False)
+        if resolved.is_relative_to(risk_root):
+            return "risk"
+        if resolved.is_relative_to(det_root):
+            return "detector"
+    except OSError:
+        pass
+    parts = [p.lower() for p in path.parts]
+    if "risk" in parts and "detector" not in parts:
+        return "risk"
     if suffix in (".onnx", ".engine"):
         return "detector"
-    if suffix in (".pt", ".pth"):
-        try:
-            resolved = path.resolve(strict=False)
-            risk_root = (MODELS_ROOT / "risk").resolve(strict=False)
-            if resolved.is_relative_to(risk_root):
-                return "risk"
-        except OSError:
-            pass
-        parts = [p.lower() for p in path.parts]
-        if "risk" in parts and "detector" not in parts:
-            return "risk"
     return "detector"
 
 
@@ -185,9 +193,9 @@ def smoke_test_risk_model(path: Path, sha256: str | None = None) -> tuple[bool, 
         dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         ok = (
             len(preds) == 2
-            and float(preds[0]) >= 0.0
-            and float(preds[1]) <= 100.0
-            and float(preds[0]) > float(preds[1])
+            and math.isfinite(float(preds[0]))
+            and math.isfinite(float(preds[1]))
+            and 0.0 <= float(preds[1]) < float(preds[0]) <= 100.0
         )
         return bool(ok), {
             "backend": getattr(scorer, "backend", "unknown"),
@@ -239,13 +247,14 @@ def register_model(
     sha = _sha256_file(p)
     if expected_sha256 and sha != expected_sha256.strip().lower():
         raise ValueError("The given SHA-256 does not match the file")
-    meta_sidecar = p.with_suffix(".json")
     loaded_meta = {}
-    if meta_sidecar.is_file() and meta_sidecar.resolve().is_relative_to(MODELS_ROOT):
-        try:
-            loaded_meta = json.loads(meta_sidecar.read_text(encoding="utf-8"))
-        except ValueError:
-            pass
+    for meta_sidecar in (Path(f"{p}.json"), p.with_suffix(".json")):
+        if meta_sidecar.is_file() and meta_sidecar.resolve().is_relative_to(MODELS_ROOT):
+            try:
+                loaded_meta = json.loads(meta_sidecar.read_text(encoding="utf-8"))
+                break
+            except ValueError:
+                pass
 
     smoke_ok = True
     smoke_info: dict[str, Any] = {}
@@ -390,7 +399,7 @@ def sync_local_models(db_path: Path | None = None) -> None:
     has_mlp_gpu = (risk_dir / "mlp_gpu.pt").is_file()
 
     if "risk" not in known:
-        for pattern in ("*.joblib", "*.pt"):
+        for pattern in ("*.joblib", "*.pt", "*.onnx"):
             for p in sorted(risk_dir.glob(pattern)):
                 rel = shown_path(p)
                 if rel in known_paths:
