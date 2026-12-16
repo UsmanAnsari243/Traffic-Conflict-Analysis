@@ -15,11 +15,28 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_DB_PATH = ROOT / "data" / "app_state.sqlite"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 # statements that take a database from the previous version to this one; SCHEMA_SQL stays at version 1
 MIGRATIONS = {
     2: ("CREATE INDEX IF NOT EXISTS idx_hist_source ON historical_metrics(source_id)",
         "CREATE INDEX IF NOT EXISTS idx_reports_video ON reports(video_filename)"),
+    3: (
+        """
+        CREATE TABLE IF NOT EXISTS experiment_runs (
+            run_id TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL,
+            model_type TEXT NOT NULL,
+            dataset_manifest_sha256 TEXT,
+            config_hash TEXT,
+            gpu_profile TEXT,
+            usage_scope TEXT NOT NULL DEFAULT 'agpl_commercial_clean',
+            metrics_json TEXT NOT NULL,
+            artifact_path TEXT
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_experiment_runs_created ON experiment_runs(created_at DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_experiment_runs_model ON experiment_runs(model_type, created_at DESC)",
+    ),
 }
 
 _INIT_LOCK = threading.Lock()
@@ -941,6 +958,93 @@ def query_historical_metrics(
             tuple(params),
         ).fetchall()
     out = []
+    for row in rows:
+        d = dict(row)
+        d["metrics"] = _json_loads(d.pop("metrics_json", None), {})
+        out.append(d)
+    return out
+
+
+# --------------------------------------------------------------------------- Experiment Runs (Schema v3)
+def record_experiment_run(run: dict[str, Any], db_path: Path | None = None) -> dict[str, Any]:
+    """Insert or update an experiment tracking run in SQLite (schema v3+)."""
+    rid = str(run.get("run_id") or f"run_{int(time.time() * 1000)}")
+    created_at = str(run.get("created_at") or _utc_now())
+    model_type = str(run.get("model_type") or "unknown")
+    manifest_sha = str(run["dataset_manifest_sha256"]) if run.get("dataset_manifest_sha256") else None
+    config_hash = str(run["config_hash"]) if run.get("config_hash") else None
+    gpu_raw = run.get("gpu_profile")
+    if isinstance(gpu_raw, dict):
+        gpu_profile = _json_dumps(gpu_raw)
+    elif gpu_raw is None:
+        gpu_profile = None
+    else:
+        gpu_profile = str(gpu_raw)
+    usage_scope = str(run.get("usage_scope") or "agpl_commercial_clean")
+    metrics_json = _json_dumps(run.get("metrics") or {})
+    artifact_path = str(run["artifact_path"]) if run.get("artifact_path") else None
+
+    with transaction(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO experiment_runs (
+                run_id, created_at, model_type, dataset_manifest_sha256,
+                config_hash, gpu_profile, usage_scope, metrics_json, artifact_path
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(run_id) DO UPDATE SET
+                model_type=excluded.model_type,
+                dataset_manifest_sha256=excluded.dataset_manifest_sha256,
+                config_hash=excluded.config_hash,
+                gpu_profile=excluded.gpu_profile,
+                usage_scope=excluded.usage_scope,
+                metrics_json=excluded.metrics_json,
+                artifact_path=excluded.artifact_path
+            """,
+            (
+                rid,
+                created_at,
+                model_type,
+                manifest_sha,
+                config_hash,
+                gpu_profile,
+                usage_scope,
+                metrics_json,
+                artifact_path,
+            ),
+        )
+    return get_experiment_run(rid, db_path=db_path) or {}
+
+
+def get_experiment_run(run_id: str, db_path: Path | None = None) -> dict[str, Any] | None:
+    with transaction(db_path) as conn:
+        row = conn.execute("SELECT * FROM experiment_runs WHERE run_id = ?", (run_id,)).fetchone()
+    if row is None:
+        return None
+    d = dict(row)
+    d["metrics"] = _json_loads(d.pop("metrics_json", None), {})
+    return d
+
+
+def list_experiment_runs(
+    *,
+    model_type: str | None = None,
+    limit: int = 100,
+    db_path: Path | None = None,
+) -> list[dict[str, Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if model_type:
+        clauses.append("model_type = ?")
+        params.append(str(model_type))
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    params.append(int(limit))
+    with transaction(db_path) as conn:
+        rows = conn.execute(
+            f"SELECT * FROM experiment_runs {where} ORDER BY created_at DESC LIMIT ?",
+            tuple(params),
+        ).fetchall()
+    out: list[dict[str, Any]] = []
     for row in rows:
         d = dict(row)
         d["metrics"] = _json_loads(d.pop("metrics_json", None), {})

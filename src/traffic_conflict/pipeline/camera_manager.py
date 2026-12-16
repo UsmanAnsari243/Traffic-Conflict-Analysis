@@ -1,8 +1,10 @@
 """Independent Multi-Camera Stream Lifecycle, Bounded-Queue Frame Dropping, & Telemetry Manager."""
 from __future__ import annotations
 
+import base64
 import inspect
 import logging
+import math
 import queue
 import threading
 import time
@@ -27,7 +29,9 @@ from ..trajectory.calibration import DriftMonitor, fit_homography
 from ..trajectory.motion import EGO_TRACK_ID
 from ..trajectory.predictor import predict_pair_interaction
 from ..utils.config import default_video_setting
+from .guidance import DirectionalGuidanceEngine
 from .stream import LiveConflictDetector
+from .tts_scheduler import TTSScheduler
 from .warnings import WarningLifecycleEngine
 
 _LOG = logging.getLogger(__name__)
@@ -87,6 +91,9 @@ class CameraSession:
         max_frames: int | None = None,
         allow_private_network: bool | None = None,
         detector_factory: Callable[..., Any] | None = None,
+        remote_client: Any | None = None,
+        tts_preset: str = "Balanced",
+        tts_enabled: bool = True,
         persist: bool = True,
     ):
         self.camera_id = str(camera_id)
@@ -108,6 +115,11 @@ class CameraSession:
         else:
             self.allow_private_network = bool(allow_private_network)
         self._detector_factory = detector_factory
+        self._remote_client = remote_client
+        self._detector: Any | None = None
+        self._pending_homography: np.ndarray | None = None
+        self._guidance_engine = DirectionalGuidanceEngine()
+        self._tts_scheduler = TTSScheduler(preset=tts_preset, enabled=tts_enabled)
         self.stopped_by_request = False
         self.ephemeral = not persist         # an ad-hoc view: never written to or listed in the camera registry
         self._removed = self.ephemeral
@@ -145,6 +157,7 @@ class CameraSession:
             "processing_fps": 0.0,
             "frame": 0,
             "dropped_frames": 0,
+            "queue_depth": 0,
             "frame_age_ms": 0.0,
             "decode_ms": 0.0,
             "detect_track_ms": 0.0,
@@ -160,6 +173,21 @@ class CameraSession:
             "tracks": [],
             "active_warnings": [],
             "recent_conflicts": [],
+            "directional_alerts": [],
+            "guidance": {
+                "highest_severity": "clear",
+                "action": "none",
+                "instruction": "Clear ahead",
+                "recommended_speed_kmh": None,
+                "zones": {},
+            },
+            "tts_events": [],
+            "tts_stats": self._tts_scheduler.stats(),
+            "inference_backend": "remote" if remote_client is not None else "local_cpu",
+            "remote_rtt_ms": None,
+            "remote_circuit_state": (
+                str(getattr(remote_client, "circuit_state", "closed")) if remote_client is not None else "disabled"
+            ),
             "error_history": deque(maxlen=10),
             "error": None,
         }
@@ -461,6 +489,9 @@ class CameraSession:
             imgsz=compute["imgsz"],
             mode=spec["profile"],
             multiscale=bool(compute["multiscale"]),
+            guidance_engine=self._guidance_engine,
+            tts_scheduler=self._tts_scheduler,
+            enable_guidance=False,
         )
         sha = getattr(detector.ml_scorer, "sha256", None)
         with self._lock:
@@ -481,18 +512,32 @@ class CameraSession:
                 self._frame_cond.notify_all()
 
     def _process_frames(self) -> None:
-        try:
-            detector = self._init_detector()
-        except Exception as exc:  # noqa: BLE001
-            self._set_state("failed", f"Detector initialization failed: {exc}")
-            self._stop_event.set()
-            return
-        finally:
+        compute = resolve_compute_profile(self.mode)
+        detector: Any | None = None
+        if self._remote_client is None:
+            try:
+                detector = self._init_detector()
+                with self._lock:
+                    self._detector = detector
+            except Exception as exc:  # noqa: BLE001
+                self._set_state("failed", f"Detector initialization failed: {exc}")
+                self._stop_event.set()
+                return
+            finally:
+                self._detector_ready.set()
+        else:
             self._detector_ready.set()
+
+        try:
+            self._process_frame_loop(compute, detector)
+        finally:
+            with self._lock:
+                self._detector = None
+
+    def _process_frame_loop(self, compute: dict[str, Any], detector: Any | None) -> None:
 
         if not self._stop_event.is_set():
             self._set_state("running")
-        compute = resolve_compute_profile(self.mode)
         stride = max(1, int(compute.get("frame_stride", 1)))
         fps_est = float(
             self._source_fps
@@ -502,16 +547,21 @@ class CameraSession:
         prev_proc_ts: float | None = None
         next_drift_frame = 150
 
-        pf = getattr(detector, "process_frame", None)
-        pf_target = getattr(pf, "side_effect", None) if callable(getattr(pf, "side_effect", None)) else pf
-        try:
-            pf_params = inspect.signature(pf_target).parameters
-            accepts_prev_pair = (
-                ("prev_frame" in pf_params and "prev_dt" in pf_params)
-                or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in pf_params.values())
-            )
-        except (TypeError, ValueError):
-            accepts_prev_pair = False
+        def _check_prev_pair(det_obj: Any) -> bool:
+            if det_obj is None:
+                return False
+            pf = getattr(det_obj, "process_frame", None)
+            pf_target = getattr(pf, "side_effect", None) if callable(getattr(pf, "side_effect", None)) else pf
+            try:
+                pf_params = inspect.signature(pf_target).parameters
+                return (
+                    ("prev_frame" in pf_params and "prev_dt" in pf_params)
+                    or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in pf_params.values())
+                )
+            except (TypeError, ValueError):
+                return False
+
+        accepts_prev_pair = _check_prev_pair(detector)
 
         while not self._stop_event.is_set() or not self._frame_q.empty():
             try:
@@ -554,58 +604,147 @@ class CameraSession:
                     if 1.0 < inst_fps <= 240.0:
                         fps_est = self._source_fps if self._source_fps > 1.0 else (0.85 * fps_est + 0.15 * inst_fps)
             prev_proc_ts = ts
-            try:
-                if hasattr(detector, "fps"):
-                    detector.fps = fps_est
-            except Exception as exc:  # noqa: BLE001
-                _LOG.debug("updating detector.fps failed: %s", exc)
-            try:
-                if accepts_prev_pair and prev_frame is not None and prev_dt is not None:
-                    annotated, conflicts = detector.process_frame(
-                        frame, timestamp=ts, prev_frame=prev_frame, prev_dt=prev_dt,
-                    )
-                else:
-                    annotated, conflicts = detector.process_frame(frame, timestamp=ts)
-            except Exception as exc:  # noqa: BLE001
-                if self.status["error"] != f"Frame error: {exc}":      # not once per frame
-                    self._set_state("degraded", f"Frame error: {exc}")
-                continue
 
-            cam_mode = str(getattr(detector, "camera_mode", "static"))
-            if cam_mode == "moving":
-                if self._drift is not None:
-                    self._drift.flag = False
-                    self._drift._hits = 0
-                with self._lock:
-                    self.status["calibration_drift"] = False
-                if f_idx >= next_drift_frame:
-                    next_drift_frame = ((f_idx // 150) + 1) * 150
-            elif f_idx >= next_drift_frame and self._drift is not None:
-                raw_boxes = getattr(detector, "latest_boxes", None)
-                if raw_boxes is None:
-                    raw_tracks = getattr(detector, "latest_tracks", [])
-                    if isinstance(raw_tracks, list):
-                        raw_boxes = [
-                            t for t in raw_tracks
-                            if isinstance(t, dict) and (all(k in t for k in ("x1", "y1", "x2", "y2")) or "box" in t)
-                        ]
+            rc = self._remote_client
+            remote_resp: dict[str, Any] | None = None
+            remote_rtt_ms: float | None = None
+            remote_circuit_state = "disabled"
+            if rc is not None:
+                avail_fn = getattr(rc, "is_available", None)
+                rc_ok = avail_fn() if callable(avail_fn) else (getattr(rc, "circuit_state", "closed") != "open")
+                if rc_ok:
+                    try:
+                        cand = rc.infer_frame(
+                            frame,
+                            camera_id=self.camera_id,
+                            frame_idx=f_idx,
+                            timestamp_s=ts,
+                            mode=self.mode,
+                            imgsz=int(compute.get("imgsz", 640)),
+                        )
+                        if isinstance(cand, dict) and not cand.get("fallback"):
+                            remote_resp = cand
+                    except Exception as exc:  # noqa: BLE001
+                        _LOG.debug("Remote inference failed for %s, falling back to local: %s", self.camera_id, exc)
+                remote_rtt_ms = getattr(rc, "last_rtt_ms", None)
+                remote_circuit_state = str(getattr(rc, "circuit_state", "open"))
+
+            annotated = frame
+            conflicts: list[dict[str, Any]] = []
+            remote_jpg_bytes: bytes | None = None
+            guidance_out: dict[str, Any] | None = None
+            tts_events: list[dict[str, Any]] | None = None
+
+            if remote_resp is not None:
+                dev_name = str(remote_resp.get("device", "remote"))
+                inference_backend = "remote_gpu" if "cuda" in dev_name.lower() else "remote"
+                tracks_list = [t for t in (remote_resp.get("tracks") or []) if isinstance(t, dict)]
+                conflicts = [c for c in (remote_resp.get("conflicts") or []) if isinstance(c, dict)]
+                ego_motion = "measured" if remote_resp.get("ego_speed_kmh") is not None else "static"
+                raw_ego_spd = remote_resp.get("ego_speed_kmh")
+                cam_mode = str(remote_resp.get("camera_mode", "static"))
+                ego_origin_ok = True
+                ego_x, ego_y = 0.0, 0.0
+                ego_state_ok = ego_motion != "unmeasured"
+                b64_jpg = remote_resp.get("annotated_jpeg_b64")
+                if isinstance(b64_jpg, str) and b64_jpg:
+                    try:
+                        remote_jpg_bytes = base64.b64decode(b64_jpg, validate=True)
+                    except Exception:  # noqa: BLE001
+                        remote_jpg_bytes = None
+                if isinstance(remote_resp.get("guidance"), dict) and remote_resp["guidance"]:
+                    guidance_out = dict(remote_resp["guidance"])
+                    if "directional_alerts" not in guidance_out:
+                        guidance_out["directional_alerts"] = list(remote_resp.get("directional_alerts") or [])
+                ml_error = None
+                calibrated = True
+                ego_vx, ego_vy = 0.0, (float(raw_ego_spd) / 3.6 if raw_ego_spd is not None else 0.0)
+            else:
+                if detector is None:
+                    try:
+                        detector = self._init_detector()
+                        with self._lock:
+                            self._detector = detector
+                        accepts_prev_pair = _check_prev_pair(detector)
+                    except Exception as exc:  # noqa: BLE001
+                        self._set_state("failed", f"Local fallback detector failed: {exc}")
+                        break
+                inference_backend = "fallback_local" if rc is not None else "local_cpu"
                 try:
-                    chk_params = inspect.signature(self._drift.check).parameters
-                    accepts_drift_kw = (
-                        ("boxes" in chk_params and "camera_mode" in chk_params)
-                        or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in chk_params.values())
-                    )
-                except (TypeError, ValueError):
-                    accepts_drift_kw = False
-                if accepts_drift_kw:
-                    drifted = self._drift.check(frame, boxes=raw_boxes, camera_mode=cam_mode)
-                else:
-                    drifted = self._drift.check(frame)
-                next_drift_frame = ((f_idx // 150) + 1) * 150
+                    if hasattr(detector, "fps"):
+                        detector.fps = fps_est
+                except Exception as exc:  # noqa: BLE001
+                    _LOG.debug("updating detector.fps failed: %s", exc)
                 with self._lock:
-                    self.status["calibration_drift"] = drifted
+                    pending_h = self._pending_homography
+                if pending_h is not None:
+                    detector.homography = pending_h
+                    detector._user_homography = True
+                try:
+                    if accepts_prev_pair and prev_frame is not None and prev_dt is not None:
+                        annotated, conflicts = detector.process_frame(
+                            frame, timestamp=ts, prev_frame=prev_frame, prev_dt=prev_dt,
+                        )
+                    else:
+                        annotated, conflicts = detector.process_frame(frame, timestamp=ts)
+                except Exception as exc:  # noqa: BLE001
+                    if self.status["error"] != f"Frame error: {exc}":      # not once per frame
+                        self._set_state("degraded", f"Frame error: {exc}")
+                    continue
 
-            ml_error = getattr(detector, "ml_error", None)
+                cam_mode = str(getattr(detector, "camera_mode", "static"))
+                if cam_mode == "moving":
+                    if self._drift is not None:
+                        self._drift.flag = False
+                        self._drift._hits = 0
+                    with self._lock:
+                        self.status["calibration_drift"] = False
+                    if f_idx >= next_drift_frame:
+                        next_drift_frame = ((f_idx // 150) + 1) * 150
+                elif f_idx >= next_drift_frame and self._drift is not None:
+                    raw_boxes = getattr(detector, "latest_boxes", None)
+                    if raw_boxes is None:
+                        raw_tracks = getattr(detector, "latest_tracks", [])
+                        if isinstance(raw_tracks, list):
+                            raw_boxes = [
+                                t for t in raw_tracks
+                                if isinstance(t, dict) and (all(k in t for k in ("x1", "y1", "x2", "y2")) or "box" in t)
+                            ]
+                    try:
+                        chk_params = inspect.signature(self._drift.check).parameters
+                        accepts_drift_kw = (
+                            ("boxes" in chk_params and "camera_mode" in chk_params)
+                            or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in chk_params.values())
+                        )
+                    except (TypeError, ValueError):
+                        accepts_drift_kw = False
+                    if accepts_drift_kw:
+                        drifted = self._drift.check(frame, boxes=raw_boxes, camera_mode=cam_mode)
+                    else:
+                        drifted = self._drift.check(frame)
+                    next_drift_frame = ((f_idx // 150) + 1) * 150
+                    with self._lock:
+                        self.status["calibration_drift"] = drifted
+
+                ml_error = getattr(detector, "ml_error", None)
+                tracks_list = getattr(detector, "latest_tracks", [])
+                ego_motion = str(getattr(detector, "ego_motion", ""))
+                raw_ego_spd = getattr(detector, "ego_speed_kmh", None)
+                calibrated = bool(
+                    getattr(detector, "_user_homography", False)
+                    or getattr(detector, "_scale_locked", False)
+                    or (self.status.get("calibration") == "stored")
+                )
+                vx_vy_last = getattr(detector, "_last_ego", None)
+                ego_vx = float(vx_vy_last[1]) if (vx_vy_last and len(vx_vy_last) >= 3) else 0.0
+                ego_vy = float(vx_vy_last[2]) if (vx_vy_last and len(vx_vy_last) >= 3) else 0.0
+                if isinstance(getattr(detector, "latest_guidance", None), dict) and detector.latest_guidance:
+                    guidance_out = dict(detector.latest_guidance)
+                    if "directional_alerts" not in guidance_out:
+                        guidance_out["directional_alerts"] = list(getattr(detector, "latest_directional_alerts", []) or [])
+                    if getattr(detector, "tts_scheduler", None) is self._tts_scheduler and getattr(detector, "enable_guidance", False):
+                        tts_events = list(getattr(detector, "latest_tts_events", []) or [])
+
             if ml_error:
                 with self._lock:
                     self.status["degraded"], self.status["degraded_reason"] = True, ml_error
@@ -613,38 +752,37 @@ class CameraSession:
             t_det = time.perf_counter()
             # Enrich interactions with short-horizon trajectory prediction + lifecycle state
             enriched: list[dict[str, Any]] = []
-            tracks_list = getattr(detector, "latest_tracks", [])
             track_map = {int(t["id"]): t for t in tracks_list if isinstance(t, dict) and "id" in t}
-            ego_motion = str(getattr(detector, "ego_motion", ""))
-            raw_ego_spd = getattr(detector, "ego_speed_kmh", None)
             ego_spd_mps = (
                 float(raw_ego_spd) / 3.6
                 if raw_ego_spd is not None and np.isfinite(float(raw_ego_spd))
                 else 0.0
             )
-            _missing = object()
-            origin_raw = getattr(detector, "world_origin", _missing)
-            ego_origin_ok = False
-            ego_x, ego_y = 0.0, 0.0
-            if origin_raw is _missing:
-                if (
-                    ego_motion != "unmeasured"
-                    and str(getattr(detector, "camera_mode", "static")) == "moving"
-                    and raw_ego_spd is not None
-                    and np.isfinite(float(raw_ego_spd))
-                ):
-                    ego_x, ego_y = 0.0, 0.0
-                    ego_origin_ok = True
-            elif isinstance(origin_raw, (tuple, list)) and len(origin_raw) >= 2:
-                try:
-                    if origin_raw[0] is not None and origin_raw[1] is not None:
-                        cx_o, cy_o = float(origin_raw[0]), float(origin_raw[1])
-                        if np.isfinite(cx_o) and np.isfinite(cy_o):
-                            ego_x, ego_y = cx_o, cy_o
-                            ego_origin_ok = True
-                except (TypeError, ValueError):
-                    ego_origin_ok = False
-            ego_state_ok = ego_origin_ok and ego_motion != "unmeasured"
+            if remote_resp is None:
+                _missing = object()
+                origin_raw = getattr(detector, "world_origin", _missing)
+                ego_origin_ok = False
+                ego_x, ego_y = 0.0, 0.0
+                if origin_raw is _missing:
+                    if (
+                        ego_motion != "unmeasured"
+                        and cam_mode == "moving"
+                        and raw_ego_spd is not None
+                        and np.isfinite(float(raw_ego_spd))
+                    ):
+                        ego_x, ego_y = 0.0, 0.0
+                        ego_origin_ok = True
+                elif isinstance(origin_raw, (tuple, list)) and len(origin_raw) >= 2:
+                    try:
+                        if origin_raw[0] is not None and origin_raw[1] is not None:
+                            cx_o, cy_o = float(origin_raw[0]), float(origin_raw[1])
+                            if np.isfinite(cx_o) and np.isfinite(cy_o):
+                                ego_x, ego_y = cx_o, cy_o
+                                ego_origin_ok = True
+                    except (TypeError, ValueError):
+                        ego_origin_ok = False
+                ego_state_ok = ego_origin_ok and ego_motion != "unmeasured"
+
             for c in conflicts:
                 id_a, id_b = int(c["id_a"]), int(c["id_b"])
                 ta = track_map.get(id_a, {})
@@ -668,17 +806,44 @@ class CameraSession:
             warn_res = self._warning_engine.step(
                 ts, enriched, frame_idx=f_idx, visible_ids={*track_map, EGO_TRACK_ID, -1}
             )
+            if guidance_out is None:
+                dict_tracks = [t for t in tracks_list if isinstance(t, dict)]
+                h_frm, w_frm = frame.shape[:2]
+                ego_hdg = math.atan2(ego_vy, ego_vx) if math.hypot(ego_vx, ego_vy) > 0.3 else (0.5 * math.pi)
+                guidance_out = self._guidance_engine.evaluate(
+                    dict_tracks,
+                    ego_state={
+                        "x": ego_x,
+                        "y": ego_y,
+                        "vx": ego_vx,
+                        "vy": ego_vy,
+                        "heading": ego_hdg,
+                        "ego_speed_kmh": None if ego_motion == "unmeasured" else raw_ego_spd,
+                        "ego_motion": ego_motion or "static",
+                    },
+                    frame_width=w_frm,
+                    frame_height=h_frm,
+                    calibrated=calibrated,
+                    timestamp_s=ts,
+                )
+            if tts_events is None:
+                tts_events = self._tts_scheduler.step(ts, guidance_out.get("directional_alerts", []))
+            tts_stats = self._tts_scheduler.stats()
             t_risk = time.perf_counter()
 
-            ok_enc, jpg = cv2.imencode(".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+            if remote_jpg_bytes is not None:
+                ok_enc, jpg_bytes = True, remote_jpg_bytes
+            else:
+                ok_enc, jpg = cv2.imencode(".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+                jpg_bytes = jpg.tobytes() if ok_enc else b""
             proc_ms = (t_det - t0) * 1000.0
             risk_ms = (t_risk - t_det) * 1000.0
             total_ms = frame_age_ms + proc_ms + risk_ms
             proc_fps = 1000.0 / max(proc_ms + risk_ms, 1.0)
 
             with self._lock:
-                if ok_enc:
-                    self._latest_jpeg = jpg.tobytes()
+                if ok_enc and jpg_bytes:
+                    self._latest_jpeg = jpg_bytes
                     self._frame_seq += 1
                     self._frame_cond.notify_all()
                 recent_new = [
@@ -703,19 +868,26 @@ class CameraSession:
                     "state": next_state,
                     "processing_fps": round(proc_fps, 1),
                     "frame": f_idx,
+                    "queue_depth": int(self._frame_q.qsize()),
                     "frame_age_ms": round(frame_age_ms, 1),
                     "detect_track_ms": round(proc_ms, 1),
                     "risk_ms": round(risk_ms, 1),
                     "end_to_end_latency_ms": round(total_ms, 1),
                     "vehicles": len(tracks_list),
                     "alerts": len(warn_res["active_warnings"]),
-                    "ego_speed_kmh": (None if getattr(detector, "ego_motion", "") == "unmeasured"
-                                      else getattr(detector, "ego_speed_kmh", None)),
-                    "ego_motion": str(getattr(detector, "ego_motion", "static")),
-                    "camera_mode": str(getattr(detector, "camera_mode", "static")),
+                    "ego_speed_kmh": (None if ego_motion == "unmeasured" else raw_ego_spd),
+                    "ego_motion": str(ego_motion or "static"),
+                    "camera_mode": str(cam_mode),
                     "tracks": tracks_list[:15],
                     "active_warnings": warn_res["active_warnings"],
                     "recent_conflicts": (recent_new + prev_recent)[:15] if recent_new else prev_recent,
+                    "directional_alerts": list(guidance_out.get("directional_alerts", []))[:20],
+                    "guidance": {k: v for k, v in guidance_out.items() if k != "directional_alerts"},
+                    "tts_events": list(tts_events)[:10],
+                    "tts_stats": tts_stats,
+                    "inference_backend": inference_backend,
+                    "remote_rtt_ms": round(float(remote_rtt_ms), 2) if remote_rtt_ms is not None else None,
+                    "remote_circuit_state": remote_circuit_state,
                 })
 
         # reported here, after the queued frames, so their status updates cannot hide the failure
@@ -732,6 +904,51 @@ class CameraSession:
                 self._frame_cond.wait(timeout=timeout_s)
             return self._frame_seq, self._latest_jpeg
 
+    def set_remote_client(self, remote_client: Any | None) -> None:
+        with self._lock:
+            self._remote_client = remote_client
+            self.status["remote_circuit_state"] = (
+                str(getattr(remote_client, "circuit_state", "closed")) if remote_client is not None else "disabled"
+            )
+
+    def set_homography(self, homography: Any) -> None:
+        with self._lock:
+            self.status["calibration"] = "stored"
+            self._pending_homography = homography
+            if self._detector is not None and homography is not None:
+                self._detector.homography = homography
+                self._detector._user_homography = True
+
+    def configure_tts(
+        self,
+        *,
+        enabled: bool | None = None,
+        preset: str | None = None,
+        cooldown_override_s: float | None = None,
+    ) -> dict[str, Any]:
+        if enabled is not None:
+            self._tts_scheduler.set_enabled(enabled)
+        if preset is not None or cooldown_override_s is not None:
+            self._tts_scheduler.set_preset(
+                preset or self._tts_scheduler.preset,
+                cooldown_override_s=cooldown_override_s,
+            )
+        with self._lock:
+            det = self._detector
+        det_tts = getattr(det, "tts_scheduler", None) if det is not None else None
+        if det_tts is not None and det_tts is not self._tts_scheduler:
+            if enabled is not None and hasattr(det_tts, "set_enabled"):
+                det_tts.set_enabled(enabled)
+            if (preset is not None or cooldown_override_s is not None) and hasattr(det_tts, "set_preset"):
+                det_tts.set_preset(
+                    preset or getattr(det_tts, "preset", self._tts_scheduler.preset),
+                    cooldown_override_s=cooldown_override_s,
+                )
+        stats = self._tts_scheduler.stats()
+        with self._lock:
+            self.status["tts_stats"] = stats
+        return stats
+
     def acknowledge_warning(self, warning_id: str, new_state: str = "acknowledged") -> dict[str, Any] | None:
         return self._warning_engine.acknowledge(warning_id, new_state=new_state)
 
@@ -739,10 +956,13 @@ class CameraSession:
         with self._lock:
             out = {k: v for k, v in self.status.items() if k != "error_history"}
             out["error_history"] = list(self.status["error_history"])
+            out["queue_depth"] = int(self._frame_q.qsize())
             if not include_lists:
                 out.pop("tracks", None)
                 out.pop("active_warnings", None)
                 out.pop("recent_conflicts", None)
+                out.pop("directional_alerts", None)
+                out.pop("tts_events", None)
             return out
 
 
@@ -785,6 +1005,9 @@ class CameraManager:
         max_frames: int | None = None,
         allow_private_network: bool | None = None,
         detector_factory: Callable[..., Any] | None = None,
+        remote_client: Any | None = None,
+        tts_preset: str = "Balanced",
+        tts_enabled: bool = True,
         persist: bool = True,
     ) -> CameraSession:
         with self._start_lock(camera_id), self._admission:
@@ -808,6 +1031,9 @@ class CameraManager:
                 max_frames=max_frames,
                 allow_private_network=allow_private_network,
                 detector_factory=detector_factory,
+                remote_client=remote_client,
+                tts_preset=tts_preset,
+                tts_enabled=tts_enabled,
                 persist=persist,
             )
             with self._lock:

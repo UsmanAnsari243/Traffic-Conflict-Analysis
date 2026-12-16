@@ -40,3 +40,19 @@ profiles:
     imgsz_gpu: 1280
     imgsz_cpu: 960
     multiscale: true
+
+# Optional live dashcam backpressure & real-time FPS/latency budgets (M3)
+live_dashcam:
+  capture_buffer_size: 1
+  queue_maxsize: 2
+  degraded_frame_age_ms: 500.0
+  degraded_fps_ratio: 0.6
+  guidance_config: configs/live_guidance.yaml
+  fps_budgets:
+    lightweight: 10.0
+    balanced: 15.0
+    high_performance: 25.0
+  latency_budgets_ms:
+    lightweight: 100.0
+    balanced: 67.0
+    high_performance: 40.0

@@ -1,0 +1,96 @@
+# Live forward-facing ego/dashcam directional guidance, anti-annoyance TTS,
+# and bounded-queue real-time streaming budgets (R3).
+# License: AGPL-3.0-or-later
+
+zones:
+  ego_lane_half_width_m: 1.8
+  front_angle_deg: 15.0
+  side_angle_deg: 55.0
+  min_forward_m: 0.5
+  uncalibrated_fov_deg: 70.0
+  uncalibrated_left_u: 0.35
+  uncalibrated_right_u: 0.65
+  peripheral_closing_speed_mps: 2.0
+  peripheral_ttc_s: 3.0
+  lateral_converge_mps: 0.3
+
+guidance:
+  reaction_time_s: 1.2
+  comfort_decel_mps2: 3.4
+  margin_vru_m: 4.0
+  margin_vehicle_m: 2.5
+  parked_speed_mps: 0.5
+  parked_lateral_m: 1.8
+  critical_ttc_s: 1.5
+  critical_ttc_vru_s: 2.0
+  critical_closing_mps: 1.0
+  critical_min_conf: 0.45
+  critical_encroach_dist_m: 6.0
+  urgent_ttc_s: 2.8
+  urgent_ttc_vru_s: 3.5
+  urgent_safe_dist_ratio: 0.8
+  caution_closing_mps: 0.5
+  opening_closing_mps: 0.2
+  speed_margin_kmh: 5.0
+  closing_speed_ema_alpha: 0.45
+  uncalibrated_looming_area_ratio: 0.08
+
+tts:
+  enabled: true
+  default_preset: Balanced
+  min_persist_frames: 3
+  critical_immediate_conf: 0.55
+  global_min_gap_s: 2.0
+  queue_maxlen: 2
+  ttl_s: 1.5
+  steady_state_delta_d_m: -2.5
+  steady_state_delta_ttc_s: -0.8
+  gap_shrink_escalation_frac: 0.35
+  ttc_escalation_s: 1.5
+  track_flicker_grace_s: 1.2
+  cooldowns_s:
+    caution: 10.0
+    urgent: 5.0
+    critical: 2.5
+  presets:
+    Conservative:
+      min_persist_frames: 2
+      global_min_gap_s: 1.5
+      cooldowns_s:
+        caution: 6.0
+        urgent: 3.5
+        critical: 2.0
+    Balanced:
+      min_persist_frames: 3
+      global_min_gap_s: 2.0
+      cooldowns_s:
+        caution: 10.0
+        urgent: 5.0
+        critical: 2.5
+    Alert-Only:
+      min_persist_frames: 3
+      global_min_gap_s: 2.5
+      suppress_caution: true
+      cooldowns_s:
+        caution: 999999.0
+        urgent: 6.0
+        critical: 2.5
+
+streaming:
+  capture_buffer_size: 1
+  queue_maxsize: 2
+  degraded_frame_age_ms: 500.0
+  degraded_fps_ratio: 0.6
+  budgets:
+    lightweight:
+      target_fps: 10.0
+      max_latency_ms: 100.0
+    balanced:
+      target_fps: 15.0
+      max_latency_ms: 67.0
+    high_performance:
+      target_fps: 25.0
+      max_latency_ms: 40.0
+    custom:
+      target_fps: 15.0
+      max_latency_ms: 67.0

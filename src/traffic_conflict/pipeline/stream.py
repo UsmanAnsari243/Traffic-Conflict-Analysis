@@ -62,6 +62,8 @@ from ..trajectory.motion import (
     is_ego_box,
 )
 from ..utils.config import default_path, default_video_setting, get
+from .guidance import DirectionalGuidanceEngine
+from .tts_scheduler import TTSScheduler
 
 _LOG = logging.getLogger(__name__)
 
@@ -103,6 +105,9 @@ class LiveConflictDetector:
         mode: str | None = None,
         multiscale: bool | None = None,
         auto_scale: bool = True,
+        guidance_engine: DirectionalGuidanceEngine | None = None,
+        tts_scheduler: TTSScheduler | None = None,
+        enable_guidance: bool = True,
     ):
         spec = resolve_profile_spec(mode) if mode is not None else None
         self.mode = spec["profile"] if spec else "custom"
@@ -205,6 +210,13 @@ class LiveConflictDetector:
         self.camera_mode = "static"
         self.latest_tracks: list[dict[str, Any]] = []
         self.latest_boxes: list[tuple[float, float, float, float]] = []
+        self.enable_guidance = bool(enable_guidance)
+        self.guidance_engine = guidance_engine or DirectionalGuidanceEngine()
+        self.tts_scheduler = tts_scheduler or TTSScheduler()
+        self.latest_guidance: dict[str, Any] = {}
+        self.latest_directional_alerts: list[dict[str, Any]] = []
+        self.latest_tts_events: list[dict[str, Any]] = []
+        self.latest_tts_stats: dict[str, Any] = self.tts_scheduler.stats()
 
         self.last_time = time.time()
         self.frame_count = 0
@@ -878,11 +890,52 @@ class LiveConflictDetector:
                     "accel": round(float(v["accel"]), 2),
                     "risk": round(float(v["max_risk"]), 1) if v["assessed"] else None,
                     "level": str(v["risk_level"]),
+                    "measurement_validity": str(v["measurement_validity"]),
+                    "box": list(v["box"]),
                 }
                 for tid, v in active_vehicles.items()
             ],
             key=lambda x: (-(x["risk"] or 0.0), x["distance_m"]),
         )
+
+        # 2b. Directional guidance & anti-annoyance TTS telemetry (R3)
+        if getattr(self, "enable_guidance", True):
+            if not hasattr(self, "guidance_engine") or self.guidance_engine is None:
+                self.guidance_engine = DirectionalGuidanceEngine()
+            if not hasattr(self, "tts_scheduler") or self.tts_scheduler is None:
+                self.tts_scheduler = TTSScheduler()
+            calibrated = bool(getattr(self, "_user_homography", False) or getattr(self, "_scale_locked", False))
+            fwd_x, fwd_y = self.pixel_to_world(0.5 * w_img, 0.50 * h_img)
+            if np.isfinite(fwd_x) and np.isfinite(fwd_y) and np.hypot(fwd_x - origin_x, fwd_y - origin_y) > 0.5:
+                ego_hdg_g = float(np.arctan2(fwd_y - origin_y, fwd_x - origin_x))
+            elif np.hypot(vx_cam, vy_cam) > 0.5:
+                ego_hdg_g = float(np.arctan2(vy_cam, vx_cam))
+            else:
+                ego_hdg_g = 0.5 * np.pi
+            ego_state_g = {
+                "x": origin_x,
+                "y": origin_y,
+                "vx": vx_cam,
+                "vy": vy_cam,
+                "heading": ego_hdg_g,
+                "ego_speed_kmh": None if self.ego_motion == "unmeasured" else self.ego_speed_kmh,
+                "ego_motion": self.ego_motion,
+            }
+            g_out = self.guidance_engine.evaluate(
+                self.latest_tracks,
+                ego_state=ego_state_g,
+                frame_width=w_img,
+                frame_height=h_img,
+                calibrated=calibrated,
+                timestamp_s=float(timestamp),
+            )
+            zone_by_tid = {int(a["track_id"]): a["zone"] for a in g_out.get("directional_alerts", []) if "track_id" in a}
+            for tr in self.latest_tracks:
+                tr["zone"] = zone_by_tid.get(int(tr["id"]), "front")
+            self.latest_guidance = g_out
+            self.latest_directional_alerts = list(g_out.get("directional_alerts", []))
+            self.latest_tts_events = self.tts_scheduler.step(float(timestamp), self.latest_directional_alerts)
+            self.latest_tts_stats = self.tts_scheduler.stats()
 
         # 3. Render HUD and Overlays on frame
         annotated = self._render_hud(frame.copy(), active_vehicles, conflicts)

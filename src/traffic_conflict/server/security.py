@@ -12,6 +12,7 @@ import urllib.parse
 from typing import Any
 
 ALLOWED_STREAM_SCHEMES = frozenset({"rtsp", "rtsps", "http", "https"})
+ALLOWED_REMOTE_SCHEMES = frozenset({"http", "https", "ws", "wss"})
 LOCAL_BIND_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
@@ -114,12 +115,28 @@ def private_cameras_enabled() -> bool:
     return os.environ.get("TCA_ALLOW_PRIVATE_CAMERAS", "").strip().lower() in ("1", "true", "yes")
 
 
+def private_remote_enabled() -> bool:
+    """Owner opt-in for connecting to a remote GPU inference server on LAN/Tailscale/ZeroTier."""
+    return os.environ.get("TCA_ALLOW_PRIVATE_REMOTE", "").strip().lower() in ("1", "true", "yes")
+
+
+def mask_secret_token(token: str | None) -> str:
+    """Write-only secret masking: returns '****xxxx' (or '****' for short tokens, '' when unset)."""
+    tok = (token or "").strip()
+    if not tok:
+        return ""
+    if len(tok) >= 8:
+        return f"****{tok[-4:]}"
+    return "****"
+
+
 def vetted_stream_addresses(
     url_str: str,
     *,
     registered_sources: set[str] | None = None,
     allow_registered_private: bool = False,
     allow_private: bool = False,
+    purpose: str = "camera",
 ) -> tuple[list[str], str | None, int]:
     """(addresses that may be connected to, None, 200), or ([], why not, HTTP status). See validate_stream_url."""
     url = (url_str or "").strip()
@@ -129,7 +146,8 @@ def vetted_stream_addresses(
         _ = parsed.port                                 # raises on a port out of range
     except ValueError:
         return [], "Malformed stream URL", 400
-    if scheme not in ALLOWED_STREAM_SCHEMES:
+    allowed_schemes = ALLOWED_REMOTE_SCHEMES if purpose == "remote" else ALLOWED_STREAM_SCHEMES
+    if scheme not in allowed_schemes:
         return [], f"Unsupported stream URL scheme {scheme!r}", 400
     if not host:
         return [], "Stream URL must specify a host", 400
@@ -142,6 +160,19 @@ def vetted_stream_addresses(
         return [], "Could not resolve the stream host, so it was refused", 400
     if not kinds or "blocked" in kinds:
         return [], "Blocked metadata, link-local or reserved address", 403
+
+    if purpose == "remote":
+        owner = private_remote_enabled()
+        if "private" in kinds and not owner:
+            return [], (
+                "Blocked private-network remote GPU address. Set TCA_ALLOW_PRIVATE_REMOTE=1 on the server "
+                "to connect to a LAN/Tailscale/ZeroTier GPU host."
+            ), 403
+        if "loopback" in kinds and not (owner or allow_private):
+            return [], (
+                "Blocked loopback remote GPU address unless TCA_ALLOW_PRIVATE_REMOTE=1 or explicitly allowed."
+            ), 403
+        return addresses, None, 200
 
     marked = bool(allow_private) or (
         allow_registered_private and registered_sources is not None and url in registered_sources)
@@ -160,17 +191,28 @@ def validate_stream_url(
     registered_sources: set[str] | None = None,
     allow_registered_private: bool = False,
     allow_private: bool = False,
+    purpose: str = "camera",
 ) -> tuple[bool, str | None, int]:
-    """Validate an RTSP/HTTP camera URL: (ok, message, HTTP status).
+    """Validate an RTSP/HTTP camera URL (or remote GPU URL with purpose='remote'): (ok, message, HTTP status).
 
     Metadata, link-local, unspecified, multicast and reserved addresses are never allowed. Private LAN addresses
-    need TCA_ALLOW_PRIVATE_CAMERAS=1; loopback needs that and the camera marked allow_private_network. A name
-    that does not resolve is refused, and every address it resolves to must pass.
+    need TCA_ALLOW_PRIVATE_CAMERAS=1 (or TCA_ALLOW_PRIVATE_REMOTE=1 for purpose='remote'); loopback needs that
+    and the camera marked allow_private_network. A name that does not resolve is refused, and every address it
+    resolves to must pass.
     """
     addresses, message, status = vetted_stream_addresses(
         url_str, registered_sources=registered_sources,
-        allow_registered_private=allow_registered_private, allow_private=allow_private)
+        allow_registered_private=allow_registered_private, allow_private=allow_private, purpose=purpose)
     return bool(addresses), message, status
+
+
+def validate_remote_url(
+    url_str: str,
+    *,
+    allow_loopback: bool = True,
+) -> tuple[bool, str | None, int]:
+    """Validate a remote GPU inference server URL honoring TCA_ALLOW_PRIVATE_REMOTE=1."""
+    return validate_stream_url(url_str, allow_private=allow_loopback, purpose="remote")
 
 
 class SlidingWindowRateLimiter:
@@ -209,6 +251,17 @@ class SlidingWindowRateLimiter:
             hist.append(now)
             self._hits[client_key] = hist
             return True
+
+    def retry_after(self, client_key: str) -> int:
+        """Seconds until the oldest hit in the active window expires (minimum 1)."""
+        now = time.monotonic()
+        cutoff = now - self.window_s
+        with self._lock:
+            hist = [t for t in self._hits.get(client_key, []) if t >= cutoff]
+            if not hist:
+                return 1
+            rem = self.window_s - (now - hist[0])
+            return max(1, int(rem) + (1 if rem > int(rem) else 0))
 
 
 def safe_error_message(exc: Exception, fallback: str = "Internal request failure") -> str:

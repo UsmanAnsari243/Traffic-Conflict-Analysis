@@ -8,12 +8,14 @@ from __future__ import annotations
 import concurrent.futures
 import functools
 import hashlib
+import hmac
 import http.server
 import json
 import logging
 import math
 import os
 import re
+import secrets
 import shutil
 import socketserver
 import sys
@@ -61,6 +63,15 @@ from traffic_conflict.server.assessment import (
     without_unassessed_scores,
 )
 from traffic_conflict.server.calibration_preview import _compute_calibration_preview
+from traffic_conflict.server.observability import (
+    GLOBAL_METRICS,
+    collect_json_telemetry,
+    configure_logging,
+    format_prometheus_text,
+    reset_request_id,
+    sanitize_request_id,
+    set_request_id,
+)
 from traffic_conflict.server.pipeline_worker import (
     _list_recent_jobs,
     _reanalyze_analytics,
@@ -83,6 +94,8 @@ from traffic_conflict.server.report_builder import (
 )
 from traffic_conflict.server.report_markdown import generate_markdown_report
 from traffic_conflict.server.routes_platform import (
+    get_active_remote_client,
+    get_tts_defaults,
     handle_v1_delete,
     handle_v1_get,
     handle_v1_post,
@@ -100,6 +113,13 @@ from traffic_conflict.server.security import (
 from traffic_conflict.server.studio_bridge import (
     compute_calibration_diagnostics,  # noqa: F401
     convert_video_report_to_studio_dashboard,
+)
+from traffic_conflict.server.ws_stream import (
+    OP_BINARY,
+    OP_TEXT,
+    WebSocketError,
+    is_websocket_upgrade,
+    perform_server_handshake,
 )
 from traffic_conflict.storage.db import fail_interrupted_jobs
 from traffic_conflict.storage.db import get_job as db_get_job
@@ -155,10 +175,69 @@ _RATE_LIMITER = SlidingWindowRateLimiter(max_requests=45, window_s=60.0)
 # The Studio loads nothing from another origin.
 _CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
         "font-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; "
+        "connect-src 'self' ws: wss:; "
         "object-src 'none'; base-uri 'self'; frame-ancestors 'self'")
 _COMPUTE_LIMITER = SlidingWindowRateLimiter(max_requests=240, window_s=60.0)   # sliders call /api/predict often
-_COMPUTE_POSTS = {"/api/predict", "/api/calibrate-preview", "/api/reanalyze-analytics",
-                  "/api/v1/models/register", "/api/v1/compute/colab-bundle"}
+_COMPUTE_POSTS = {
+    "/api/predict",
+    "/api/calibrate-preview",
+    "/api/reanalyze-analytics",
+    "/api/v1/models/register",
+    "/api/v1/compute/colab-bundle",
+    "/api/v1/auth/ws-ticket",
+    "/api/v1/remote/test",
+    "/api/v1/signals/analyze",
+}
+
+
+def _is_compute_post(path: str) -> bool:
+    """Return True for expensive or compute-intensive POST routes subject to _COMPUTE_LIMITER."""
+    if path in _COMPUTE_POSTS:
+        return True
+    if path.startswith("/api/v1/cameras/") and path.endswith(("/start", "/calibrate-dashcam")):
+        return True
+    return path.startswith("/api/v1/intersections/") and path.endswith("/analyze")
+
+_WS_TICKET_LOCK = threading.Lock()
+_WS_TICKETS: dict[str, tuple[float, str]] = {}
+WS_TICKET_TTL_S = 30.0
+MAX_WS_TICKETS = 256
+MAX_WS_PAYLOAD_BYTES = 10 * 1024 * 1024
+
+
+def _issue_ws_ticket(client_ip: str = "") -> dict[str, Any]:
+    now = time.monotonic()
+    ticket = secrets.token_urlsafe(24)
+    with _WS_TICKET_LOCK:
+        expired = [k for k, (exp, _) in _WS_TICKETS.items() if exp <= now]
+        for k in expired:
+            _WS_TICKETS.pop(k, None)
+        while len(_WS_TICKETS) >= MAX_WS_TICKETS:
+            oldest = next(iter(_WS_TICKETS), None)
+            if oldest is None:
+                break
+            _WS_TICKETS.pop(oldest, None)
+        _WS_TICKETS[ticket] = (now + WS_TICKET_TTL_S, str(client_ip))
+    return {"ticket": ticket, "expires_in_s": int(WS_TICKET_TTL_S)}
+
+
+def _consume_ws_ticket(candidate: str) -> bool:
+    cand = (candidate or "").strip()
+    if not cand:
+        return False
+    now = time.monotonic()
+    with _WS_TICKET_LOCK:
+        expired = [k for k, (exp, _) in _WS_TICKETS.items() if exp <= now]
+        for k in expired:
+            _WS_TICKETS.pop(k, None)
+        matched_key: str | None = None
+        for k in _WS_TICKETS:
+            if hmac.compare_digest(k.encode("utf-8"), cand.encode("utf-8")):
+                matched_key = k
+        if matched_key is not None:
+            _WS_TICKETS.pop(matched_key, None)
+            return True
+    return False
 
 LIVE_VIEW_ID = "live-view"
 LIVE_START_TIMEOUT_S = 120.0        # loading a model on a slow machine can take this long
@@ -552,6 +631,14 @@ def _guard_route(method):
     @functools.wraps(method)
     def wrapper(self, *args, **kwargs):
         self._response_started = False
+        self._last_status = 200
+        hdrs = getattr(self, "headers", None) or {}
+        req_id = sanitize_request_id(hdrs.get("X-Request-ID"))
+        self._request_id = req_id
+        tok = set_request_id(req_id)
+        t0 = time.perf_counter()
+        raw_path = urllib.parse.urlparse(getattr(self, "path", "/") or "/").path
+        http_method = method.__name__.replace("do_", "") or "GET"
         try:
             return method(self, *args, **kwargs)
         except ConnectionError:
@@ -571,6 +658,10 @@ def _guard_route(method):
                 return self._send_json({"error": msg}, status=status)
             except OSError:
                 return None
+        finally:
+            dur_ms = (time.perf_counter() - t0) * 1000.0
+            GLOBAL_METRICS.record_http_request(http_method, raw_path, getattr(self, "_last_status", 200), dur_ms)
+            reset_request_id(tok)
     return wrapper
 
 
@@ -624,6 +715,17 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
 
     _response_started = False
 
+    def log_message(self, format: str, *args: Any) -> None:
+        _LOG.info("%s - %s", getattr(self, "address_string", lambda: "-")(), format % args)
+
+    def send_response(self, code: int, message: str | None = None) -> None:
+        self._last_status = int(code)
+        super().send_response(code, message)
+
+    def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+        self._last_status = int(code)
+        super().send_error(code, message, explain)
+
     def end_headers(self):
         self._response_started = True
         self.send_header("Content-Security-Policy", _CSP)
@@ -631,7 +733,19 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
         self.send_header("Pragma", "no-cache")
         self.send_header("Expires", "0")
+        req_id = getattr(self, "_request_id", None)
+        if req_id:
+            self.send_header("X-Request-ID", req_id)
+        extra = getattr(self, "_extra_headers", None)
+        if isinstance(extra, dict):
+            for hk, hv in extra.items():
+                self.send_header(str(hk), str(hv))
+            self._extra_headers = None
         super().end_headers()
+
+    def _send_rate_limited(self, limiter: SlidingWindowRateLimiter, key: str):
+        self._extra_headers = {"Retry-After": str(limiter.retry_after(key))}
+        return self._send_json({"error": "Rate limit exceeded; retry shortly"}, status=429)
 
     @_guard_route
     def do_GET(self):
@@ -643,9 +757,9 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         if path.startswith("/api/v1/cameras/") and path.endswith("/stream"):
             client_ip = str(getattr(self, "client_address", ("local",))[0])
             if not _COMPUTE_LIMITER.allow(f"{path}:{client_ip}"):
-                return self._send_json({"error": "Rate limit exceeded; retry shortly"}, status=429)
+                return self._send_rate_limited(_COMPUTE_LIMITER, f"{path}:{client_ip}")
 
-        # Health check probes (Docker, orchestrators, load balancers)
+        # Health & readiness probes (Docker, orchestrators, load balancers)
         if path in ("/health", "/api/health", "/api/v1/health"):
             missing = _missing_for_analysis()
             return self._send_json({
@@ -655,11 +769,53 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
                 "missing": missing,
             })
 
-        # Enforce consistent Bearer auth across all sensitive/data GET routes (/api/* and /outputs/*)
-        if path.startswith(("/api/", "/outputs/")):
+        if path == "/livez":
+            return self._send_json({"status": "alive", "service": "traffic_conflict_ai"}, status=200)
+
+        if path == "/readyz":
+            missing = _missing_for_analysis()
+            ready = not missing
+            return self._send_json(
+                {
+                    "status": "ready" if ready else "not_ready",
+                    "service": "traffic_conflict_ai",
+                    "ready": ready,
+                    "missing": missing,
+                },
+                status=200 if ready else 503,
+            )
+
+        if path == "/metrics":
+            missing = _missing_for_analysis()
+            prom_text = format_prometheus_text(
+                camera_statuses=GLOBAL_CAMERA_MANAGER.list_statuses(),
+                ready=not missing,
+            )
+            body = prom_text.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self._send_cors_headers()
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
+        if path.startswith("/ws/"):
+            return self._handle_websocket_get(path, query)
+
+        # Enforce consistent Bearer auth across all sensitive/data GET routes (/api/*, /outputs/*, /data/*)
+        if path.startswith(("/api/", "/outputs/", "/data/")):
             ok_auth, auth_err = check_bearer_auth(self.headers)
             if not ok_auth:
                 return self._send_json({"error": auth_err or "Unauthorized"}, status=401)
+
+        if path == "/api/v1/metrics":
+            missing = _missing_for_analysis()
+            payload = collect_json_telemetry(
+                camera_statuses=GLOBAL_CAMERA_MANAGER.list_statuses(),
+                ready=not missing,
+            )
+            return self._send_json(payload, status=200)
 
         # Serve outputs/ (annotated MP4s) and data/ - never anything outside them
         for top in SERVE_ROOTS:
@@ -673,10 +829,6 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
                         if path == "/data/dashboard.json":
                             break   # the dashboard bundle is served from frontend/
                         return self.send_error(403, "Forbidden")   # database, manifests, datasets
-                    if top == "data":
-                        ok_auth, auth_err = check_bearer_auth(self.headers)
-                        if not ok_auth:
-                            return self._send_json({"error": auth_err or "Unauthorized"}, status=401)
                     return self._serve_custom_file(target)
                 break   # not in the repo folder: fall through to frontend/ (e.g. /data/dashboard.json)
 
@@ -723,7 +875,7 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         if path == "/api/live-stream":
             client_ip = str(getattr(self, "client_address", ("local",))[0])
             if not _COMPUTE_LIMITER.allow(f"{path}:{client_ip}"):
-                return self._send_json({"error": "Rate limit exceeded; retry shortly"}, status=429)
+                return self._send_rate_limited(_COMPUTE_LIMITER, f"{path}:{client_ip}")
             return self._handle_live_stream(query)
 
         # API: Status
@@ -812,8 +964,12 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
             # a public name that resolves to loopback would otherwise look same-origin to the browser
             self._send_json({"error": "Unrecognised Host header; add it to TCA_ALLOWED_HOSTS"}, status=403)
             return True
-        starts_stream = path == "/api/live-stream" or (path.startswith("/api/v1/cameras/") and path.endswith("/stream"))
-        if (changes_state or starts_stream) and cross_site_request(headers, changes_state):
+        starts_stream = (
+            path == "/api/live-stream"
+            or path.startswith("/ws/")
+            or (path.startswith("/api/v1/cameras/") and path.endswith("/stream"))
+        )
+        if (changes_state or starts_stream) and cross_site_request(headers, changes_state or path.startswith("/ws/")):
             self._send_json({"error": "Cross-site request refused"}, status=403)
             return True
         return False
@@ -859,10 +1015,14 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         if not ok_auth:
             return self._send_json({"error": auth_err or "Unauthorized"}, status=401)
 
-        if path in _COMPUTE_POSTS or (path.startswith("/api/v1/cameras/") and path.endswith("/start")):
+        if _is_compute_post(path):
             client_ip = str(getattr(self, "client_address", ("local",))[0])
             if not _COMPUTE_LIMITER.allow(f"{path}:{client_ip}"):
-                return self._send_json({"error": "Rate limit exceeded; retry shortly"}, status=429)
+                return self._send_rate_limited(_COMPUTE_LIMITER, f"{path}:{client_ip}")
+
+        if path == "/api/v1/auth/ws-ticket":
+            client_ip = str(getattr(self, "client_address", ("local",))[0])
+            return self._send_json(_issue_ws_ticket(client_ip), status=200)
 
         if path.startswith("/api/v1/"):
             payload, err = self._read_json_body()
@@ -876,14 +1036,14 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         if path == "/api/upload":
             client_ip = str(getattr(self, "client_address", ("local",))[0])
             if not _RATE_LIMITER.allow(f"upload:{client_ip}"):
-                return self._send_json({"error": "Rate limit exceeded; retry shortly"}, status=429)
+                return self._send_rate_limited(_RATE_LIMITER, f"upload:{client_ip}")
             return self._handle_upload()
 
         # API: Start Analysis
         if path == "/api/analyze":
             client_ip = str(getattr(self, "client_address", ("local",))[0])
             if not _RATE_LIMITER.allow(f"analyze:{client_ip}"):
-                return self._send_json({"error": "Rate limit exceeded; retry shortly"}, status=429)
+                return self._send_rate_limited(_RATE_LIMITER, f"analyze:{client_ip}")
             return self._handle_analyze()
 
         # API: Interactive Model Sandbox Prediction
@@ -1391,6 +1551,84 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
         GLOBAL_CAMERA_MANAGER.stop_camera(LIVE_VIEW_ID)
         return self._send_json({"ok": True, "stopped": True})
 
+    def _handle_websocket_get(self, path: str, query: dict[str, list[str]]):
+        """Authenticate and upgrade WebSocket connections for /ws/v1/live-dashcam."""
+        if cross_site_request(self.headers or {}, True):
+            return self._send_json({"error": "Cross-site WebSocket refused"}, status=403)
+
+        if any(k in query for k in ("token", "api_token", "api_key", "secret")):
+            return self._send_json(
+                {"error": "API tokens must not be passed in URL query parameters; use POST /api/v1/auth/ws-ticket"},
+                status=401,
+            )
+
+        ticket_param = (query.get("ticket") or [""])[0]
+        token_configured = bool(os.environ.get("TCA_API_TOKEN", "").strip())
+        if ticket_param:
+            if not _consume_ws_ticket(ticket_param):
+                return self._send_json({"error": "Invalid or expired WebSocket ticket"}, status=401)
+        elif token_configured:
+            ok_auth, auth_err = check_bearer_auth(self.headers)
+            if not ok_auth:
+                return self._send_json({"error": auth_err or "Unauthorized: valid ws-ticket or Bearer token required"}, status=401)
+
+        if path != "/ws/v1/live-dashcam":
+            return self._send_json({"error": f"Unknown WebSocket endpoint: {path}"}, status=404)
+
+        if not is_websocket_upgrade(self.headers):
+            return self._send_json({"error": "Upgrade: websocket header required"}, status=426)
+
+        conn_sock = getattr(self, "connection", None)
+        if conn_sock is None:
+            return self._send_json({"error": "WebSocket socket unavailable"}, status=500)
+
+        ws = None
+        GLOBAL_METRICS.ws_opened()
+        try:
+            ws = perform_server_handshake(
+                conn_sock,
+                self.headers,
+                max_payload_bytes=MAX_WS_PAYLOAD_BYTES,
+            )
+            self.close_connection = True
+            ws.send_json({"type": "connected", "channel": "live-dashcam", "telemetry": _live_telemetry()})
+            while not ws.closed:
+                msg = ws.recv_message()
+                if msg is None:
+                    break
+                GLOBAL_METRICS.ws_message()
+                opcode, payload = msg
+                if opcode == OP_BINARY:
+                    if len(payload) > MAX_WS_PAYLOAD_BYTES:
+                        ws.send_json({"error": "Frame exceeds 10 MB limit"})
+                        continue
+                    ws.send_json({
+                        "type": "frame_ack",
+                        "bytes": len(payload),
+                        "telemetry": _live_telemetry(),
+                    })
+                elif opcode == OP_TEXT:
+                    try:
+                        cmd = json.loads(payload.decode("utf-8"), parse_constant=_reject_constant)
+                    except ValueError:
+                        ws.send_json({"error": "Malformed WebSocket JSON"})
+                        continue
+                    if not isinstance(cmd, dict):
+                        ws.send_json({"error": "WebSocket JSON message must be an object"})
+                        continue
+                    mtype = str(cmd.get("type") or "telemetry").lower()
+                    if mtype == "ping":
+                        ws.send_json({"type": "pong", "ts": round(time.time(), 3)})
+                    else:
+                        ws.send_json({"type": "telemetry", "telemetry": _live_telemetry()})
+        except WebSocketError as exc:
+            _LOG.debug("WebSocket /ws/v1/live-dashcam closed: %s", exc)
+        finally:
+            GLOBAL_METRICS.ws_closed()
+            if ws is not None:
+                ws.close()
+        return None
+
     def _handle_live_stream(self, query: dict[str, list[str]]):
         """The browser's live view: a camera session that exists only while it is watched."""
         source_raw = (query.get("source", ["sample"])[0] or "sample").strip()
@@ -1404,12 +1642,17 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
 
         from traffic_conflict.storage.db import list_cameras
         private = cap_src in {str(c.get("source_uri") or "") for c in list_cameras() if c.get("allow_private_network")}
+        tts_cfg = get_tts_defaults()
         try:
             session = GLOBAL_CAMERA_MANAGER.start_camera(
                 LIVE_VIEW_ID, source=cap_src, name="Live view", mode=mode,
                 tracker=tracker if tracker in ("bytetrack", "botsort") else None,
                 loop_file=str(query.get("loop", ["0"])[0]).strip().lower() in ("1", "true", "yes"),
-                max_frames=_requested_frame_cap(query), allow_private_network=private, persist=False,
+                max_frames=_requested_frame_cap(query), allow_private_network=private,
+                remote_client=get_active_remote_client(),
+                tts_preset=str(tts_cfg["preset"]),
+                tts_enabled=bool(tts_cfg["enabled"]),
+                persist=False,
             )
         except CameraLimitError as exc:
             return self._send_json({"error": str(exc)}, status=429)
@@ -1531,7 +1774,7 @@ def run_server(port: int = 8000, host: str | None = None):
             raise RuntimeError("Refusing non-loopback bind without TCA_API_TOKEN. Configure a strong token or bind to localhost.")
         if len(api_token.encode("utf-8")) < 32:
             raise RuntimeError("Refusing non-loopback bind: TCA_API_TOKEN must be at least 32 bytes. Generate a random secret or bind to localhost.")
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    configure_logging(level=logging.INFO)
     server = _ApiServer((bind_host, port), TrafficApiHandler)
     fail_interrupted_jobs()          # no worker survives a restart, so nothing can still be processing
     _apply_retention()
