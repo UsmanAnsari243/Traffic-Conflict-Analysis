@@ -1,162 +1,159 @@
-# How to test this project
+# Testing & Verification Guide
 
-This guide takes you from a fresh clone to a working Web Studio application, REST API server, and automated regression suite. Follow the steps in order and run every command from the repository root (the folder that contains `README.md`).
+This guide covers environment setup, automated verification (`pytest`, `ruff`, `node --check`, `check_licenses.py`, Playwright UI DOM tests), Docker/Compose packaging validation, multi-tier compute benchmarks, and reproducible training/evaluation workflows. Run every command from the repository root.
 
-> **Important:** large data, trained models, and outputs are **not in git** (see `.gitignore`), so a fresh clone regenerates them locally. You can run `python run_all.py` to automate all steps below, or run each stage manually as documented here.
+> **Important:** Large datasets, trained model weights (`*.pt`, `*.joblib`, `*.onnx`), and generated outputs are excluded from Git (`.gitignore` / `.dockerignore`).
 
-## 1. Set up (once)
+---
 
-You need **CPython 3.11** (what CI and Docker use; other versions are not release-verified) and git. SUMO installs directly via pip (`eclipse-sumo` in `requirements.txt`), so no separate SUMO installation is required.
+## 1. Environment Setup (CPython 3.11)
 
+The CI and Docker target is **CPython 3.11**.
+
+### Quick Setup (Windows & Linux)
+```powershell
+# Windows (PowerShell): profiles = cpu | gpu | dev
+powershell -ExecutionPolicy Bypass -File scripts/setup_windows.ps1 -Profile dev -InstallPlaywright
+```
 ```bash
-git clone https://github.com/UsmanAnsari243/Traffic-Conflict-Analysis.git
-cd Traffic-Conflict-Analysis
-python -m venv .venv
+# Linux / macOS (Bash): profiles = cpu | gpu | dev
+bash scripts/setup_linux.sh --profile dev --install-playwright
 ```
 
-Activate the environment in **every new terminal**:
-
-| OS / shell | Command |
-|---|---|
-| Windows PowerShell | `.venv\Scripts\Activate.ps1` |
-| Windows cmd | `.venv\Scripts\activate.bat` |
-| macOS / Linux | `source .venv/bin/activate` |
-
+### Manual / Lockfile Setup
 ```bash
+uv python install 3.11
+uv venv .venv-py311 --python 3.11
+# Windows PowerShell: .venv-py311\Scripts\Activate.ps1
+# Linux / macOS:      source .venv-py311/bin/activate
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 pip install -r requirements-dev.txt
+python scripts/use_headless_opencv.py
+python -m playwright install chromium-headless-shell
 ```
+Or sync deterministically with hashes:
+- Windows: `uv pip sync --python .venv-py311\Scripts\python.exe requirements-lock-win-py311.txt`
+- Linux CPU: `pip install --require-hashes --no-deps --extra-index-url https://download.pytorch.org/whl/cpu -r requirements-lock-linux-py311-cpu.txt`
 
-The install includes Eclipse SUMO, Ultralytics YOLO26 (which brings PyTorch), scikit-learn, SHAP, and PyAV, so it can take a few minutes. Note on Windows PowerShell: if launching scripts directly without activating the environment, ensure `.venv\Scripts` is on `PATH` so `sumo` / `netgenerate` binaries resolve cleanly.
+---
 
-**VS Code users:** press `Ctrl+Shift+P`, choose **Python: Select Interpreter**, then pick the `.venv` interpreter.
-
-## 2. Unit tests & Windows verification
+## 2. Automated Test Suite, Linting & Compliance Checks
 
 ```bash
+# 1. Full pytest suite (unit, security/observability, TTS/guidance, ONNX/remote, native parity, Playwright DOM, packaging)
 pytest -q -p no:cacheprovider
+
+# 2. Static lint
+ruff check src tests scripts
+
+# 3. Frontend JavaScript syntax check (bash / Git Bash)
+for f in frontend/assets/js/**/*.js; do node --check "$f"; done
+
+# 4. AGPL-3.0 license & usage_scope compliance audit
+python scripts/check_licenses.py
+# Strict commercial-clean check (fails if non_commercial_research artifacts exist in manifests/models):
+# python scripts/check_licenses.py --strict-commercial
 ```
 
-On Windows, run with `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider`. `tests/conftest.py` isolates `TCA_DB_PATH` to a temporary SQLite database during `pytest` runs. Frontend modules can also be syntax-checked with `node --check` and verified via Node DOM tests in `tests/test_frontend_js.py` (`tests/test_ui_dom.py` skips cleanly when Python `playwright` is not installed). Linux-only Docker/CI checks (`DEP-1` Linux full suite, `N-F-2` / `DEP-2` Linux/CUDA Docker builds, and `N-F-6` `ubuntu-latest` CI leg) remain deferred for Windows-primary development.
+On Windows without activating the venv, prefix Python commands with `.venv-py311\Scripts\python.exe` (for example `.venv-py311\Scripts\python.exe -m pytest -q -p no:cacheprovider`). `tests/conftest.py` isolates `TCA_DB_PATH` to a temporary SQLite database during test runs.
 
-## 3. Generate simulation data
+---
 
-Build the multi-topology + mixed-VRU SUMO scenarios and simulate the disjoint `train`, `val`, and `test` splits defined in `configs/splits.yaml`:
+## 3. Packaging, Setup Script & Docker/Compose Checks
 
+```bash
+# Setup script dry-run checks (no environment mutation)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup_windows.ps1 -Profile cpu -DryRun
+bash -n scripts/setup_linux.sh && bash scripts/setup_linux.sh --profile cpu --dry-run
+
+# Docker Compose schema & profile validation
+TCA_API_TOKEN=ci-validation-token-0123456789abcdef docker compose -f docker-compose.yml config --quiet
+TCA_API_TOKEN=ci-validation-token-0123456789abcdef docker compose -f docker-compose.yml --profile gpu-worker config --quiet
+
+# Build & run CPU Web Studio container
+TCA_API_TOKEN=<32+_byte_secret> docker compose up --build traffic-analysis
+
+# Build & run CUDA GPU remote inference worker container
+TCA_API_TOKEN=<32+_byte_secret> docker compose --profile gpu-worker up --build
+```
+
+Targeted packaging & CI invariant tests:
+```bash
+pytest -q -p no:cacheprovider tests/test_packaging_and_scripts.py tests/test_ci_workflow.py tests/test_container_context.py
+```
+
+---
+
+## 4. Multi-Tier Compute, ONNX/INT8 & Remote GPU Verification
+
+```bash
+# Export ONNX FP32 / QDQ INT8 risk & detector artifacts with parity sidecars
+python scripts/export_artifacts.py --risk-model models/risk/mlp_gpu.pt --detector-weights models/detector/yolo26n.pt --quantize-int8
+
+# CPU runtime benchmark (latency p50/p95/p99, FPS, peak RSS -> outputs/benchmarks/runtime_cpu_vs_onnx.json)
+python scripts/benchmark_runtime.py --frames 20 --imgsz 640
+
+# Native / Polars / fast_ops profiling & before-vs-after benchmark (see docs/NATIVE_ACCELERATION_BENCHMARKS.md)
+python scripts/profile_hotpaths.py --real-csv data/processed/trajectories/after_intervention_s1.csv
+python scripts/benchmark_native.py --n-vec 50000 --repeats 3
+
+# Remote GPU server & thin-client probe
+TCA_API_TOKEN=<32+_byte_secret> python scripts/remote_gpu_server.py --host 127.0.0.1 --port 8100
+TCA_API_TOKEN=<32+_byte_secret> python scripts/remote_infer_client.py --url http://127.0.0.1:8100 --capabilities-only
+```
+
+---
+
+## 5. Dataset Ingestion, Training, Evaluation & Ablations
+
+### Canonical SUMO + Hybrid Real Pipeline
 ```bash
 python scripts/build_scenarios.py
 python scripts/build_extra_scenarios.py --with-vru --simulate --end 300
 python scripts/run_all_scenarios.py --split train val test --include-extra
-```
-
-**Check:**
-- `scripts/run_all_scenarios.py` writes `data/processed/trajectories/*.csv` and `data/processed/ground_truth/*.csv` (such as `near_miss_s3.csv`) for the 4 base `urban_grid` scenarios (`28` scenes).
-- `scripts/build_extra_scenarios.py --with-vru --simulate --end 300` writes raw SUMO XMLs (`data/raw/simulation/`) and `.parquet` feature tables (`data/processed/features/scenes/`) directly for the extra topologies (`highway_cutin`, `rural_opposing`, `arterial_cross`), bringing the cache to all `58` scenes across the 7 topologies.
-
-## 4. Train and evaluate the risk models
-
-Feature extraction caches one parquet file per scene inside `data/processed/features/scenes/`. `scripts/train_risk.py` reads split assignments directly from `configs/splits.yaml` and fits calibrated `HistGradientBoostingClassifier` + `IsotonicRegression` models.
-
-> **Score calibration note (`D1`):** The 0–100 ML risk score is calibrated against synthetic SUMO surrogate safety measure (SSM) conflict labels (`label_ssm` / `label`), **not** real-world crash probabilities. Protected `configs/risk.yaml` retains its original baseline comment untouched to preserve SHA-256 provenance.
-
-```bash
 python scripts/build_dataset.py --include-extra
 python scripts/train_risk.py --label label_ssm --include-extra
-python scripts/train_risk.py --label label --include-extra --out models/risk/gbm_ttc.joblib
 python scripts/evaluate.py --include-extra
 python scripts/evaluate_benchmark.py
+python scripts/export_dashboard_data.py
 ```
 
-For isolated experiments that must not modify the protected baseline artifacts (`evaluation/results/**` or `data/manifests/dataset_manifest.json`), pass explicit output directories/flags:
-
+For isolated experiments that must leave protected canonical hashes (`evaluation/results/comprehensive_metrics.json`, `data/manifests/dataset_manifest.json`) untouched, pass explicit `--out-dir` / `--manifest-out` paths:
 ```bash
-python scripts/build_dataset.py --zone-mode polygon --feature-dir artifacts/features --manifest-out artifacts/dataset_manifest.json
 python scripts/evaluate.py --include-extra --out-dir artifacts/evaluation
 python scripts/compare_models.py --include-extra --fresh --out-dir artifacts/evaluation
 python scripts/export_dashboard_data.py --eval-dir artifacts/evaluation --out artifacts/dashboard.json
 ```
 
-Optional full model & feature-group ablation benchmark (~3–6 minutes):
-
+### Multi-Source Corpus (200 GB – 1 TB+ / Colab Pro + 4 TB Drive)
+See [`docs/DATASET_ACQUISITION.md`](docs/DATASET_ACQUISITION.md) for dataset download steps (`BDD100K`, `Waymo`, `nuScenes`, `AV2`, `DoTA/DAD/CCD`, `LevelXData`, `INTERACTION`, `NGSIM`, `Songdo`, `KITTI`, `COCO-Traffic`).
 ```bash
-python scripts/compare_models.py --include-extra --fresh
-python scripts/make_figures.py
+python scripts/ingest_corpus.py --dataset all --profile tier_200gb --source-dir /path/to/raw --out-dir /path/to/corpus --verify-checksums
+python scripts/train_detector.py --corpus-manifest /path/to/corpus/corpus_manifest.json --arch auto --epochs 40 --imgsz 960
+python scripts/train_risk.py --corpus-manifest /path/to/corpus/corpus_manifest.json --model-type temporal_gru --out artifacts/models/temporal_risk.pt
+python scripts/evaluate.py --out-dir artifacts/evaluation --dashcam-events /path/to/corpus/dashcam_events.parquet
+python scripts/run_ablations.py --corpus-manifest /path/to/corpus/corpus_manifest.json --out-dir artifacts/evaluation
 ```
 
-**Check:**
-- `data/processed/features/scenes/` contains the 58 `.parquet` scene feature tables (`44` train / `7` val / `7` test) and `data/manifests/dataset_manifest.json` (`is_synthetic_only_training = true`, `real_trajectory_scenes = 0`).
-- `models/risk/gbm.joblib`, `models/risk/gbm.json`, `models/risk/gbm_ttc.joblib`, and `models/risk/gbm_ttc.json` exist.
-- `evaluation/results/event_level_vs_sumo.csv`, `risk_vs_baseline_sumo_labels.csv`, `risk_vs_baseline.csv`, `calibration_sumo_labels.csv`, and `benchmark_comparison.csv` were updated.
+---
 
-**Reference results (held-out test seed 3 + 105, 172 SUMO conflicts across 35 min):**
+## 6. Web Studio API & Live Dashcam Verification
 
-Event-level performance (`evaluation/results/event_level_vs_sumo.csv`):
-
-| Method | Caught / 172 | Event Recall | Event Precision | False Alarms / min | Median Lead |
-|---|---|---|---|---|---|
-| Baseline: TTC < 1.5 s | 64 | 0.372 | 0.134 | 9.771 | 1.40 s |
-| Baseline: TTC < 2.5 s | 95 | 0.552 | 0.098 | 22.829 | 2.30 s |
-| Rule-based score (thr 55) | 87 | 0.506 | 0.098 | 19.771 | 2.00 s |
-| **ML risk score (SUMO-trained, thr 29)** | **133** | **0.773** | **0.679** | **1.686** | **1.80 s** |
-
-Moment-level PR-AUC, ROC-AUC, Calibration & F1 (`evaluation/results/comprehensive_metrics.json`):
-- **SUMO labels** (`risk_vs_baseline_sumo_labels.csv`): ML risk score reaches PR-AUC **0.6675**, ROC-AUC **0.9891**, F1 **0.6449** (Precision `0.6923`, Recall `0.6036`, ECE `0.0005`, Brier `0.0016`) vs Baseline `TTC < 1.5 s` PR-AUC **0.083**, F1 **0.200**.
-- **VRU subset (`vru_subset_ssm_eval`, 14,230 rows):** Precision **0.5769**, Recall **0.7143**, F1 **0.6383**, PR-AUC **0.6107**, ROC-AUC **0.9993** (`vru_involved` global TreeSHAP `0.037`).
-- **Calibration** (`calibration_sumo_labels.csv`): observed SUMO conflict rate rises monotonically across score bands: `0.001` (`[0, 10]`), `0.178` (`(10, 30]`), `0.539` (`(30, 60]`), `0.767` (`(60, 80]`), `0.953` (`(80, 100]`).
-- **Canonical benchmark suite** (`benchmark_comparison.csv`): `benchmark_highway_rear_end`, `benchmark_junction_crossing`, and `benchmark_highway_cut_in` all return `ml_caught = True`.
-
-## 5. Exports and Unified Web Studio API Server
-
-Export clean evidence JSON + real-video workspace shell (`frontend/data/dashboard.json`) and start the hardened Web Studio server (`127.0.0.1:8000` default bind, SQLite persistence at `data/app_state.sqlite`):
-
+Start the hardened server (`127.0.0.1:8000` default):
 ```bash
-python scripts/export_dashboard_data.py
 python src/traffic_conflict/server/api_server.py 8000
 ```
-
-**Check:** `evaluation/results/comprehensive_metrics.json` and `data/manifests/dataset_manifest.json` are generated cleanly with `leakage_check = true`, `synthetic_scenes = 58`, and `real_trajectory_scenes = 0`.
-
-**UI & behavioral checks:**
-- [ ] All Web Studio views (**Overview**, **Live Stream**, **Intersections & Signals**, **Traffic Ops & History**, **Event Explorer**, **Models & Compute**, **Spatial Hotspots**, **Video Compare**, **What-If Mitigations**, **Risk Calculator**, and **Video Analysis**) load cleanly at `http://localhost:8000` with progressive-disclosure `<details>` panels collapsed by default and core controls immediately accessible.
-- [ ] Analyzed real videos in **Upload** display calibration/uncertainty diagnostics and promote directly into the Studio Dashboard via **Load into Studio Dashboard** (`data_source.source_type = "real_video"`), while persisting rollups into SQLite (`data/app_state.sqlite`), and show both `risk_peak` and raw ML `risk_model_peak` when kinematic safety overrides apply.
-- [ ] On **Live Stream**, stream errors replace `"Stream ready"` with `"Stream unavailable"`, and stream end resets `"Tracked Users"` to `0` and clears all rows from `"Tracked Objects"`.
-- [ ] Interactive **Playground** (`What-If` sandbox) hydrates from the loaded event and calls `POST /api/predict` for live ML risk probabilities and TreeSHAP feature contributions.
-
-## 6. Colab GPU training & evaluation workflow
-
-GPU-aware training and checkpointing live in `src/traffic_conflict/compute/colab_gpu.py` and `src/traffic_conflict/risk/gpu_trainer.py`, orchestrated by `scripts/colab_train_and_serve.py`, `scripts/train_detector.py`, and the thin resumable notebook `notebooks/colab_gpu_runner.ipynb`.
-
-- **Auto precision & VRAM scaling:** `detect_gpu_profile()` selects `bfloat16` + TF32 on `L4`/`A100` (SM >= 8), `float16` + `GradScaler` on `T4`, or `float32` on CPU, and scales batch size and gradient accumulation to available VRAM.
-- **Persistent storage (`ARTIFACT_DIR`):** Set `ARTIFACT_DIR` (for example `/content/drive/MyDrive/traffic_conflict_ai/artifacts` on Colab, or `./artifacts` locally) so checkpoints, trained weights, logs, and evaluation outputs never rely solely on ephemeral `/content/` storage.
-- **Resumable checkpoints & offline safety:** `save_checkpoint()` / `load_checkpoint()` persist model, optimizer, scheduler, `GradScaler`, epoch, step, `best_metric`, and Python/NumPy/Torch/CUDA RNG states. Weights and datasets are never downloaded automatically unless explicitly requested (`--download-weights` on `colab_train_and_serve.py`, or omitting `--offline` on `train_detector.py`).
-
-```bash
-python scripts/colab_train_and_serve.py --check
-python scripts/colab_train_and_serve.py --train-gpu-risk --zone-mode polygon --holdout-topology highway_cutin
-python scripts/train_detector.py --dataset custom --custom-yaml path/to/data.yaml --offline --resume
-```
-
-## 6. Video pipeline & live stream (optional, requires footage)
-
-Place raw footage in `data/raw/videos/`, download detector weights once, calibrate ground points if camera geometry is fixed, and run either offline analysis or live streaming:
-
-```bash
-python scripts/download_weights.py --all
-python scripts/calibrate.py --video data/raw/videos/junction1.mp4 --out configs/calib_junction1.json
-python scripts/run_video.py --video data/raw/videos/junction1.mp4 --calib configs/calib_junction1.json
-python scripts/stream_conflict.py --source data/raw/videos/junction1.mp4 --calib configs/calib_junction1.json --out outputs/live_junction1.mp4
-```
-
-You can also upload video files (with an optional calibration JSON) directly through the **Upload** page or configure registered cameras and intersections via `/api/v1/cameras` and `/api/v1/intersections`. Reports persist to `outputs/<job_id>/report.json` and SQLite (`data/app_state.sqlite`), and export to Markdown (`GET /api/export-report?job_id=<id>&format=md`) or JSON.
+- **Endpoints:** `/livez`, `/readyz`, `/health`, `/metrics`, `/api/v1/metrics`, `/api/v1/auth/ws-ticket`, `/ws/v1/live-dashcam`, `/api/v1/remote/config`, `/api/v1/remote/test`, `/api/v1/live/tts`, `/api/v1/cameras/{id}/calibrate-dashcam`, `/api/v1/system/license`.
+- **UI Checks (covered by `tests/test_ui_dom.py` & `tests/test_live_hud_and_tts_ui.py`):**
+  - All views load with zero console errors, zero third-party HTTP requests (`test_no_third_party_assets.py`), and zero horizontal overflow at `1440px` and `375px`.
+  - Live Driver HUD displays the 3-sector directional radar (`Left-Front` | `Front` | `Right-Front`), speed action banner, TTS & sensitivity controls (`Conservative` / `Balanced` / `Alert-Only`), Remote GPU toggle (write-only token), and 3-click dashcam calibration inside a collapsed `<details>` panel.
 
 ## Troubleshooting
 
-- **Windows: `pip install` fails with a missing-file or path error.** `eclipse-sumo` installs very long file names. Clone into a short folder (for example `C:\src\tca`) or enable Windows long path support.
-
 | Problem | Fix |
 |---|---|
-| `No module named 'cv2'` (or another package) | Ensure `.venv` is active, or invoke `.venv\Scripts\python.exe` directly. |
-| `sumo` / `netgenerate` not found on Windows | Activate `.venv` or add `.venv\Scripts` to `PATH`. |
-| `Could not read a frame from ...mp4` | Verify the video path exists and is readable by OpenCV / PyAV. |
-| `FileNotFoundError` for scene features or `gbm.joblib` | Run steps 3, 4, and 5 in order (or `python run_all.py`). |
-| Dashboard shows empty real workspace or stale counts | Analyze a clip under **Upload** (or select an analyzed clip), and re-run `python scripts/export_dashboard_data.py` if evaluation metrics changed. |
-| PowerShell blocks `Activate.ps1` | Run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once. |
+| `No module named 'cv2'` or GUI Qt plugin errors on headless host | Run `python scripts/use_headless_opencv.py` inside the active venv. |
+| `sumo` / `netgenerate` not found on Windows | Activate `.venv-py311` or add `.venv-py311\Scripts` to `PATH`. |
+| Non-loopback bind rejected (`TCA_API_TOKEN` error) | Set `TCA_API_TOKEN` to at least 32 random bytes. |
+| Remote LAN GPU URL rejected with `403` | Start the local server with `TCA_ALLOW_PRIVATE_REMOTE=1` (or pass `--allow-private` to `remote_infer_client.py`). |
+| PowerShell blocks `setup_windows.ps1` or `Activate.ps1` | Use `-ExecutionPolicy Bypass` or `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`. |
