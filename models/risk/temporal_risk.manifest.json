@@ -1,0 +1,2835 @@
+{
+  "schema_version": "2.0.0",
+  "license": "AGPL-3.0",
+  "generated_at_utc": "2026-12-17T03:33:51.952620+00:00",
+  "data_provenance": "hybrid_synthetic_and_real_trajectory",
+  "is_synthetic_only_training": false,
+  "provenance_disclosure": "Hybrid training set combining 44 synthetic SUMO scenes and 160 real-world trajectory scenes.",
+  "synthetic_scene_count": 58,
+  "real_world_trajectory_scene_count": 240,
+  "real_world_video_eval_count": 0,
+  "real_world_videos": [],
+  "train_synthetic_scene_count": 44,
+  "train_real_world_scene_count": 160,
+  "total_cached_pair_rows": 6210502,
+  "total_duplicate_rows": 0,
+  "split_validation": {
+    "leakage_check_passed": true,
+    "train_val_overlap": [],
+    "train_test_overlap": [],
+    "val_test_overlap": [],
+    "train_demo_overlap": [],
+    "train_scene_count": 204,
+    "val_scene_count": 47,
+    "test_scene_count": 47,
+    "demo_scene_count": 0
+  },
+  "splits": {
+    "train": [
+      "safe_interaction_s1",
+      "safe_interaction_s4",
+      "safe_interaction_s5",
+      "safe_interaction_s6",
+      "safe_interaction_s8",
+      "potentially_dangerous_s1",
+      "potentially_dangerous_s4",
+      "potentially_dangerous_s5",
+      "potentially_dangerous_s6",
+      "potentially_dangerous_s8",
+      "near_miss_s1",
+      "near_miss_s4",
+      "near_miss_s5",
+      "near_miss_s6",
+      "near_miss_s8",
+      "after_intervention_s1",
+      "after_intervention_s4",
+      "after_intervention_s5",
+      "after_intervention_s6",
+      "after_intervention_s8",
+      "highway_cutin_s1",
+      "highway_cutin_s4",
+      "highway_cutin_s5",
+      "highway_cutin_s6",
+      "highway_cutin_s8",
+      "highway_cutin_s101",
+      "highway_cutin_s102",
+      "highway_cutin_s103",
+      "rural_opposing_s1",
+      "rural_opposing_s4",
+      "rural_opposing_s5",
+      "rural_opposing_s6",
+      "rural_opposing_s8",
+      "rural_opposing_s101",
+      "rural_opposing_s102",
+      "rural_opposing_s103",
+      "arterial_cross_s1",
+      "arterial_cross_s4",
+      "arterial_cross_s5",
+      "arterial_cross_s6",
+      "arterial_cross_s8",
+      "arterial_cross_s101",
+      "arterial_cross_s102",
+      "arterial_cross_s103",
+      "av2_austin_0000b0f9-99f9-4a1f-a231-5be9e4c523f7",
+      "av2_austin_0003904f-371d-4544-8712-5f4eff74ef91",
+      "av2_austin_00052803-b0e6-4d8a-8abe-d8870d7c4132",
+      "av2_austin_00055ac5-75e4-41f7-a783-31dd49fca4be",
+      "av2_austin_00060922-3f9c-47e6-9f00-ebbab232db15",
+      "av2_austin_000640fa-f099-4148-802c-68d64843a3bd",
+      "av2_austin_00080c27-97e0-4b88-ad8d-3c6bd9b95fc2",
+      "av2_austin_00097516-de98-4ac8-b596-8a589b70a557",
+      "av2_austin_00099716-1352-4cae-81cb-34905f3da3bd",
+      "av2_austin_000a9994-7146-487f-8692-d7320233d67e",
+      "av2_austin_000b25a9-8f75-46eb-90f5-a75c985f6ae2",
+      "av2_austin_000d8257-4819-4806-9ca9-cc552ef8c720",
+      "av2_austin_000f9da2-55f6-4b8d-9f41-f058e95bfe71",
+      "av2_austin_000fd2f2-152f-459d-99a0-5d1240c5677a",
+      "av2_austin_0010a049-f6f3-453d-b326-971670bc8093",
+      "av2_austin_00119670-b577-4509-a21d-5b62cd1ce6a3",
+      "av2_austin_001426de-215b-406a-9899-42c7175fee65",
+      "av2_austin_00160b2a-b1d4-4ad6-8dad-0a7a6dc5df10",
+      "av2_austin_00169dbd-733b-4369-b999-3605950eee6e",
+      "av2_austin_0016defc-2f2c-40f0-942b-8cc02b7826e9",
+      "av2_austin_00182866-5518-4a7d-bea8-f700da5d1519",
+      "av2_austin_0019a05a-a14d-4496-94a9-c6cca7876a13",
+      "av2_austin_001c2912-6546-48b2-b270-3f5e491cdf4f",
+      "av2_austin_001c3493-893f-4c2d-919b-da93a310c721",
+      "av2_austin_001cb639-614f-4356-a50b-372514f14e96",
+      "av2_austin_001e9dea-8dac-4de8-a6e0-f6edbaee4185",
+      "av2_austin_001f8df5-cced-452d-b15e-31bb45b2b222",
+      "av2_austin_0024ae87-de65-4c3a-b9c2-4e738ebc4079",
+      "av2_austin_0026db8c-71fe-4d58-b182-695bbf24bd3f",
+      "av2_austin_0029791d-3088-41be-8106-db19ca4aff38",
+      "av2_austin_0029b770-664e-482e-939a-5dc09f7e5a06",
+      "av2_austin_0029da79-af2b-40d6-87ae-99273e2888d0",
+      "av2_austin_002a0ecf-629c-4794-b201-d13bf5bebe9a",
+      "av2_austin_002ae150-9df0-4be2-9674-9579cf57e90e",
+      "av2_austin_002ba5cf-202b-4e38-84a1-13ab1651cff4",
+      "av2_austin_002c7ea8-1030-44b8-acdb-fcf4e3e9e30d",
+      "av2_austin_002db838-849d-4fe2-b014-01b8846ecdf4",
+      "av2_austin_002f0863-312c-45c0-b3db-165d827948db",
+      "av2_austin_00302719-f968-4013-b6a9-1a4231c3491b",
+      "av2_austin_00335328-f775-4d3d-b753-26673465ca90",
+      "av2_austin_00354a12-ff05-44a2-ad15-a6863ef40b20",
+      "av2_austin_0036c301-6ae8-420e-92c2-b996f90a27dd",
+      "av2_austin_0038f5f8-e47b-4b3b-89e7-8a34b8e7b852",
+      "av2_austin_003ac1f2-0af0-426b-844b-ad4996a5e95c",
+      "av2_austin_003bd10e-8b91-4eb2-a021-42ece3a55095",
+      "av2_austin_003dde2b-0e14-4d60-84f2-78b7b51db9a1",
+      "av2_austin_004009fa-5c65-4039-8946-37f5f72d0dd6",
+      "av2_austin_00413b51-46e1-48f1-a2c4-13161ab93bb1",
+      "av2_austin_00418246-fb9f-4c05-a183-c61de7562b50",
+      "av2_austin_004343ff-04e3-4591-8ad0-bdfc606b14a7",
+      "av2_austin_0044bf6d-6313-4508-a669-b93586e8de0c",
+      "av2_austin_00461116-f5a3-4f35-bfcd-f86bce1cb5f5",
+      "av2_austin_00471b20-bf16-4b40-ad49-0c00da148ce4",
+      "av2_austin_00475edb-0c53-4dfa-9f48-af12bffcfb0d",
+      "av2_austin_00478daf-ca2b-4d8e-b2e1-8ef179df6ba9",
+      "av2_austin_0047e393-c75f-43a4-8f46-5d720ce5ea58",
+      "av2_austin_004a32c8-1b54-4e4a-889e-3aa91f00b408",
+      "av2_austin_004af156-7e19-4c94-8fc0-91c0b1c1542c",
+      "av2_austin_004c6a1b-1707-4a87-8f45-4580b9d85a24",
+      "av2_austin_004ec5e4-b816-4461-916c-8aa393590cf0",
+      "av2_austin_004ecdbb-efff-4c6c-8eff-500892c82ba0",
+      "av2_austin_0051fa3a-5386-4e2e-b059-d137646d81c7",
+      "av2_austin_00524735-c648-498e-83b7-e79e99dce619",
+      "av2_austin_0052f2d1-0734-49b4-9c8e-392910d75073",
+      "av2_austin_00539364-d65a-4439-a62b-d11914ca9f54",
+      "av2_austin_0053b6ba-db8a-499c-8b0b-b8b1fb726d4c",
+      "av2_austin_0053f4de-28e0-4026-8730-caa74d325ff9",
+      "av2_austin_0058ac9b-5dc4-4e9f-a477-402e23030416",
+      "av2_austin_0059c5b6-d698-44e5-a5e2-22943a610f29",
+      "av2_austin_0059dd3e-198d-4cee-a16c-acc4f94dba8c",
+      "av2_austin_005b2435-46c5-4fb6-915c-627e5cd8071b",
+      "av2_austin_005b84a1-2f14-471f-b486-40a4351cd103",
+      "av2_austin_005c8157-7114-4ed0-ab4f-044121aacc7b",
+      "av2_austin_005d2577-e4a9-4635-87c6-6cc1b9829415",
+      "av2_austin_005ee131-e22c-456c-9013-59a15edbbab3",
+      "av2_austin_005f402f-a25d-45c2-afad-aa5d0b92a796",
+      "av2_austin_005f7545-7b06-43a9-acec-780c10ed8f97",
+      "av2_austin_00605b61-f416-481d-bc17-f0863ca76980",
+      "av2_austin_00615751-d9d2-40b9-99d7-9110fd63022b",
+      "av2_austin_0062605d-b537-448c-a954-0b244d5ae591",
+      "av2_austin_0062e03c-629e-4739-bc1c-6b9de9d9a5a9",
+      "av2_austin_0067a88d-fdc1-4fce-bfab-c3f39466b317",
+      "av2_austin_006a8cd7-4ab6-4004-a23c-9c25c7c872fb",
+      "av2_austin_006b04a9-8fe4-467e-9891-9643bed09f60",
+      "av2_austin_006c50c9-7489-4596-9262-bf259b8419ab",
+      "av2_austin_006c65cb-631e-4735-8c36-8082ba070397",
+      "av2_austin_006dd298-d48f-4bdf-8dd9-9893104722f5",
+      "av2_austin_006de612-9ebc-48ca-92f4-bd40134dd9a3",
+      "av2_austin_0073a14d-87cc-425e-9417-f6e31467421c",
+      "av2_austin_00740ba2-60e9-4bd1-ac44-c6e693ebd718",
+      "av2_austin_00745090-1867-4f2e-950d-072134a4ae53",
+      "av2_austin_00756111-d919-4cb3-b655-563e6e162b50",
+      "av2_austin_00764b3e-cadc-4400-ac9e-ed0807394c96",
+      "av2_austin_00771370-7f41-455e-bb14-3d1edcaf55b6",
+      "av2_austin_0079832f-f960-4313-a1a6-364d9d3a832b",
+      "av2_austin_0079ca98-a812-4522-b1c2-df861cdb1a49",
+      "av2_austin_007b0712-a22e-4ed0-a1d8-4ae69e0e67e5",
+      "av2_austin_007b8d98-9e56-46ea-9127-6d9fff61c744",
+      "av2_austin_007bb626-444c-46c7-92ec-41eab44a8e56",
+      "av2_austin_007c4622-3224-4b17-a8d8-831f5f81f68a",
+      "av2_austin_007cd67b-083d-4a24-b461-5689ad3c1531",
+      "av2_austin_007e0ac8-8b98-490c-8d9d-6ee1f194b777",
+      "av2_austin_00820f7b-6048-4686-8caa-ecff93fa7b91",
+      "av2_austin_0082c71d-7f2f-4232-93c4-27726886ffc1",
+      "av2_austin_0084a3c4-b2a4-4254-828f-ba4f1a0b740c",
+      "av2_austin_00850632-26fb-4a9e-8d4b-5bd185dc95c6",
+      "av2_austin_00852943-2db1-4139-a07c-2a194a55d0b1",
+      "av2_austin_0087809e-fa2f-4f6d-a1f2-571bccab212d",
+      "av2_austin_008933e8-5060-4ea5-9901-b71814c73bbd",
+      "av2_austin_008b29a5-e9f5-4e07-9d57-8a021c8cfa1c",
+      "av2_austin_008bdaec-acaf-4545-86ed-8d94475e1bc5",
+      "av2_austin_008c365e-0d3b-4233-ae91-01af1a50f107",
+      "av2_austin_008d992e-4a12-4eee-8e62-a54b15734f15",
+      "av2_austin_008f876d-bc4b-4683-ba37-3185c604bb7a",
+      "av2_austin_00900a31-a4e6-4070-a3ac-e8d86fca5452",
+      "av2_austin_0090a129-c7e8-444c-935b-d12008f341c3",
+      "av2_austin_0091a801-b14b-44d0-b52e-6c0549eb34a0",
+      "av2_austin_00965c32-9d46-46fd-b8f9-e59aa0ff3cfd",
+      "av2_austin_00967a59-dd5f-4d57-aff7-dbf0f8c24666",
+      "av2_austin_00970d25-24f3-4289-a3f2-22bf07a27934",
+      "av2_austin_00974c10-6320-431c-bf3a-57bacc6910c0",
+      "av2_austin_0098ff16-e673-4956-9c50-40d1e81de3f1",
+      "av2_austin_00998d0f-8bcb-414f-b1cf-e437038e4304",
+      "av2_austin_009eca8e-96b5-4481-b553-6b87d425bac0",
+      "av2_austin_00a16d88-8c50-4053-b610-ccff07fbe3fe",
+      "av2_austin_00a17a1c-3959-4bd4-a04f-dcfc5e1b523e",
+      "av2_austin_00a22f29-185f-4823-9447-2f22ba608019",
+      "av2_austin_00a25be3-de75-48d3-9956-e8710b82508c",
+      "av2_austin_00a26d3e-4d90-4ff9-87b9-d6e5903dc9ab",
+      "av2_austin_00a4b70c-e650-4f2c-99f9-993f31f55f1d",
+      "av2_austin_00a7e580-5df7-4822-ad69-fb738129f9e4",
+      "av2_austin_00aae286-362a-4240-aa89-50871a4bd924",
+      "av2_austin_00abc6e9-efdf-4afc-b0be-c5c3c02a428b",
+      "av2_austin_00af2922-f89d-449b-947b-97543eff1e0e",
+      "av2_austin_00af5e1b-7799-4ae2-8eb2-9d2b683596e0",
+      "av2_austin_00b00d0a-c79a-4eae-b172-484e2020750a",
+      "av2_austin_00b0c0a0-a057-4bde-ae9f-2861a0010252",
+      "av2_austin_00b15e74-04a8-4bd4-9a78-eb24f0c0a980",
+      "av2_austin_00b36137-a9b1-421a-802c-76517caa3809",
+      "av2_austin_00b4aba6-2291-489b-9ec9-e562a123b20d",
+      "av2_austin_00b58cea-db37-4611-8c2b-a2cf78a00dec",
+      "av2_austin_00b635f9-ee79-43f7-91c2-005e7b772c28",
+      "av2_austin_00b6daa2-a875-4a8e-8f99-c4b5f4cbbd59",
+      "av2_austin_00b813d0-7a40-4ed4-9491-caa4c8ebbb00",
+      "av2_austin_00b930c8-5c89-402e-8ed0-813981571835",
+      "av2_austin_00ba0ca5-b53a-46ac-a8c8-4b28bd796ed7",
+      "av2_austin_00baa5fd-fde6-4c0b-ae24-966b62f729dd",
+      "av2_austin_00bc596d-0de7-4481-9662-ad912d397814",
+      "av2_austin_00bc6274-c7d8-4ca4-8bfa-86a41c80c45c",
+      "av2_austin_00bfab83-b234-4077-bf2e-a8140abcb4e8",
+      "av2_austin_00c0f53c-9543-417e-8799-1b4188967823",
+      "av2_austin_00c4a745-cfa4-4ed7-9a89-0eb0f0457082",
+      "av2_austin_00c52b66-b7d1-461b-94bc-658d20373974",
+      "av2_austin_00c8b90c-a190-4a23-80ef-96fb778aed40",
+      "av2_austin_00c962ed-0983-4f4c-a988-469f88ebc927",
+      "av2_austin_00cb865e-5294-48fd-938e-e23cb5ab229a",
+      "av2_austin_00cc0115-adb1-4679-b7b0-cf7b6897ee28",
+      "av2_austin_00cc29e7-1a04-467c-baf8-7856608f9c68",
+      "av2_austin_00cf2fba-3bd2-41bf-9dc6-8bd8d6de2655",
+      "av2_austin_00d057ef-c2ab-47c7-9271-303b00793b6c"
+    ],
+    "val": [
+      "safe_interaction_s2",
+      "potentially_dangerous_s2",
+      "near_miss_s2",
+      "after_intervention_s2",
+      "highway_cutin_s104",
+      "rural_opposing_s104",
+      "arterial_cross_s104",
+      "av2_pittsburgh_01281625-76ac-4a95-b306-14f5d691f7e2",
+      "av2_pittsburgh_012a7e14-7fe9-44a6-b3f0-9dfb86ec910f",
+      "av2_pittsburgh_012cb63e-08cd-4c63-8179-5a6a909ceb1d",
+      "av2_pittsburgh_012f6b15-3f9c-46f8-8673-bc4ab915a689",
+      "av2_pittsburgh_013002b8-363a-40fc-9e20-332039171111",
+      "av2_pittsburgh_0131335c-b65f-4653-b462-313cda070051",
+      "av2_pittsburgh_0133778e-e07b-4aad-8148-5ce58a9a07ad",
+      "av2_pittsburgh_0135b936-84cc-4a5a-bce6-58f8c763f706",
+      "av2_pittsburgh_01368419-019a-4d38-b71f-c1c54bf537cf",
+      "av2_pittsburgh_0137b5d7-36f2-4af0-b358-140d45782b77",
+      "av2_pittsburgh_013cfa20-1dc8-43e3-b6cf-ed65f6005ac1",
+      "av2_pittsburgh_013d44ca-0858-4af6-8806-19c6e953c2d5",
+      "av2_pittsburgh_013d8142-b342-418a-91e8-9faf1f1a5b77",
+      "av2_pittsburgh_013e569a-0543-494d-938d-3fdc74b14d7d",
+      "av2_pittsburgh_013f6fed-88b9-40fe-85ba-1c56f5fd864d",
+      "av2_pittsburgh_01482719-087d-402e-80c3-31e20bd093f1",
+      "av2_pittsburgh_0148c09b-7d38-4adf-9b9a-7db32337d8ae",
+      "av2_pittsburgh_014a77ab-ac73-4de0-9d9d-9be17dc76b10",
+      "av2_pittsburgh_014c2ef1-4dd1-4fa2-9330-9dd945f86084",
+      "av2_pittsburgh_014d1e36-c276-4c79-8743-8c49d0f2eedd",
+      "av2_pittsburgh_014eb646-9b10-40d6-8cc8-eb1284168068",
+      "av2_pittsburgh_014fe4c3-6359-4141-a7a7-d2478974717e",
+      "av2_pittsburgh_01518710-7756-48b2-beb7-206677363c55",
+      "av2_pittsburgh_0151d1d4-0d85-4990-8c78-fe632b7f4169",
+      "av2_pittsburgh_0152c815-c829-4e62-850a-09b669188fd3",
+      "av2_pittsburgh_0153ec93-7aa9-4e8a-8fc9-befec27c89bd",
+      "av2_pittsburgh_0155ad4d-eff7-407a-bccc-d19ab1208755",
+      "av2_pittsburgh_01563e30-6515-47e9-87fe-ceef13692cc9",
+      "av2_pittsburgh_015d1980-8429-4496-985e-dd0f122caa5c",
+      "av2_pittsburgh_01601340-e239-4f75-a112-ea282774b034",
+      "av2_pittsburgh_01602e86-8ac6-4d5b-9be1-7a499a1dac69",
+      "av2_pittsburgh_0162d93b-4702-4522-8bb6-5b8f4d7f63cf",
+      "av2_pittsburgh_01637073-1baf-4f6b-87f0-1f2b632a86bb",
+      "av2_pittsburgh_0163ad18-6d78-4070-8deb-5624a6047d28",
+      "av2_pittsburgh_0164449e-b61e-46dc-9a8f-d5e5efe6a965",
+      "av2_pittsburgh_0164d3e6-3bc8-4d40-99f8-08f3ac14b22c",
+      "av2_pittsburgh_0166f9a1-ad1a-47ed-97d0-ee631fc92b1b",
+      "av2_pittsburgh_01670ad4-afac-4e87-b700-3d654479d6e6",
+      "av2_pittsburgh_01674ea8-41c7-42ce-be4d-52f5d2a7f514",
+      "av2_pittsburgh_016981b5-04cb-4b97-b5f6-17778c779db8"
+    ],
+    "test": [
+      "safe_interaction_s3",
+      "potentially_dangerous_s3",
+      "near_miss_s3",
+      "after_intervention_s3",
+      "highway_cutin_s105",
+      "rural_opposing_s105",
+      "arterial_cross_s105",
+      "av2_washington-dc_003a3296-1259-432e-810d-6140ea659899",
+      "ngsim_i-80_seg0",
+      "songdo_2022-10-04_C_AM1",
+      "waymo_10017090168044687777_6380_000_6400_000",
+      "av2_washington-dc_003b6955-c47e-42bd-9ff2-30a4f27ab890",
+      "ngsim_i-80_seg1",
+      "songdo_2022-10-04_C_AM2",
+      "waymo_10023947602400723454_1120_000_1140_000",
+      "av2_washington-dc_003e9185-53b3-449a-acc6-71571c3e9a7f",
+      "ngsim_i-80_seg10",
+      "songdo_2022-10-04_C_AM3",
+      "waymo_1005081002024129653_5313_150_5333_150",
+      "av2_washington-dc_0042a5dc-85c4-41a8-9bdc-25f624bc2dbf",
+      "ngsim_i-80_seg11",
+      "songdo_2022-10-04_C_AM4",
+      "waymo_10061305430875486848_1080_000_1100_000",
+      "av2_washington-dc_0042a99c-c055-40fc-b229-6a9ac252e3bd",
+      "ngsim_i-80_seg12",
+      "songdo_2022-10-04_C_AM5",
+      "waymo_10072140764565668044_4060_000_4080_000",
+      "av2_washington-dc_0043c6d2-2b1f-4dcc-ae62-e2f04b5b305a",
+      "ngsim_i-80_seg13",
+      "songdo_2022-10-04_C_PM1",
+      "waymo_10072231702153043603_5725_000_5745_000",
+      "av2_washington-dc_0047c88b-dab9-40ab-8005-f5000957e205",
+      "ngsim_i-80_seg14",
+      "songdo_2022-10-04_C_PM2",
+      "waymo_10075870402459732738_1060_000_1080_000",
+      "av2_washington-dc_00490149-3c22-4f27-9758-791d1d7345bd",
+      "ngsim_i-80_seg15",
+      "songdo_2022-10-04_C_PM3",
+      "waymo_10082223140073588526_6140_000_6160_000",
+      "av2_washington-dc_004c4ff5-5b25-4ca4-93a9-ddc7c399055e",
+      "ngsim_i-80_seg16",
+      "songdo_2022-10-04_C_PM4",
+      "waymo_10094743350625019937_3420_000_3440_000",
+      "av2_washington-dc_004ec246-1976-4d3a-b0e2-4963fb6f936a",
+      "ngsim_i-80_seg17",
+      "songdo_2022-10-04_C_PM5",
+      "waymo_10096619443888687526_2820_000_2840_000"
+    ]
+  },
+  "scenes": [
+    {
+      "scene_id": "safe_interaction_s1",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 22674,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01742,
+      "conflict_rate_ssm": 0.00265
+    },
+    {
+      "scene_id": "safe_interaction_s4",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 24774,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01179,
+      "conflict_rate_ssm": 0.00242
+    },
+    {
+      "scene_id": "safe_interaction_s5",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 23064,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01604,
+      "conflict_rate_ssm": 0.0026
+    },
+    {
+      "scene_id": "safe_interaction_s6",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 22056,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01038,
+      "conflict_rate_ssm": 0.00091
+    },
+    {
+      "scene_id": "safe_interaction_s8",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 21674,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01393,
+      "conflict_rate_ssm": 0.00263
+    },
+    {
+      "scene_id": "potentially_dangerous_s1",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 284998,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00944,
+      "conflict_rate_ssm": 0.00312
+    },
+    {
+      "scene_id": "potentially_dangerous_s4",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 411775,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00562,
+      "conflict_rate_ssm": 0.0017
+    },
+    {
+      "scene_id": "potentially_dangerous_s5",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 397139,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00554,
+      "conflict_rate_ssm": 0.00169
+    },
+    {
+      "scene_id": "potentially_dangerous_s6",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 205200,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01029,
+      "conflict_rate_ssm": 0.00353
+    },
+    {
+      "scene_id": "potentially_dangerous_s8",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 251528,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00816,
+      "conflict_rate_ssm": 0.00295
+    },
+    {
+      "scene_id": "near_miss_s1",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 145331,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.017,
+      "conflict_rate_ssm": 0.00863
+    },
+    {
+      "scene_id": "near_miss_s4",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 166890,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01427,
+      "conflict_rate_ssm": 0.00798
+    },
+    {
+      "scene_id": "near_miss_s5",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 155054,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01615,
+      "conflict_rate_ssm": 0.00838
+    },
+    {
+      "scene_id": "near_miss_s6",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 143952,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.02112,
+      "conflict_rate_ssm": 0.00866
+    },
+    {
+      "scene_id": "near_miss_s8",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 146892,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01816,
+      "conflict_rate_ssm": 0.00913
+    },
+    {
+      "scene_id": "after_intervention_s1",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 260919,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00694,
+      "conflict_rate_ssm": 0.00104
+    },
+    {
+      "scene_id": "after_intervention_s4",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 250735,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00571,
+      "conflict_rate_ssm": 0.00108
+    },
+    {
+      "scene_id": "after_intervention_s5",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 207144,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00831,
+      "conflict_rate_ssm": 0.0015
+    },
+    {
+      "scene_id": "after_intervention_s6",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 256269,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00715,
+      "conflict_rate_ssm": 0.00133
+    },
+    {
+      "scene_id": "after_intervention_s8",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 245320,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00741,
+      "conflict_rate_ssm": 0.00136
+    },
+    {
+      "scene_id": "highway_cutin_s1",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 17836,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00594,
+      "conflict_rate_ssm": 0.00095
+    },
+    {
+      "scene_id": "highway_cutin_s4",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 20906,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.0034,
+      "conflict_rate_ssm": 0.0
+    },
+    {
+      "scene_id": "highway_cutin_s5",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 18187,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00462,
+      "conflict_rate_ssm": 0.0011
+    },
+    {
+      "scene_id": "highway_cutin_s6",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 19196,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00182,
+      "conflict_rate_ssm": 0.00083
+    },
+    {
+      "scene_id": "highway_cutin_s8",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 19300,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00482,
+      "conflict_rate_ssm": 0.00104
+    },
+    {
+      "scene_id": "highway_cutin_s101",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 19613,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00377,
+      "conflict_rate_ssm": 0.0
+    },
+    {
+      "scene_id": "highway_cutin_s102",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 15515,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00722,
+      "conflict_rate_ssm": 0.0
+    },
+    {
+      "scene_id": "highway_cutin_s103",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 18802,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00197,
+      "conflict_rate_ssm": 0.0
+    },
+    {
+      "scene_id": "rural_opposing_s1",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 53443,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00045,
+      "conflict_rate_ssm": 0.00103
+    },
+    {
+      "scene_id": "rural_opposing_s4",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 49650,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00123,
+      "conflict_rate_ssm": 0.00171
+    },
+    {
+      "scene_id": "rural_opposing_s5",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 52613,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00048,
+      "conflict_rate_ssm": 0.00112
+    },
+    {
+      "scene_id": "rural_opposing_s6",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 50263,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00038,
+      "conflict_rate_ssm": 0.0004
+    },
+    {
+      "scene_id": "rural_opposing_s8",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 50114,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.0004,
+      "conflict_rate_ssm": 0.00084
+    },
+    {
+      "scene_id": "rural_opposing_s101",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 60502,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00045,
+      "conflict_rate_ssm": 0.0003
+    },
+    {
+      "scene_id": "rural_opposing_s102",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 41206,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00053,
+      "conflict_rate_ssm": 0.00049
+    },
+    {
+      "scene_id": "rural_opposing_s103",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 50828,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00142,
+      "conflict_rate_ssm": 0.00102
+    },
+    {
+      "scene_id": "arterial_cross_s1",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 23677,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01449,
+      "conflict_rate_ssm": 0.01035
+    },
+    {
+      "scene_id": "arterial_cross_s4",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 22330,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.02315,
+      "conflict_rate_ssm": 0.01075
+    },
+    {
+      "scene_id": "arterial_cross_s5",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 24835,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01051,
+      "conflict_rate_ssm": 0.0027
+    },
+    {
+      "scene_id": "arterial_cross_s6",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 24400,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01467,
+      "conflict_rate_ssm": 0.00455
+    },
+    {
+      "scene_id": "arterial_cross_s8",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 35173,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.0118,
+      "conflict_rate_ssm": 0.00665
+    },
+    {
+      "scene_id": "arterial_cross_s101",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 21571,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01419,
+      "conflict_rate_ssm": 0.00394
+    },
+    {
+      "scene_id": "arterial_cross_s102",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 27138,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01102,
+      "conflict_rate_ssm": 0.00553
+    },
+    {
+      "scene_id": "arterial_cross_s103",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 22407,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01446,
+      "conflict_rate_ssm": 0.00669
+    },
+    {
+      "scene_id": "av2_austin_0000b0f9-99f9-4a1f-a231-5be9e4c523f7",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_0003904f-371d-4544-8712-5f4eff74ef91",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00052803-b0e6-4d8a-8abe-d8870d7c4132",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00055ac5-75e4-41f7-a783-31dd49fca4be",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00060922-3f9c-47e6-9f00-ebbab232db15",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_000640fa-f099-4148-802c-68d64843a3bd",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00080c27-97e0-4b88-ad8d-3c6bd9b95fc2",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00097516-de98-4ac8-b596-8a589b70a557",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00099716-1352-4cae-81cb-34905f3da3bd",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_000a9994-7146-487f-8692-d7320233d67e",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_000b25a9-8f75-46eb-90f5-a75c985f6ae2",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_000d8257-4819-4806-9ca9-cc552ef8c720",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_000f9da2-55f6-4b8d-9f41-f058e95bfe71",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_000fd2f2-152f-459d-99a0-5d1240c5677a",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_0010a049-f6f3-453d-b326-971670bc8093",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00119670-b577-4509-a21d-5b62cd1ce6a3",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_001426de-215b-406a-9899-42c7175fee65",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00160b2a-b1d4-4ad6-8dad-0a7a6dc5df10",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00169dbd-733b-4369-b999-3605950eee6e",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_0016defc-2f2c-40f0-942b-8cc02b7826e9",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00182866-5518-4a7d-bea8-f700da5d1519",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_0019a05a-a14d-4496-94a9-c6cca7876a13",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_001c2912-6546-48b2-b270-3f5e491cdf4f",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_001c3493-893f-4c2d-919b-da93a310c721",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_001cb639-614f-4356-a50b-372514f14e96",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_001e9dea-8dac-4de8-a6e0-f6edbaee4185",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_001f8df5-cced-452d-b15e-31bb45b2b222",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_0024ae87-de65-4c3a-b9c2-4e738ebc4079",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_0026db8c-71fe-4d58-b182-695bbf24bd3f",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_0029791d-3088-41be-8106-db19ca4aff38",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_0029b770-664e-482e-939a-5dc09f7e5a06",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_0029da79-af2b-40d6-87ae-99273e2888d0",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_002a0ecf-629c-4794-b201-d13bf5bebe9a",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_002ae150-9df0-4be2-9674-9579cf57e90e",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_002ba5cf-202b-4e38-84a1-13ab1651cff4",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_002c7ea8-1030-44b8-acdb-fcf4e3e9e30d",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_002db838-849d-4fe2-b014-01b8846ecdf4",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_002f0863-312c-45c0-b3db-165d827948db",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00302719-f968-4013-b6a9-1a4231c3491b",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00335328-f775-4d3d-b753-26673465ca90",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00354a12-ff05-44a2-ad15-a6863ef40b20",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_0036c301-6ae8-420e-92c2-b996f90a27dd",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_0038f5f8-e47b-4b3b-89e7-8a34b8e7b852",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_003ac1f2-0af0-426b-844b-ad4996a5e95c",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_003bd10e-8b91-4eb2-a021-42ece3a55095",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_003dde2b-0e14-4d60-84f2-78b7b51db9a1",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_004009fa-5c65-4039-8946-37f5f72d0dd6",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00413b51-46e1-48f1-a2c4-13161ab93bb1",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00418246-fb9f-4c05-a183-c61de7562b50",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_004343ff-04e3-4591-8ad0-bdfc606b14a7",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_0044bf6d-6313-4508-a669-b93586e8de0c",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00461116-f5a3-4f35-bfcd-f86bce1cb5f5",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00471b20-bf16-4b40-ad49-0c00da148ce4",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00475edb-0c53-4dfa-9f48-af12bffcfb0d",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00478daf-ca2b-4d8e-b2e1-8ef179df6ba9",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_0047e393-c75f-43a4-8f46-5d720ce5ea58",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_004a32c8-1b54-4e4a-889e-3aa91f00b408",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_004af156-7e19-4c94-8fc0-91c0b1c1542c",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_004c6a1b-1707-4a87-8f45-4580b9d85a24",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_004ec5e4-b816-4461-916c-8aa393590cf0",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_004ecdbb-efff-4c6c-8eff-500892c82ba0",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_0051fa3a-5386-4e2e-b059-d137646d81c7",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00524735-c648-498e-83b7-e79e99dce619",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_0052f2d1-0734-49b4-9c8e-392910d75073",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00539364-d65a-4439-a62b-d11914ca9f54",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_0053b6ba-db8a-499c-8b0b-b8b1fb726d4c",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_0053f4de-28e0-4026-8730-caa74d325ff9",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_0058ac9b-5dc4-4e9f-a477-402e23030416",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_0059c5b6-d698-44e5-a5e2-22943a610f29",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_0059dd3e-198d-4cee-a16c-acc4f94dba8c",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_005b2435-46c5-4fb6-915c-627e5cd8071b",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_005b84a1-2f14-471f-b486-40a4351cd103",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_005c8157-7114-4ed0-ab4f-044121aacc7b",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_005d2577-e4a9-4635-87c6-6cc1b9829415",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_005ee131-e22c-456c-9013-59a15edbbab3",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_005f402f-a25d-45c2-afad-aa5d0b92a796",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_005f7545-7b06-43a9-acec-780c10ed8f97",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00605b61-f416-481d-bc17-f0863ca76980",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00615751-d9d2-40b9-99d7-9110fd63022b",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_0062605d-b537-448c-a954-0b244d5ae591",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_0062e03c-629e-4739-bc1c-6b9de9d9a5a9",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_0067a88d-fdc1-4fce-bfab-c3f39466b317",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_006a8cd7-4ab6-4004-a23c-9c25c7c872fb",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_006b04a9-8fe4-467e-9891-9643bed09f60",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_006c50c9-7489-4596-9262-bf259b8419ab",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_006c65cb-631e-4735-8c36-8082ba070397",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_006dd298-d48f-4bdf-8dd9-9893104722f5",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_006de612-9ebc-48ca-92f4-bd40134dd9a3",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_0073a14d-87cc-425e-9417-f6e31467421c",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00740ba2-60e9-4bd1-ac44-c6e693ebd718",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00745090-1867-4f2e-950d-072134a4ae53",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00756111-d919-4cb3-b655-563e6e162b50",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00764b3e-cadc-4400-ac9e-ed0807394c96",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00771370-7f41-455e-bb14-3d1edcaf55b6",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_0079832f-f960-4313-a1a6-364d9d3a832b",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_0079ca98-a812-4522-b1c2-df861cdb1a49",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_007b0712-a22e-4ed0-a1d8-4ae69e0e67e5",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_007b8d98-9e56-46ea-9127-6d9fff61c744",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_007bb626-444c-46c7-92ec-41eab44a8e56",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_007c4622-3224-4b17-a8d8-831f5f81f68a",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_007cd67b-083d-4a24-b461-5689ad3c1531",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_007e0ac8-8b98-490c-8d9d-6ee1f194b777",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00820f7b-6048-4686-8caa-ecff93fa7b91",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_0082c71d-7f2f-4232-93c4-27726886ffc1",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_0084a3c4-b2a4-4254-828f-ba4f1a0b740c",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00850632-26fb-4a9e-8d4b-5bd185dc95c6",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00852943-2db1-4139-a07c-2a194a55d0b1",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_0087809e-fa2f-4f6d-a1f2-571bccab212d",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_008933e8-5060-4ea5-9901-b71814c73bbd",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_008b29a5-e9f5-4e07-9d57-8a021c8cfa1c",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_008bdaec-acaf-4545-86ed-8d94475e1bc5",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_008c365e-0d3b-4233-ae91-01af1a50f107",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_008d992e-4a12-4eee-8e62-a54b15734f15",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_008f876d-bc4b-4683-ba37-3185c604bb7a",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00900a31-a4e6-4070-a3ac-e8d86fca5452",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_0090a129-c7e8-444c-935b-d12008f341c3",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_0091a801-b14b-44d0-b52e-6c0549eb34a0",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00965c32-9d46-46fd-b8f9-e59aa0ff3cfd",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00967a59-dd5f-4d57-aff7-dbf0f8c24666",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00970d25-24f3-4289-a3f2-22bf07a27934",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00974c10-6320-431c-bf3a-57bacc6910c0",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_0098ff16-e673-4956-9c50-40d1e81de3f1",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00998d0f-8bcb-414f-b1cf-e437038e4304",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_009eca8e-96b5-4481-b553-6b87d425bac0",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00a16d88-8c50-4053-b610-ccff07fbe3fe",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00a17a1c-3959-4bd4-a04f-dcfc5e1b523e",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00a22f29-185f-4823-9447-2f22ba608019",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00a25be3-de75-48d3-9956-e8710b82508c",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00a26d3e-4d90-4ff9-87b9-d6e5903dc9ab",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00a4b70c-e650-4f2c-99f9-993f31f55f1d",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00a7e580-5df7-4822-ad69-fb738129f9e4",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00aae286-362a-4240-aa89-50871a4bd924",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00abc6e9-efdf-4afc-b0be-c5c3c02a428b",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00af2922-f89d-449b-947b-97543eff1e0e",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00af5e1b-7799-4ae2-8eb2-9d2b683596e0",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00b00d0a-c79a-4eae-b172-484e2020750a",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00b0c0a0-a057-4bde-ae9f-2861a0010252",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00b15e74-04a8-4bd4-9a78-eb24f0c0a980",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00b36137-a9b1-421a-802c-76517caa3809",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00b4aba6-2291-489b-9ec9-e562a123b20d",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00b58cea-db37-4611-8c2b-a2cf78a00dec",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00b635f9-ee79-43f7-91c2-005e7b772c28",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00b6daa2-a875-4a8e-8f99-c4b5f4cbbd59",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00b813d0-7a40-4ed4-9491-caa4c8ebbb00",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00b930c8-5c89-402e-8ed0-813981571835",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00ba0ca5-b53a-46ac-a8c8-4b28bd796ed7",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00baa5fd-fde6-4c0b-ae24-966b62f729dd",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00bc596d-0de7-4481-9662-ad912d397814",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00bc6274-c7d8-4ca4-8bfa-86a41c80c45c",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00bfab83-b234-4077-bf2e-a8140abcb4e8",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00c0f53c-9543-417e-8799-1b4188967823",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00c4a745-cfa4-4ed7-9a89-0eb0f0457082",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00c52b66-b7d1-461b-94bc-658d20373974",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00c8b90c-a190-4a23-80ef-96fb778aed40",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00c962ed-0983-4f4c-a988-469f88ebc927",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00cb865e-5294-48fd-938e-e23cb5ab229a",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00cc0115-adb1-4679-b7b0-cf7b6897ee28",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00cc29e7-1a04-467c-baf8-7856608f9c68",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00cf2fba-3bd2-41bf-9dc6-8bd8d6de2655",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_austin_00d057ef-c2ab-47c7-9271-303b00793b6c",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "safe_interaction_s2",
+      "split": "val",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 21651,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01302,
+      "conflict_rate_ssm": 0.0
+    },
+    {
+      "scene_id": "potentially_dangerous_s2",
+      "split": "val",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 299968,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00737,
+      "conflict_rate_ssm": 0.00219
+    },
+    {
+      "scene_id": "near_miss_s2",
+      "split": "val",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 180048,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01496,
+      "conflict_rate_ssm": 0.0075
+    },
+    {
+      "scene_id": "after_intervention_s2",
+      "split": "val",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 261077,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00716,
+      "conflict_rate_ssm": 0.00119
+    },
+    {
+      "scene_id": "highway_cutin_s104",
+      "split": "val",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 18636,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00869,
+      "conflict_rate_ssm": 0.00107
+    },
+    {
+      "scene_id": "rural_opposing_s104",
+      "split": "val",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 50466,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.0024,
+      "conflict_rate_ssm": 0.00351
+    },
+    {
+      "scene_id": "arterial_cross_s104",
+      "split": "val",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 24225,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01304,
+      "conflict_rate_ssm": 0.00706
+    },
+    {
+      "scene_id": "av2_pittsburgh_01281625-76ac-4a95-b306-14f5d691f7e2",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_012a7e14-7fe9-44a6-b3f0-9dfb86ec910f",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_012cb63e-08cd-4c63-8179-5a6a909ceb1d",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_012f6b15-3f9c-46f8-8673-bc4ab915a689",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_013002b8-363a-40fc-9e20-332039171111",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_0131335c-b65f-4653-b462-313cda070051",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_0133778e-e07b-4aad-8148-5ce58a9a07ad",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_0135b936-84cc-4a5a-bce6-58f8c763f706",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_01368419-019a-4d38-b71f-c1c54bf537cf",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_0137b5d7-36f2-4af0-b358-140d45782b77",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_013cfa20-1dc8-43e3-b6cf-ed65f6005ac1",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_013d44ca-0858-4af6-8806-19c6e953c2d5",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_013d8142-b342-418a-91e8-9faf1f1a5b77",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_013e569a-0543-494d-938d-3fdc74b14d7d",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_013f6fed-88b9-40fe-85ba-1c56f5fd864d",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_01482719-087d-402e-80c3-31e20bd093f1",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_0148c09b-7d38-4adf-9b9a-7db32337d8ae",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_014a77ab-ac73-4de0-9d9d-9be17dc76b10",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_014c2ef1-4dd1-4fa2-9330-9dd945f86084",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_014d1e36-c276-4c79-8743-8c49d0f2eedd",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_014eb646-9b10-40d6-8cc8-eb1284168068",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_014fe4c3-6359-4141-a7a7-d2478974717e",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_01518710-7756-48b2-beb7-206677363c55",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_0151d1d4-0d85-4990-8c78-fe632b7f4169",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_0152c815-c829-4e62-850a-09b669188fd3",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_0153ec93-7aa9-4e8a-8fc9-befec27c89bd",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_0155ad4d-eff7-407a-bccc-d19ab1208755",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_01563e30-6515-47e9-87fe-ceef13692cc9",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_015d1980-8429-4496-985e-dd0f122caa5c",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_01601340-e239-4f75-a112-ea282774b034",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_01602e86-8ac6-4d5b-9be1-7a499a1dac69",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_0162d93b-4702-4522-8bb6-5b8f4d7f63cf",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_01637073-1baf-4f6b-87f0-1f2b632a86bb",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_0163ad18-6d78-4070-8deb-5624a6047d28",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_0164449e-b61e-46dc-9a8f-d5e5efe6a965",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_0164d3e6-3bc8-4d40-99f8-08f3ac14b22c",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_0166f9a1-ad1a-47ed-97d0-ee631fc92b1b",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_01670ad4-afac-4e87-b700-3d654479d6e6",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_01674ea8-41c7-42ce-be4d-52f5d2a7f514",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_pittsburgh_016981b5-04cb-4b97-b5f6-17778c779db8",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "safe_interaction_s3",
+      "split": "test",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 25948,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01121,
+      "conflict_rate_ssm": 0.00231
+    },
+    {
+      "scene_id": "potentially_dangerous_s3",
+      "split": "test",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 322007,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00679,
+      "conflict_rate_ssm": 0.00263
+    },
+    {
+      "scene_id": "near_miss_s3",
+      "split": "test",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 155180,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.0179,
+      "conflict_rate_ssm": 0.00878
+    },
+    {
+      "scene_id": "after_intervention_s3",
+      "split": "test",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 345012,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.0052,
+      "conflict_rate_ssm": 0.00106
+    },
+    {
+      "scene_id": "highway_cutin_s105",
+      "split": "test",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 20295,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00153,
+      "conflict_rate_ssm": 0.00039
+    },
+    {
+      "scene_id": "rural_opposing_s105",
+      "split": "test",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 57370,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00129,
+      "conflict_rate_ssm": 0.00218
+    },
+    {
+      "scene_id": "arterial_cross_s105",
+      "split": "test",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 25726,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01322,
+      "conflict_rate_ssm": 0.00583
+    },
+    {
+      "scene_id": "av2_washington-dc_003a3296-1259-432e-810d-6140ea659899",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "ngsim_i-80_seg0",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "songdo_2022-10-04_C_AM1",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "waymo_10017090168044687777_6380_000_6400_000",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_washington-dc_003b6955-c47e-42bd-9ff2-30a4f27ab890",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "ngsim_i-80_seg1",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "songdo_2022-10-04_C_AM2",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "waymo_10023947602400723454_1120_000_1140_000",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_washington-dc_003e9185-53b3-449a-acc6-71571c3e9a7f",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "ngsim_i-80_seg10",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "songdo_2022-10-04_C_AM3",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "waymo_1005081002024129653_5313_150_5333_150",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_washington-dc_0042a5dc-85c4-41a8-9bdc-25f624bc2dbf",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "ngsim_i-80_seg11",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "songdo_2022-10-04_C_AM4",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "waymo_10061305430875486848_1080_000_1100_000",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_washington-dc_0042a99c-c055-40fc-b229-6a9ac252e3bd",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "ngsim_i-80_seg12",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "songdo_2022-10-04_C_AM5",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "waymo_10072140764565668044_4060_000_4080_000",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_washington-dc_0043c6d2-2b1f-4dcc-ae62-e2f04b5b305a",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "ngsim_i-80_seg13",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "songdo_2022-10-04_C_PM1",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "waymo_10072231702153043603_5725_000_5745_000",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_washington-dc_0047c88b-dab9-40ab-8005-f5000957e205",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "ngsim_i-80_seg14",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "songdo_2022-10-04_C_PM2",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "waymo_10075870402459732738_1060_000_1080_000",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_washington-dc_00490149-3c22-4f27-9758-791d1d7345bd",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "ngsim_i-80_seg15",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "songdo_2022-10-04_C_PM3",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "waymo_10082223140073588526_6140_000_6160_000",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_washington-dc_004c4ff5-5b25-4ca4-93a9-ddc7c399055e",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "ngsim_i-80_seg16",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "songdo_2022-10-04_C_PM4",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "waymo_10094743350625019937_3420_000_3440_000",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "av2_washington-dc_004ec246-1976-4d3a-b0e2-4963fb6f936a",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "ngsim_i-80_seg17",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "songdo_2022-10-04_C_PM5",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "waymo_10096619443888687526_2820_000_2840_000",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    }
+  ]
+}
