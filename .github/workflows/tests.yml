@@ -24,15 +24,15 @@ jobs:
             node --check "$f"
           done
       - name: Install CPU-only PyTorch
-        run: pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+        run: python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
       - name: Install project dependencies
-        run: pip install --upgrade pip && pip install -r requirements-dev.txt ruff && python scripts/use_headless_opencv.py
+        run: python -m pip install --upgrade pip setuptools && python -m pip install -r requirements-dev.txt ruff && python scripts/use_headless_opencv.py
       - name: Lint Python sources with ruff
         run: ruff check src tests scripts
       - name: Run AGPL-3.0 license compliance audit
         run: python scripts/check_licenses.py
       - name: Install the headless browser for the UI tests
-        run: pip install playwright==1.66.0 && python -m playwright install --with-deps chromium-headless-shell
+        run: python -m pip install playwright==1.66.0 && python -m playwright install --with-deps chromium-headless-shell
       - name: Run full pytest suite
         run: pytest -q -rs -p no:cacheprovider
 
@@ -46,7 +46,7 @@ jobs:
           python-version: "3.11"
           cache: "pip"
       - name: Install lightweight packaging test dependencies
-        run: pip install --upgrade pip && pip install pyyaml pytest
+        run: python -m pip install --upgrade pip && python -m pip install pyyaml pytest
       - name: Validate Docker Compose syntax and profiles
         env:
           TCA_API_TOKEN: ci-compose-validation-token-0123456789abcdef
