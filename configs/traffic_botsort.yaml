@@ -1,0 +1,19 @@
+# Traffic-tuned BoT-SORT tracker with higher new-track initialization gate & longer occlusion memory
+# so distant/mid-range road users track continuously across camera motion and occlusions without 1-frame noise IDs.
+
+tracker_type: botsort
+track_high_thresh: 0.22
+track_low_thresh: 0.15    # the detector reports nothing below 0.15 (accurate) to 0.18 (fast)
+new_track_thresh: 0.28
+track_buffer: 75
+match_thresh: 0.85
+fuse_score: True
+
+# Camera motion compensation (sparse optical flow compensates dashcam / handheld panning)
+gmc_method: sparseOptFlow
+
+# ReID / proximity gating (native ReID features disabled when feeding multi-scale fused boxes)
+proximity_thresh: 0.50
+appearance_thresh: 0.80
+with_reid: False
+model: auto

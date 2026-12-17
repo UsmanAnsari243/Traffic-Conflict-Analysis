@@ -1,12 +1,63 @@
 name: tests
 on: [push, pull_request]
+permissions:
+  contents: read
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.11"
-      - run: pip install pytest pyyaml numpy pandas scipy matplotlib opencv-python-headless scikit-learn shap joblib pyarrow ultralytics
-      - run: pytest -q
+          cache: "pip"
+      - name: Check frontend JavaScript syntax
+        shell: bash
+        run: |
+          shopt -s globstar nullglob
+          for f in frontend/assets/js/**/*.js; do
+            node --check "$f"
+          done
+      - name: Install CPU-only PyTorch
+        run: pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+      - name: Install project dependencies
+        run: pip install --upgrade pip && pip install -r requirements-dev.txt ruff && python scripts/use_headless_opencv.py
+      - name: Lint Python sources with ruff
+        run: ruff check src tests scripts
+      - name: Run AGPL-3.0 license compliance audit
+        run: python scripts/check_licenses.py
+      - name: Install the headless browser for the UI tests
+        run: pip install playwright==1.66.0 && python -m playwright install --with-deps chromium-headless-shell
+      - name: Run full pytest suite
+        run: pytest -q -rs -p no:cacheprovider
+
+  packaging:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+          cache: "pip"
+      - name: Install lightweight packaging test dependencies
+        run: pip install --upgrade pip && pip install pyyaml pytest
+      - name: Validate Docker Compose syntax and profiles
+        env:
+          TCA_API_TOKEN: ci-compose-validation-token-0123456789abcdef
+        run: |
+          docker compose -f docker-compose.yml config --quiet
+          docker compose -f docker-compose.yml --profile gpu-worker config --quiet
+      - name: Validate Linux setup script syntax and dry-run
+        run: |
+          bash -n scripts/setup_linux.sh
+          bash scripts/setup_linux.sh --profile cpu --dry-run
+          bash scripts/setup_linux.sh --profile gpu --dry-run
+          bash scripts/setup_linux.sh --profile dev --dry-run
+      - name: Run packaging, container context, and CI invariant tests
+        run: pytest -q -rs -p no:cacheprovider tests/test_packaging_and_scripts.py tests/test_ci_workflow.py tests/test_container_context.py

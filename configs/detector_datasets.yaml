@@ -1,0 +1,68 @@
+# Canonical 6-class road-user schema and real traffic dataset mappings for YOLO fine-tuning.
+# Trained weights are saved to models/detector/traffic_sota.pt and auto-preferred by the pipeline.
+
+canonical_classes:
+  0: person
+  1: bicycle
+  2: car
+  3: motorcycle
+  4: bus
+  5: truck
+
+datasets:
+  kitti:
+    source_yaml: kitti.yaml
+    description: Front-facing dashcam & urban/highway road scenes (7,481 images, ~390 MB)
+    class_map:
+      0: 2   # car -> car
+      1: 2   # van -> car
+      2: 5   # truck -> truck
+      3: 0   # pedestrian -> person
+      4: 0   # person_sitting -> person
+      5: 1   # cyclist -> bicycle
+      6: 4   # tram -> bus
+      7: null
+
+  visdrone:
+    source_yaml: VisDrone.yaml
+    description: Multi-scale elevated, roadside & small distant traffic targets (8,629 images, ~2 GB)
+    class_map:
+      0: 0   # pedestrian -> person
+      1: 0   # people -> person
+      2: 1   # bicycle -> bicycle
+      3: 2   # car -> car
+      4: 2   # van -> car
+      5: 5   # truck -> truck
+      6: 3   # tricycle -> motorcycle
+      7: 3   # awning-tricycle -> motorcycle
+      8: 4   # bus -> bus
+      9: 3   # motor -> motorcycle
+
+  coco_traffic:
+    source_yaml: coco.yaml
+    description: Street-level traffic, motorcycles, buses, night/rain glares & occluded road scenes (filtered to 6 traffic classes)
+    class_map:
+      0: 0   # person -> person
+      1: 1   # bicycle -> bicycle
+      2: 2   # car -> car
+      3: 3   # motorcycle -> motorcycle
+      5: 4   # bus -> bus
+      7: 5   # truck -> truck
+
+training:
+  default_dataset: all
+  default_arch_gpu_large: yolo26l.pt   # >= 20 GB VRAM (L4 / A100)
+  default_arch_gpu: yolo26m.pt         # T4 15 GB GPU
+  default_arch_cpu: yolo26s.pt
+  epochs: 40
+  imgsz: 960
+  patience: 12
+  mosaic: 1.0
+  mixup: 0.10
+  copy_paste: 0.10
+  scale: 0.50
+  degrees: 12.0
+  erasing: 0.25
+  perspective: 0.0004
+  close_mosaic: 10
+  cos_lr: true

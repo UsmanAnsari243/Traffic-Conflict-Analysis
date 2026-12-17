@@ -1,0 +1,819 @@
+{
+  "schema_version": "2.0.0",
+  "license": "AGPL-3.0",
+  "generated_at_utc": "2026-12-15T17:51:50.311921+00:00",
+  "data_provenance": "hybrid_synthetic_and_real_trajectory",
+  "is_synthetic_only_training": false,
+  "provenance_disclosure": "Hybrid training set combining 44 synthetic SUMO scenes and 8 real-world trajectory scenes.",
+  "synthetic_scene_count": 58,
+  "real_world_trajectory_scene_count": 16,
+  "real_world_video_eval_count": 0,
+  "real_world_videos": [],
+  "train_synthetic_scene_count": 44,
+  "train_real_world_scene_count": 8,
+  "total_cached_pair_rows": 6198268,
+  "total_duplicate_rows": 0,
+  "split_validation": {
+    "leakage_check_passed": true,
+    "train_val_overlap": [],
+    "train_test_overlap": [],
+    "val_test_overlap": [],
+    "train_demo_overlap": [],
+    "train_scene_count": 52,
+    "val_scene_count": 11,
+    "test_scene_count": 11,
+    "demo_scene_count": 0
+  },
+  "splits": {
+    "train": [
+      "safe_interaction_s1",
+      "safe_interaction_s4",
+      "safe_interaction_s5",
+      "safe_interaction_s6",
+      "safe_interaction_s8",
+      "potentially_dangerous_s1",
+      "potentially_dangerous_s4",
+      "potentially_dangerous_s5",
+      "potentially_dangerous_s6",
+      "potentially_dangerous_s8",
+      "near_miss_s1",
+      "near_miss_s4",
+      "near_miss_s5",
+      "near_miss_s6",
+      "near_miss_s8",
+      "after_intervention_s1",
+      "after_intervention_s4",
+      "after_intervention_s5",
+      "after_intervention_s6",
+      "after_intervention_s8",
+      "highway_cutin_s1",
+      "highway_cutin_s4",
+      "highway_cutin_s5",
+      "highway_cutin_s6",
+      "highway_cutin_s8",
+      "highway_cutin_s101",
+      "highway_cutin_s102",
+      "highway_cutin_s103",
+      "rural_opposing_s1",
+      "rural_opposing_s4",
+      "rural_opposing_s5",
+      "rural_opposing_s6",
+      "rural_opposing_s8",
+      "rural_opposing_s101",
+      "rural_opposing_s102",
+      "rural_opposing_s103",
+      "arterial_cross_s1",
+      "arterial_cross_s4",
+      "arterial_cross_s5",
+      "arterial_cross_s6",
+      "arterial_cross_s8",
+      "arterial_cross_s101",
+      "arterial_cross_s102",
+      "arterial_cross_s103",
+      "ngsim_i-80_seg0",
+      "ngsim_i-80_seg1",
+      "ngsim_lankershim_seg0",
+      "ngsim_lankershim_seg1",
+      "songdo_2022-10-04_C_AM1",
+      "songdo_2022-10-04_C_AM2",
+      "songdo_2022-10-04_G_AM1",
+      "songdo_2022-10-04_G_AM2"
+    ],
+    "val": [
+      "safe_interaction_s2",
+      "potentially_dangerous_s2",
+      "near_miss_s2",
+      "after_intervention_s2",
+      "highway_cutin_s104",
+      "rural_opposing_s104",
+      "arterial_cross_s104",
+      "ngsim_peachtree_seg0",
+      "ngsim_peachtree_seg1",
+      "songdo_2022-10-04_O_AM1",
+      "songdo_2022-10-04_O_AM2"
+    ],
+    "test": [
+      "safe_interaction_s3",
+      "potentially_dangerous_s3",
+      "near_miss_s3",
+      "after_intervention_s3",
+      "highway_cutin_s105",
+      "rural_opposing_s105",
+      "arterial_cross_s105",
+      "ngsim_us-101_seg0",
+      "ngsim_us-101_seg1",
+      "songdo_2022-10-05_P_AM1",
+      "songdo_2022-10-05_P_AM2"
+    ]
+  },
+  "scenes": [
+    {
+      "scene_id": "safe_interaction_s1",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 22674,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01742,
+      "conflict_rate_ssm": 0.00265
+    },
+    {
+      "scene_id": "safe_interaction_s4",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 24774,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01179,
+      "conflict_rate_ssm": 0.00242
+    },
+    {
+      "scene_id": "safe_interaction_s5",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 23064,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01604,
+      "conflict_rate_ssm": 0.0026
+    },
+    {
+      "scene_id": "safe_interaction_s6",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 22056,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01038,
+      "conflict_rate_ssm": 0.00091
+    },
+    {
+      "scene_id": "safe_interaction_s8",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 21674,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01393,
+      "conflict_rate_ssm": 0.00263
+    },
+    {
+      "scene_id": "potentially_dangerous_s1",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 284998,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00945,
+      "conflict_rate_ssm": 0.00312
+    },
+    {
+      "scene_id": "potentially_dangerous_s4",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 411775,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00562,
+      "conflict_rate_ssm": 0.0017
+    },
+    {
+      "scene_id": "potentially_dangerous_s5",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 397858,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00553,
+      "conflict_rate_ssm": 0.00169
+    },
+    {
+      "scene_id": "potentially_dangerous_s6",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 205200,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01029,
+      "conflict_rate_ssm": 0.00353
+    },
+    {
+      "scene_id": "potentially_dangerous_s8",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 251528,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00816,
+      "conflict_rate_ssm": 0.00295
+    },
+    {
+      "scene_id": "near_miss_s1",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 145331,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.017,
+      "conflict_rate_ssm": 0.00863
+    },
+    {
+      "scene_id": "near_miss_s4",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 166890,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01427,
+      "conflict_rate_ssm": 0.00798
+    },
+    {
+      "scene_id": "near_miss_s5",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 155054,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01615,
+      "conflict_rate_ssm": 0.00838
+    },
+    {
+      "scene_id": "near_miss_s6",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 143952,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.02112,
+      "conflict_rate_ssm": 0.00866
+    },
+    {
+      "scene_id": "near_miss_s8",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 146892,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01816,
+      "conflict_rate_ssm": 0.00913
+    },
+    {
+      "scene_id": "after_intervention_s1",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 260919,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00694,
+      "conflict_rate_ssm": 0.00104
+    },
+    {
+      "scene_id": "after_intervention_s4",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 250735,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00571,
+      "conflict_rate_ssm": 0.00108
+    },
+    {
+      "scene_id": "after_intervention_s5",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 207144,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00831,
+      "conflict_rate_ssm": 0.0015
+    },
+    {
+      "scene_id": "after_intervention_s6",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 256269,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00715,
+      "conflict_rate_ssm": 0.00133
+    },
+    {
+      "scene_id": "after_intervention_s8",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 245320,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00741,
+      "conflict_rate_ssm": 0.00136
+    },
+    {
+      "scene_id": "highway_cutin_s1",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 17620,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00602,
+      "conflict_rate_ssm": 0.00096
+    },
+    {
+      "scene_id": "highway_cutin_s4",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 20830,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00331,
+      "conflict_rate_ssm": 0.0
+    },
+    {
+      "scene_id": "highway_cutin_s5",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 17810,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00472,
+      "conflict_rate_ssm": 0.00112
+    },
+    {
+      "scene_id": "highway_cutin_s6",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 19313,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00181,
+      "conflict_rate_ssm": 0.00083
+    },
+    {
+      "scene_id": "highway_cutin_s8",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 18696,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00487,
+      "conflict_rate_ssm": 0.00107
+    },
+    {
+      "scene_id": "highway_cutin_s101",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 18658,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00386,
+      "conflict_rate_ssm": 0.0
+    },
+    {
+      "scene_id": "highway_cutin_s102",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 14800,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.0077,
+      "conflict_rate_ssm": 0.0
+    },
+    {
+      "scene_id": "highway_cutin_s103",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 18343,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00202,
+      "conflict_rate_ssm": 0.0
+    },
+    {
+      "scene_id": "rural_opposing_s1",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 52247,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00044,
+      "conflict_rate_ssm": 0.00107
+    },
+    {
+      "scene_id": "rural_opposing_s4",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 48740,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00113,
+      "conflict_rate_ssm": 0.00166
+    },
+    {
+      "scene_id": "rural_opposing_s5",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 51949,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00035,
+      "conflict_rate_ssm": 0.00106
+    },
+    {
+      "scene_id": "rural_opposing_s6",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 49259,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.0003,
+      "conflict_rate_ssm": 0.00037
+    },
+    {
+      "scene_id": "rural_opposing_s8",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 48578,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00041,
+      "conflict_rate_ssm": 0.00076
+    },
+    {
+      "scene_id": "rural_opposing_s101",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 59602,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00039,
+      "conflict_rate_ssm": 0.00027
+    },
+    {
+      "scene_id": "rural_opposing_s102",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 40848,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00049,
+      "conflict_rate_ssm": 0.00049
+    },
+    {
+      "scene_id": "rural_opposing_s103",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 50280,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00135,
+      "conflict_rate_ssm": 0.00107
+    },
+    {
+      "scene_id": "arterial_cross_s1",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 23745,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01428,
+      "conflict_rate_ssm": 0.01036
+    },
+    {
+      "scene_id": "arterial_cross_s4",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 22325,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.02101,
+      "conflict_rate_ssm": 0.01066
+    },
+    {
+      "scene_id": "arterial_cross_s5",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 24920,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00975,
+      "conflict_rate_ssm": 0.00269
+    },
+    {
+      "scene_id": "arterial_cross_s6",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 24450,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01211,
+      "conflict_rate_ssm": 0.00458
+    },
+    {
+      "scene_id": "arterial_cross_s8",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 35035,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01193,
+      "conflict_rate_ssm": 0.00662
+    },
+    {
+      "scene_id": "arterial_cross_s101",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 21496,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01177,
+      "conflict_rate_ssm": 0.00395
+    },
+    {
+      "scene_id": "arterial_cross_s102",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 27161,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01075,
+      "conflict_rate_ssm": 0.00552
+    },
+    {
+      "scene_id": "arterial_cross_s103",
+      "split": "train",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 22337,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01339,
+      "conflict_rate_ssm": 0.00672
+    },
+    {
+      "scene_id": "ngsim_i-80_seg0",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "ngsim_i-80_seg1",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "ngsim_lankershim_seg0",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "ngsim_lankershim_seg1",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "songdo_2022-10-04_C_AM1",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "songdo_2022-10-04_C_AM2",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "songdo_2022-10-04_G_AM1",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "songdo_2022-10-04_G_AM2",
+      "split": "train",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "safe_interaction_s2",
+      "split": "val",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 21651,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01302,
+      "conflict_rate_ssm": 0.0
+    },
+    {
+      "scene_id": "potentially_dangerous_s2",
+      "split": "val",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 299968,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00737,
+      "conflict_rate_ssm": 0.00219
+    },
+    {
+      "scene_id": "near_miss_s2",
+      "split": "val",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 180048,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01496,
+      "conflict_rate_ssm": 0.0075
+    },
+    {
+      "scene_id": "after_intervention_s2",
+      "split": "val",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 261077,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00716,
+      "conflict_rate_ssm": 0.00119
+    },
+    {
+      "scene_id": "highway_cutin_s104",
+      "split": "val",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 18444,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00895,
+      "conflict_rate_ssm": 0.00108
+    },
+    {
+      "scene_id": "rural_opposing_s104",
+      "split": "val",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 49518,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00202,
+      "conflict_rate_ssm": 0.00355
+    },
+    {
+      "scene_id": "arterial_cross_s104",
+      "split": "val",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 24278,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01207,
+      "conflict_rate_ssm": 0.00704
+    },
+    {
+      "scene_id": "ngsim_peachtree_seg0",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "ngsim_peachtree_seg1",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "songdo_2022-10-04_O_AM1",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "songdo_2022-10-04_O_AM2",
+      "split": "val",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "safe_interaction_s3",
+      "split": "test",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 25948,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01121,
+      "conflict_rate_ssm": 0.00231
+    },
+    {
+      "scene_id": "potentially_dangerous_s3",
+      "split": "test",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 322007,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00679,
+      "conflict_rate_ssm": 0.00263
+    },
+    {
+      "scene_id": "near_miss_s3",
+      "split": "test",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 155180,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.0179,
+      "conflict_rate_ssm": 0.00878
+    },
+    {
+      "scene_id": "after_intervention_s3",
+      "split": "test",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 345012,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.0052,
+      "conflict_rate_ssm": 0.00106
+    },
+    {
+      "scene_id": "highway_cutin_s105",
+      "split": "test",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 20128,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00159,
+      "conflict_rate_ssm": 0.0004
+    },
+    {
+      "scene_id": "rural_opposing_s105",
+      "split": "test",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 56129,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.00107,
+      "conflict_rate_ssm": 0.00219
+    },
+    {
+      "scene_id": "arterial_cross_s105",
+      "split": "test",
+      "provenance": "synthetic_sumo",
+      "cached_parquet": true,
+      "rows": 25731,
+      "duplicate_rows": 0,
+      "conflict_rate_ttc": 0.01516,
+      "conflict_rate_ssm": 0.00583
+    },
+    {
+      "scene_id": "ngsim_us-101_seg0",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "ngsim_us-101_seg1",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "songdo_2022-10-05_P_AM1",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    },
+    {
+      "scene_id": "songdo_2022-10-05_P_AM2",
+      "split": "test",
+      "provenance": "real_world_trajectory",
+      "cached_parquet": false,
+      "rows": 0,
+      "duplicate_rows": 0
+    }
+  ]
+}

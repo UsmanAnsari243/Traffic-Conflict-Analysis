@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<!-- generated on 2026-11-27T22:56:36.986045+05:00 by Eclipse SUMO netconvert 1.28.0
+<netconvertConfiguration xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/netconvertConfiguration.xsd">
+
+    <input>
+        <node-files value="D:\NUST\Third Semester\AI\Project\Traffic-Conflict-Analysis\simulation\sumo\networks\_tmp_hw\n.nod.xml"/>
+        <edge-files value="D:\NUST\Third Semester\AI\Project\Traffic-Conflict-Analysis\simulation\sumo\networks\_tmp_hw\e.edg.xml"/>
+    </input>
+
+    <output>
+        <output-file value="D:\NUST\Third Semester\AI\Project\Traffic-Conflict-Analysis\simulation\sumo\networks\highway.net.xml"/>
+    </output>
+
+    <junctions>
+        <no-turnarounds value="true"/>
+    </junctions>
+
+</netconvertConfiguration>
+-->
+
+<net version="1.20" junctionCornerDetail="5" limitTurnSpeed="5.50" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/net_file.xsd">
+
+    <location netOffset="600.00,45.00" convBoundary="0.00,0.00,1300.00,45.00" origBoundary="-600.00,-45.00,700.00,0.00" projParameter="!"/>
+
+    <edge id=":n1_0" function="internal">
+        <lane id=":n1_0_0" index="0" speed="29.20" length="53.94" shape="428.00,33.26 437.03,34.64 452.84,36.99 469.59,39.21 481.47,40.20"/>
+    </edge>
+    <edge id=":n1_1" function="internal">
+        <lane id=":n1_1_0" index="0" speed="30.60" length="53.83" shape="427.73,37.00 481.47,40.20"/>
+        <lane id=":n1_1_1" index="1" speed="30.60" length="53.83" shape="427.73,40.20 481.47,43.40"/>
+    </edge>
+    <edge id=":n2_0" function="internal">
+        <lane id=":n2_0_0" index="0" speed="29.20" length="51.12" shape="867.09,40.20 878.53,39.21 894.30,36.99 909.13,34.63 917.72,33.22"/>
+    </edge>
+    <edge id=":n2_1" function="internal">
+        <lane id=":n2_1_0" index="0" speed="30.60" length="50.97" shape="867.09,40.20 918.00,37.00"/>
+        <lane id=":n2_1_1" index="1" speed="30.60" length="50.97" shape="867.09,43.40 918.00,40.20"/>
+        <lane id=":n2_1_2" index="2" speed="30.60" length="50.97" shape="867.09,43.40 918.00,43.40"/>
+    </edge>
+
+    <edge id="hw_0" from="n0" to="n1" priority="10">
+        <lane id="hw_0_0" index="0" speed="30.60" length="427.73" shape="0.00,37.00 427.73,37.00"/>
+        <lane id="hw_0_1" index="1" speed="30.60" length="427.73" shape="0.00,40.20 427.73,40.20"/>
+        <lane id="hw_0_2" index="2" speed="30.60" length="427.73" shape="0.00,43.40 427.73,43.40"/>
+    </edge>
+    <edge id="hw_1" from="n1" to="n2" priority="10">
+        <lane id="hw_1_0" index="0" speed="30.60" length="385.63" shape="481.47,40.20 867.09,40.20"/>
+        <lane id="hw_1_1" index="1" speed="30.60" length="385.63" shape="481.47,43.40 867.09,43.40"/>
+    </edge>
+    <edge id="hw_2" from="n2" to="n3" priority="10">
+        <lane id="hw_2_0" index="0" speed="30.60" length="382.00" shape="918.00,37.00 1300.00,37.00"/>
+        <lane id="hw_2_1" index="1" speed="30.60" length="382.00" shape="918.00,40.20 1300.00,40.20"/>
+        <lane id="hw_2_2" index="2" speed="30.60" length="382.00" shape="918.00,43.40 1300.00,43.40"/>
+    </edge>
+    <edge id="offramp" from="n2" to="r2_out" priority="6">
+        <lane id="offramp_0" index="0" speed="27.80" length="234.64" shape="917.72,33.22 1149.76,-1.58"/>
+    </edge>
+    <edge id="ramp1" from="r1_in" to="n1" priority="8">
+        <lane id="ramp1_0" index="0" speed="27.80" length="250.21" shape="180.22,-1.58 428.00,33.26"/>
+    </edge>
+
+    <junction id="n0" type="dead_end" x="0.00" y="45.00" incLanes="" intLanes="" shape="0.00,45.00 0.00,35.40"/>
+    <junction id="n1" type="zipper" x="500.00" y="45.00" incLanes="ramp1_0 hw_0_0 hw_0_1 hw_0_2" intLanes=":n1_0_0 :n1_1_0 :n1_1_1" shape="481.47,45.00 481.47,38.60 470.56,38.33 462.05,37.58 454.75,36.44 447.47,35.02 439.02,33.40 428.22,31.67 427.77,34.84 427.73,35.40 427.73,45.00">
+        <request index="0" response="010" foes="010" cont="0"/>
+        <request index="1" response="001" foes="001" cont="0"/>
+        <request index="2" response="000" foes="000" cont="0"/>
+    </junction>
+    <junction id="n2" type="priority" x="850.00" y="45.00" incLanes="hw_1_0 hw_1_1" intLanes=":n2_0_0 :n2_1_0 :n2_1_1 :n2_1_2" shape="918.00,45.00 918.00,35.40 917.96,34.81 917.48,31.64 906.90,33.45 898.99,35.09 892.39,36.51 885.77,37.62 877.79,38.34 867.09,38.60 867.09,45.00">
+        <request index="0" response="0000" foes="0000" cont="0"/>
+        <request index="1" response="0000" foes="0000" cont="0"/>
+        <request index="2" response="0000" foes="0000" cont="0"/>
+        <request index="3" response="0000" foes="0000" cont="0"/>
+    </junction>
+    <junction id="n3" type="dead_end" x="1300.00" y="45.00" incLanes="hw_2_0 hw_2_1 hw_2_2" intLanes="" shape="1300.00,35.40 1300.00,45.00"/>
+    <junction id="r1_in" type="dead_end" x="180.00" y="0.00" incLanes="" intLanes="" shape="180.00,-0.00 180.45,-3.17"/>
+    <junction id="r2_out" type="dead_end" x="1150.00" y="0.00" incLanes="offramp_0" intLanes="" shape="1149.53,-3.16 1150.00,-0.00"/>
+
+    <connection from="hw_0" to="hw_1" fromLane="0" toLane="0" via=":n1_1_0" dir="s" state="Z"/>
+    <connection from="hw_0" to="hw_1" fromLane="1" toLane="1" via=":n1_1_1" dir="s" state="M"/>
+    <connection from="hw_1" to="offramp" fromLane="0" toLane="0" via=":n2_0_0" dir="R" state="M"/>
+    <connection from="hw_1" to="hw_2" fromLane="0" toLane="0" via=":n2_1_0" dir="s" state="M"/>
+    <connection from="hw_1" to="hw_2" fromLane="1" toLane="1" via=":n2_1_1" dir="s" state="M"/>
+    <connection from="hw_1" to="hw_2" fromLane="1" toLane="2" via=":n2_1_2" dir="s" state="M"/>
+    <connection from="ramp1" to="hw_1" fromLane="0" toLane="0" via=":n1_0_0" dir="s" state="Z"/>
+
+    <connection from=":n1_0" to="hw_1" fromLane="0" toLane="0" dir="s" state="M"/>
+    <connection from=":n1_1" to="hw_1" fromLane="0" toLane="0" dir="s" state="M"/>
+    <connection from=":n1_1" to="hw_1" fromLane="1" toLane="1" dir="s" state="M"/>
+    <connection from=":n2_0" to="offramp" fromLane="0" toLane="0" dir="R" state="M"/>
+    <connection from=":n2_1" to="hw_2" fromLane="0" toLane="0" dir="s" state="M"/>
+    <connection from=":n2_1" to="hw_2" fromLane="1" toLane="1" dir="s" state="M"/>
+    <connection from=":n2_1" to="hw_2" fromLane="2" toLane="2" dir="s" state="M"/>
+
+</net>

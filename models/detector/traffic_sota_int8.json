@@ -1,0 +1,17 @@
+{
+  "format": "onnx_int8",
+  "precision": "int8",
+  "quant_method": "qdq_int8",
+  "opset": 17,
+  "backend": "onnx",
+  "license": "AGPL-3.0",
+  "usage_scope": "agpl_commercial_clean",
+  "artifact_sha256": "bcbab2d128332a898d9456f9b6225fb5e8edb881ac4689b3b18d38e566b6a04b",
+  "source_model_sha256": "8c68faed47bddb380568882ca85b84fcee51f1fb31b67662c9d945f17343cc3a",
+  "fp32_onnx_sha256": "579f7c953495b55e52342bb257b052ef5d2ad8183b36dc5ab9d4af27eb0aeca6",
+  "parity_max_abs_diff": 61.830963,
+  "imgsz": [
+    640,
+    640
+  ]
+}

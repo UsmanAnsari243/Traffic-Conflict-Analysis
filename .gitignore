@@ -7,6 +7,7 @@ __pycache__/
 
 # Environments
 .venv/
+.venv-py311/
 venv/
 env/
 .env
@@ -15,8 +16,14 @@ env/
 data/raw/**/*
 data/interim/**/*
 data/processed/**/*
+data/datasets/**/*
+data/real/**/*
 !data/**/
 !data/**/.gitkeep
+data/*.sqlite
+data/*.sqlite-wal
+data/*.sqlite-shm
+data/backups/
 
 # Model weights
 models/**/*.pt
@@ -34,7 +41,6 @@ outputs/**/*
 *.mp4
 *.avi
 *.mov
-!data/samples/*.mp4
 
 # SUMO generated files
 simulation/**/*.out.xml
@@ -47,5 +53,21 @@ Thumbs.db
 .vscode/
 .idea/
 
-# Impeccable design-detector cache
-.impeccable/hook.cache.json
+# run_all.py single-run lock
+.run_all.lock
+evaluation/results/.compare_cache.json
+
+# Local presentation & video production deliverables (large binaries / node_modules)
+presentation/
+video/
+
+# Internal AI agent notes, phase logs, and project audits (local only)
+PHASE6/
+phase6_artifacts/
+docs/verification/
+docs/baseline_audit.md
+docs/project_audit.md
+docs/ui_ux_audit.md
+PROJECT_STATUS.md
+walkthrough.md
+AUDIT_WORK/

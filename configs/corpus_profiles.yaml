@@ -1,0 +1,258 @@
+# Copyright (C) 2026 Traffic Conflict Analysis Contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Multi-source corpus profiles, dataset licensing/usage_scope policies,
+# canonical 6-class detector mappings, and 4 TB Google Drive storage layout.
+
+schema_version: "1.0.0"
+license: "AGPL-3.0"
+
+drive_layout:
+  colab_drive_root: "/content/drive/MyDrive/traffic_conflict_ai"
+  local_corpus_root: "data/corpus"
+  subdirectories:
+    raw: "raw"                 # User-staged raw downloads (outside git & Docker)
+    corpus: "corpus"           # Curated 10 Hz parquets, YOLO labels, dashcam_events.parquet
+    datasets: "datasets"       # Prepared YOLO data.yaml bundles
+    artifacts: "artifacts"     # ARTIFACT_DIR: checkpoints, models, logs, evaluation
+    models: "artifacts/models"
+    logs: "artifacts/logs"
+    evaluation: "artifacts/evaluation"
+
+canonical_classes:
+  0: person
+  1: bicycle
+  2: car
+  3: motorcycle
+  4: bus
+  5: truck
+
+profiles:
+  tier_200gb:
+    description: "Default Colab Pro research track (~200 GB total across Drive): dashcam detection/MOT, dashcam anomaly events, and multi-source 10 Hz trajectories."
+    target_size_gb: 200
+    usage_scope: "non_commercial_research"
+    commercial_use_allowed: false
+    datasets:
+      - bdd100k
+      - dota
+      - dad
+      - ccd
+      - av2
+      - nuscenes
+      - ngsim_full
+      - zenodo_full
+      - kitti
+      - coco_traffic
+      - waymo
+
+  tier_1tb:
+    description: "Full 4 TB Google Drive scale research track (~850 GB - 1.1 TB): adds Waymo Open multi-shard perception/motion, LevelXData (highD/inD/rounD/exiD), INTERACTION, BDD100K 40s videos, and nuScenes sweeps."
+    target_size_gb: 1000
+    usage_scope: "non_commercial_research"
+    commercial_use_allowed: false
+    datasets:
+      - bdd100k
+      - waymo
+      - nuscenes
+      - av2
+      - dota
+      - dad
+      - ccd
+      - highd
+      - ind
+      - round
+      - exid
+      - interaction
+      - ngsim_full
+      - zenodo_full
+      - kitti
+      - coco_traffic
+
+  commercial_clean:
+    description: "Redistribution-safe AGPL-3.0 commercial-clean track using only Public Domain & CC-BY-4.0 datasets plus external Eclipse SUMO outputs."
+    target_size_gb: 40
+    usage_scope: "agpl_commercial_clean"
+    commercial_use_allowed: true
+    datasets:
+      - ngsim_full
+      - zenodo_full
+      - coco_traffic
+
+datasets:
+  bdd100k:
+    name: "UC Berkeley BDD100K (100K Detection + MOT2020)"
+    modality: "detection_mot_dashcam"
+    approx_size_gb: 30
+    source_url: "https://bdd-data.berkeley.edu/"
+    license: "UC Berkeley / BAIR Non-Commercial Research License"
+    usage_scope: "non_commercial_research"
+    commercial_use_allowed: false
+    split_strategy: "official_video_session_disjoint"
+    class_map:
+      pedestrian: 0
+      rider: 0
+      person: 0
+      bicycle: 1
+      bike: 1
+      car: 2
+      motorcycle: 3
+      motor: 3
+      bus: 4
+      truck: 5
+      traffic light: null
+      traffic sign: null
+      train: null
+      trailer: null
+      other vehicle: null
+      other person: null
+
+  waymo:
+    name: "Waymo Open Dataset (Perception & Motion)"
+    modality: "multimodal_trajectory_and_detection"
+    approx_size_gb: 500
+    source_url: "https://waymo.com/open/"
+    license: "Waymo Non-Commercial License"
+    usage_scope: "non_commercial_research"
+    commercial_use_allowed: false
+    split_strategy: "waymo_run_segment_disjoint"
+
+  nuscenes:
+    name: "nuScenes (Motional)"
+    modality: "multicam_detection_and_trajectory"
+    approx_size_gb: 58
+    source_url: "https://www.nuscenes.org/"
+    license: "CC BY-NC-SA 4.0"
+    usage_scope: "non_commercial_research"
+    commercial_use_allowed: false
+    split_strategy: "nuscenes_location_log_disjoint"
+
+  av2:
+    name: "Argoverse 2 (Motion Forecasting & Sensor)"
+    modality: "trajectory_10hz"
+    approx_size_gb: 45
+    source_url: "https://www.argoverse.org/"
+    license: "CC BY-NC-SA 4.0"
+    usage_scope: "non_commercial_research"
+    commercial_use_allowed: false
+    split_strategy: "av2_city_log_disjoint"
+
+  dota:
+    name: "Detection of Traffic Anomaly (DoTA)"
+    modality: "dashcam_anomaly_events"
+    approx_size_gb: 12
+    source_url: "https://github.com/MoonBlvd/Detection-of-Traffic-Anomaly"
+    license: "Academic / Non-Commercial Research"
+    usage_scope: "non_commercial_research"
+    commercial_use_allowed: false
+    split_strategy: "clip_city_prefix_disjoint"
+
+  dad:
+    name: "Dashcam Accident Dataset (DAD)"
+    modality: "dashcam_anomaly_events"
+    approx_size_gb: 8
+    source_url: "https://aliensunmin.github.io/project/dashcam/"
+    license: "Academic / Non-Commercial Research"
+    usage_scope: "non_commercial_research"
+    commercial_use_allowed: false
+    split_strategy: "clip_prefix_disjoint"
+
+  ccd:
+    name: "Car Crash Dataset (CCD)"
+    modality: "dashcam_anomaly_events"
+    approx_size_gb: 10
+    source_url: "https://github.com/Cogito2012/CarCrashDataset"
+    license: "Academic / Non-Commercial Research"
+    usage_scope: "non_commercial_research"
+    commercial_use_allowed: false
+    split_strategy: "clip_prefix_disjoint"
+
+  highd:
+    name: "LevelXData highD"
+    modality: "trajectory_10hz"
+    approx_size_gb: 15
+    source_url: "https://levelxdata.com/highd-dataset/"
+    license: "Academic DUA (Non-Commercial)"
+    usage_scope: "non_commercial_research"
+    commercial_use_allowed: false
+    split_strategy: "location_id_disjoint"
+
+  ind:
+    name: "LevelXData inD"
+    modality: "trajectory_10hz"
+    approx_size_gb: 10
+    source_url: "https://levelxdata.com/ind-dataset/"
+    license: "Academic DUA (Non-Commercial)"
+    usage_scope: "non_commercial_research"
+    commercial_use_allowed: false
+    split_strategy: "location_id_disjoint"
+
+  round:
+    name: "LevelXData rounD"
+    modality: "trajectory_10hz"
+    approx_size_gb: 10
+    source_url: "https://levelxdata.com/round-dataset/"
+    license: "Academic DUA (Non-Commercial)"
+    usage_scope: "non_commercial_research"
+    commercial_use_allowed: false
+    split_strategy: "location_id_disjoint"
+
+  exid:
+    name: "LevelXData exiD"
+    modality: "trajectory_10hz"
+    approx_size_gb: 20
+    source_url: "https://levelxdata.com/exid-dataset/"
+    license: "Academic DUA (Non-Commercial)"
+    usage_scope: "non_commercial_research"
+    commercial_use_allowed: false
+    split_strategy: "location_id_disjoint"
+
+  interaction:
+    name: "INTERACTION Dataset"
+    modality: "trajectory_10hz"
+    approx_size_gb: 12
+    source_url: "https://interaction-dataset.com/"
+    license: "Academic DUA (Non-Commercial)"
+    usage_scope: "non_commercial_research"
+    commercial_use_allowed: false
+    split_strategy: "location_id_disjoint"
+
+  ngsim_full:
+    name: "USDOT FHWA NGSIM (Full Multi-Location Archive)"
+    modality: "trajectory_10hz"
+    approx_size_gb: 4
+    source_url: "https://data.transportation.gov/Automobiles/Next-Generation-Simulation-NGSIM-Vehicle-Trajector/8ect-6jqj"
+    license: "Public Domain (US DOT / FHWA)"
+    usage_scope: "agpl_commercial_clean"
+    commercial_use_allowed: true
+    split_strategy: "ngsim_highway_disjoint"
+
+  zenodo_full:
+    name: "Zenodo Songdo Traffic (10.5281/zenodo.13828383 Full Archive)"
+    modality: "trajectory_10hz"
+    approx_size_gb: 4
+    source_url: "https://zenodo.org/records/13828383"
+    license: "CC-BY-4.0"
+    usage_scope: "agpl_commercial_clean"
+    commercial_use_allowed: true
+    split_strategy: "songdo_site_disjoint"
+
+  kitti:
+    name: "KITTI 2D Object Detection"
+    modality: "detection_dashcam"
+    approx_size_gb: 12
+    source_url: "https://www.cvlibs.net/datasets/kitti/eval_object.php?obj_benchmark=2d"
+    license: "CC BY-NC-SA 3.0"
+    usage_scope: "non_commercial_research"
+    commercial_use_allowed: false
+    split_strategy: "session_disjoint"
+
+  coco_traffic:
+    name: "COCO-2017 Traffic Subset (6 canonical classes)"
+    modality: "detection_street"
+    approx_size_gb: 19
+    source_url: "https://cocodataset.org/"
+    license: "CC-BY-4.0"
+    usage_scope: "agpl_commercial_clean"
+    commercial_use_allowed: true
+    split_strategy: "official_split"

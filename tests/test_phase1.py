@@ -12,7 +12,7 @@ from traffic_conflict.metrics.pet import event_pets
 from traffic_conflict.risk.events import extract_events
 from traffic_conflict.risk.features import add_features
 from traffic_conflict.risk.ground_truth import add_ssm_label
-from traffic_conflict.utils.config import get, scenes_for
+from traffic_conflict.utils.config import cfg, get, scenes_for
 
 
 def _car(tid, x0, y0, vx, vy, n=60):
@@ -25,8 +25,10 @@ def _car(tid, x0, y0, vx, vy, n=60):
 def test_config_values_and_splits():
     assert get("risk", "baseline", "ttc_threshold_s") == 1.5
     assert get("risk", "no_such_key", default=7) == 7
-    demo, train = scenes_for("demo"), scenes_for("train")
-    assert "near_miss_s7" in demo and not set(demo) & set(train)      # demo scenes never leak into training
+    assert "demo_seeds" not in cfg("splits")
+    train, val, test = scenes_for("train"), scenes_for("val"), scenes_for("test")
+    assert "near_miss_s3" in test
+    assert not (set(train) & set(val)) and not (set(train) & set(test)) and not (set(val) & set(test))
 
 
 def test_min_steps_drops_one_frame_spikes():

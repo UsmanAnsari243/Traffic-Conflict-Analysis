@@ -1,24 +1,21 @@
 @echo off
-REM Double-click me: sets up Python packages on first run, runs every test, then opens the dashboards.
+REM Double-click me. Everything (venv, packages, weights, model, dashboard data, server, browser, tests)
+REM is handled by run_all.py; this file only finds a Python to start it with.
 cd /d "%~dp0"
-set "PY=.venv\Scripts\python.exe"
 
-if not exist "%PY%" (
-  echo First run: creating a virtual environment...
-  where py >nul 2>nul && (py -3 -m venv .venv) || (python -m venv .venv)
-  if not exist "%PY%" (
-    echo Could not create .venv. Install Python 3.10+ from python.org and tick "Add to PATH", then try again.
-    pause & exit /b 1
+if exist ".venv\Scripts\python.exe" (
+  ".venv\Scripts\python.exe" run_all.py %*
+) else (
+  where py >nul 2>nul
+  if errorlevel 1 (
+    python run_all.py %*
+  ) else (
+    py -3 run_all.py %*
   )
 )
-
-"%PY%" -c "import streamlit, pandas, sklearn, shap, pyarrow, cv2, yaml" >nul 2>nul
 if errorlevel 1 (
-  echo Installing packages ^(first run only, a few minutes^)...
-  "%PY%" -m pip install --upgrade pip
-  "%PY%" -m pip install -r requirements.txt
-  if errorlevel 1 ( echo Package install failed. & pause & exit /b 1 )
+  echo.
+  echo Something failed - see the messages above. If Python is missing, install Python 3.11 from python.org
+  echo and tick "Add python.exe to PATH", then run this again.
 )
-
-"%PY%" run_all.py %*
 pause

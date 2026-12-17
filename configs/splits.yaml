@@ -1,7 +1,10 @@
-# Which simulation seeds are used for what. Scenes are named <scenario>_s<seed>.
-# demo seeds never enter training or evaluation: they are what the dashboard shows.
+# Disjoint simulation seeds per split. Scenes are named <scenario>_s<seed>.
 scenarios: [safe_interaction, potentially_dangerous, near_miss, after_intervention]
 train_seeds: [1, 4, 5, 6, 8]
+extra_train_scenarios: [highway_cutin, rural_opposing, arterial_cross]
+extra_train_seeds: [1, 4, 5, 6, 8, 101, 102, 103]
+extra_val_seeds: [104]
+extra_test_seeds: [105]
+vru_scenarios: [arterial_cross]
 val_seeds: [2]
 test_seeds: [3]
-demo_seeds: [7, 11]

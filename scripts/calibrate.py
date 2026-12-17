@@ -9,8 +9,11 @@ from pathlib import Path
 import cv2
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from traffic_conflict.trajectory.calibration import (fit_homography, reprojection_error_m,
-                                                     save_calibration)
+from traffic_conflict.trajectory.calibration import (
+    fit_homography,
+    reprojection_error_m,
+    save_calibration,
+)
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--video", required=True)
@@ -35,9 +38,11 @@ cv2.setMouseCallback("calibrate", on_click)
 print("Click 4+ points ON THE ROAD SURFACE (lane-marking corners work best). Press q when done.")
 while True:
     cv2.imshow("calibrate", frame)
-    if cv2.waitKey(20) & 0xFF == ord("q"):
+    if cv2.waitKey(20) & 0xFF == ord("q") or cv2.getWindowProperty("calibrate", cv2.WND_PROP_VISIBLE) < 1:
         break
 cv2.destroyAllWindows()
+if len(clicks) < 4:
+    sys.exit(f"Calibration needs at least 4 points; got {len(clicks)}. Nothing was saved.")
 
 world = []
 for i, (u, v) in enumerate(clicks, 1):

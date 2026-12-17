@@ -1,0 +1,4 @@
+# For scripts/calibrate.py and scripts/stream_conflict.py, which open windows.
+# Use a separate environment, or run:  pip uninstall -y opencv-python-headless
+-r requirements.txt
+opencv-python>=4.9

@@ -1,0 +1,7 @@
+<configuration>
+  <input>
+    <net-file value="../../networks/highway.net.xml"/>
+    <route-files value="../../routes/highway_cutin.rou.xml"/>
+  </input>
+  <time><step-length value="0.1"/></time>
+</configuration>

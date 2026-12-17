@@ -1,4 +1,4 @@
-"""CLI: (re)generate the SUMO network, routes and .sumocfg for the four demo scenarios.
+"""CLI: (re)generate the SUMO network, routes and .sumocfg for the four core 3x3 scenarios.
 
 python scripts/build_scenarios.py
 Scenarios differ only in driver behaviour on the same 3x3 junction grid:
@@ -21,11 +21,13 @@ BIN = Path(SUMO_HOME) / "bin"
 ROOT = Path("simulation/sumo")
 NET = ROOT / "networks/grid.net.xml"
 
-CAREFUL = dict(accel="2.6", decel="4.5", sigma="0.3", tau="1.2", minGap="2.5", speedFactor="1.0")
-AGGRESSIVE = dict(accel="3.5", decel="6.0", sigma="0.8", tau="0.4", minGap="0.8", speedFactor="1.3",
-                  lcAssertive="3", lcCooperative="0.2", jmIgnoreFoeProb="0.5",
-                  jmIgnoreFoeSpeed="12", jmTimegapMinor="0.5")
+CAREFUL = {"accel": "2.6", "decel": "4.5", "sigma": "0.3", "tau": "1.2", "minGap": "2.5", "speedFactor": "1.0"}
+AGGRESSIVE = {"accel": "3.5", "decel": "6.0", "sigma": "0.8", "tau": "0.4", "minGap": "0.8", "speedFactor": "1.3",
+              "lcAssertive": "3", "lcCooperative": "0.2", "lcSpeedGain": "5.0", "lcPushy": "0.8",
+              "lcKeepRight": "0.0", "lcOvertakeRight": "1.0",
+              "jmIgnoreFoeProb": "0.5", "jmIgnoreFoeSpeed": "12", "jmTimegapMinor": "0.5"}
 TAMED = dict(AGGRESSIVE, sigma="0.3", tau="1.2", minGap="2.5", speedFactor="1.0",
+             lcAssertive="1.0", lcCooperative="1.0", lcSpeedGain="1.0", lcPushy="0.0",
              jmIgnoreFoeProb="0", jmTimegapMinor="1.0")
 # scenario: (share of aggressive drivers, seconds between new vehicles)
 SCENARIOS = {"safe_interaction": (0.0, 2.5), "potentially_dangerous": (0.25, 1.2), "near_miss": (0.6, 1.2)}

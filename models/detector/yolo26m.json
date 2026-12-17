@@ -1,0 +1,14 @@
+{
+  "weights": "models/detector/yolo26m.pt",
+  "version": "yolo26m",
+  "backend": "pt",
+  "data_provenance": "coco_pretrained",
+  "source": "ultralytics/assets",
+  "artifact_sha256": "401cea9ab23ad19246ff7744859816bc599f350e93c9dd30367b6f0a0745d0b7",
+  "size_bytes": 44255705,
+  "downloaded_at_utc": "2026-12-15T16:57:05.911889+00:00",
+  "metrics": {
+    "size_bytes": 44255705,
+    "size_mb": 42.21
+  }
+}

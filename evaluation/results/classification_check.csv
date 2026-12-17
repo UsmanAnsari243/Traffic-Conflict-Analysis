@@ -1,4 +1,7 @@
 conflict_type,events,with_lane_change
-crossing,29,0.034
-head_on,82,0.012
-rear_end,91,0.022
+crossing,50,0.02
+head_on,92,0.0
+rear_end,217,0.018
+unsafe_lane_merge,90,0.0
+vru_crossing,3,0.0
+vru_rear_end,1,0.0

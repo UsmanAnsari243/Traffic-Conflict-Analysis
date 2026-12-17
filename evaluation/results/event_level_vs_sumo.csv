@@ -1,7 +1,8 @@
 ,sumo_conflicts,caught,event_recall,median_lead_s,caught_1s_early,alert_episodes,event_precision,false_alarms_per_min
-Baseline: TTC now < 1.5 s,156,59,0.378,1.7,0.276,383,0.125,16.75
-Baseline: TTC now < 2.5 s,156,86,0.551,2.3,0.404,841,0.092,38.2
-Baseline: TTC now < 3.5 s,156,87,0.558,2.4,0.423,1196,0.068,55.75
-Rule-based score (thr 56),156,74,0.474,2.25,0.378,715,0.095,32.35
-ML risk score (trained on TTC label) (thr 82),156,51,0.327,1.7,0.263,217,0.212,8.55
-ML risk score (trained on SUMO label) (thr 33),156,127,0.814,1.9,0.724,202,0.629,3.75
+Baseline: TTC now < 1.5 s,172,64,0.372,1.4,0.279,395,0.134,9.771
+Baseline: TTC now < 2.5 s,172,95,0.552,2.3,0.43,886,0.098,22.829
+Baseline: TTC now < 3.5 s,172,99,0.576,2.4,0.448,1308,0.072,34.686
+Rule-based score (thr 55),172,86,0.5,2.0,0.39,762,0.098,19.629
+ML risk score (trained on SUMO label) (thr 44),172,142,0.826,1.9,0.692,272,0.511,3.8
+PyTorch MLP risk score (.pt) (thr 46),172,137,0.797,1.9,0.651,325,0.415,5.429
+Legacy synthetic baseline (archived) (thr 22),172,139,0.808,1.9,0.674,250,0.552,3.2

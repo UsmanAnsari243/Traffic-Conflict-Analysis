@@ -1,8 +1,17 @@
-# Global settings shared by all stages
+# Global paths and baseline video settings shared across pipeline stages.
+# Stage-specific configurations live in:
+#   - configs/detection.yaml          (YOLO26 / traffic_sota detector weights, confidence, and hardware profiles)
+#   - configs/tracking.yaml           (post-tracking lifecycle stitching & fallback tracker preset)
+#   - configs/traffic_botsort.yaml    (camera-motion-compensated BoT-SORT algorithm parameters)
+#   - configs/traffic_bytetrack.yaml  (fast static-camera ByteTrack algorithm parameters)
+#   - configs/risk.yaml               (surrogate safety thresholds, risk bands, event extraction)
+#   - configs/simulation.yaml         (Eclipse SUMO networks, step length, SSM logging)
+#   - configs/splits.yaml             (disjoint train / val / test scene seeds)
 paths:
   raw_videos: data/raw/videos
-  interim: data/interim
-  processed: data/processed
+  features: data/processed/features/scenes
+  models_detector: models/detector
+  models_risk: models/risk
   outputs: outputs
 video:
   fps: 30

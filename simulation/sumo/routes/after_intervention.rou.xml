@@ -1,5 +1,5 @@
 <routes xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/routes_file.xsd">
-    <vType id="aggressive" minGap="2.5" speedFactor="1.0" lcCooperative="0.2" lcAssertive="3" jmIgnoreFoeSpeed="12" jmIgnoreFoeProb="0" jmTimegapMinor="1.0" accel="3.5" decel="6.0" sigma="0.3" tau="1.2" />
+    <vType id="aggressive" minGap="2.5" speedFactor="1.0" lcCooperative="1.0" lcSpeedGain="1.0" lcKeepRight="0.0" lcPushy="0.0" lcAssertive="1.0" lcOvertakeRight="1.0" jmIgnoreFoeSpeed="12" jmIgnoreFoeProb="0" jmTimegapMinor="1.0" accel="3.5" decel="6.0" sigma="0.3" tau="1.2" />
     <vehicle id="0" type="aggressive" depart="0.00">
         <route edges="A1A2 A2B2 B2C2 C2C1 C1C0" />
     </vehicle>
