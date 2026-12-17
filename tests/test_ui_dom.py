@@ -140,18 +140,28 @@ def page(browser):
     context = browser.new_context()
     tab = context.new_page()
     tab.set_default_timeout(30_000)
-    errors, outside = [], []
+    errors, outside, failed = [], [], []
     tab.on("pageerror", lambda e: errors.append(str(e)))
     tab.on("console", lambda m: m.type == "error" and errors.append(m.text))
     tab.on("request", lambda r: r.url.startswith("http") and "127.0.0.1" not in r.url and outside.append(r.url))
-    tab.script_errors, tab.outside = errors, outside
+    tab.on("requestfailed", lambda r: failed.append(f"{r.url}: {r.failure}"))
+    tab.script_errors, tab.outside, tab.failed_requests = errors, outside, failed
     yield tab
     context.close()
 
 
 def _open(page, base, view):
     page.goto(f"{base}/#/{view}")
-    page.wait_for_selector("#view h1")
+    try:
+        page.wait_for_selector("#view h1")
+    except playwright.Error as exc:
+        body = page.locator("#view").inner_text() if page.locator("#view").count() else ""
+        pytest.fail(
+            f"#view h1 did not render for {view}: {exc}\n"
+            f"script_errors={page.script_errors!r}\n"
+            f"failed_requests={page.failed_requests!r}\n"
+            f"view_text={body[:500]!r}"
+        )
     page.wait_for_timeout(1500)      # the Studio polls, so the network never goes idle; give the view its requests
 
 
