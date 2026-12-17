@@ -1149,3 +1149,13 @@ def test_report_cache_uses_one_key_per_report(monkeypatch):
     for alias in ("abc", "abc!", "abc!!", "a.b.c"):
         api_server._get_report(alias)
     assert list(api_server.REPORTS) == ["abc"]
+
+
+def test_api_server_listen_backlog_and_static_mime_types():
+    from traffic_conflict.server import api_server
+
+    assert api_server._ApiServer.request_queue_size >= 64
+    assert api_server.TrafficApiHandler.extensions_map[".js"] == "application/javascript"
+    assert api_server.TrafficApiHandler.extensions_map[".mjs"] == "application/javascript"
+    assert api_server.TrafficApiHandler.extensions_map[".css"] == "text/css"
+    assert api_server.TrafficApiHandler.extensions_map[".json"] == "application/json"

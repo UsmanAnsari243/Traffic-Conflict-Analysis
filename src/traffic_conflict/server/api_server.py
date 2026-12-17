@@ -24,7 +24,7 @@ import time
 import urllib.parse
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import numpy as np
 import pandas as pd
@@ -707,6 +707,15 @@ class TrafficApiHandler(http.server.SimpleHTTPRequestHandler):
     """Extends SimpleHTTPRequestHandler to serve both frontend files and AI APIs."""
 
     timeout = 60        # seconds a single socket read or write may stall
+    extensions_map: ClassVar[dict[str, str]] = {
+        **http.server.SimpleHTTPRequestHandler.extensions_map,
+        ".js": "application/javascript",
+        ".mjs": "application/javascript",
+        ".css": "text/css",
+        ".json": "application/json",
+        ".svg": "image/svg+xml",
+        ".woff2": "font/woff2",
+    }
 
     def __init__(self, *args, **kwargs):
         # Serve frontend directory by default
@@ -1764,6 +1773,8 @@ def _prewarm_models():
 class _ApiServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
     allow_reuse_address = os.name != "nt"
+    # Browser module graphs fire 20+ parallel HTTP/1.0 connections; TCPServer's default 5 overflows on Windows.
+    request_queue_size = 128
 
 
 def run_server(port: int = 8000, host: str | None = None):
