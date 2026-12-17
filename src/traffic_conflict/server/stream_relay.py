@@ -125,7 +125,21 @@ class StreamRelay:
         self._open.append(wrapped)
         return wrapped
 
+    @staticmethod
+    def _close_socket(sock: socket.socket | None) -> None:
+        if sock is None:
+            return
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            sock.close()
+        except OSError:
+            pass
+
     def _serve(self, client: socket.socket) -> None:
+        upstream: socket.socket | None = None
         try:
             upstream = self._connect()
             if self.scheme.startswith("rtsp"):
@@ -135,10 +149,9 @@ class StreamRelay:
         except (OSError, ValueError) as exc:
             self.refused = self.refused or f"Stream connection failed ({type(exc).__name__})"
         finally:
-            try:
-                client.close()
-            except OSError:
-                pass
+            # shutdown(SHUT_RDWR) unblocks any _pipe thread blocked in recv() on POSIX so FIN is sent immediately.
+            self._close_socket(upstream)
+            self._close_socket(client)
 
     def _http(self, client: socket.socket, upstream: socket.socket) -> None:
         asked = _Reader(client).until_blank_line()
@@ -199,7 +212,7 @@ class StreamRelay:
                 len(first) > 1 and first[0].startswith(b"RTSP/") and first[1].startswith(b"3"))
             if redirect:
                 self.refused = "The camera tried to redirect the stream; redirects are not followed"
-                upstream.close()
+                self._close_socket(upstream)
                 return
             body = reply.take(int(_headers(head).get("content-length", "0") or 0))
             if body is None:
