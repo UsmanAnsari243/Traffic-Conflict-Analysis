@@ -60,3 +60,14 @@ evaluation/results/.compare_cache.json
 # Local presentation & video production deliverables (large binaries / node_modules)
 presentation/
 video/
+
+# Internal AI agent notes, phase logs, and project audits (local only)
+PHASE6/
+phase6_artifacts/
+docs/verification/
+docs/baseline_audit.md
+docs/project_audit.md
+docs/ui_ux_audit.md
+PROJECT_STATUS.md
+walkthrough.md
+AUDIT_WORK/
