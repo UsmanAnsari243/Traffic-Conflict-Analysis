@@ -198,8 +198,8 @@ def normalize_spdx(raw: str | None) -> str:
     upper = re.sub(r"\s+", " ", text).upper()
     if upper in SPDX_ALIASES:
         return SPDX_ALIASES[upper]
-    # Handle multi-line license text blobs from License metadata
-    if len(text) > 120 or "\n" in text:
+    # Handle multi-line or descriptive license text blobs from License metadata / LICENSE files
+    if len(text) > 50 or "\n" in text:
         low = text.lower()
         if "apache license" in low and "version 2.0" in low:
             return "APACHE-2.0"
@@ -314,8 +314,35 @@ def _detect_dist_license(dist: importlib.metadata.Distribution) -> str:
             return lic
         return normalize_spdx(lic)
 
-    # Fallback: read LICENSE / LICENSE.txt from dist-info
-    for fname in ("LICENSE", "LICENSE.txt", "LICENSE.md", "COPYING"):
+    # Fallback: read PEP 639 License-File headers and license files inside .dist-info
+    candidates = [
+        "LICENSE",
+        "LICENSE.txt",
+        "LICENSE.md",
+        "LICENSE.rst",
+        "COPYING",
+        "licenses/LICENSE",
+        "licenses/LICENSE.txt",
+        "licenses/LICENSE.md",
+        "licenses/COPYING",
+    ]
+    for lf in meta.get_all("License-File") or []:
+        lf_norm = str(lf or "").strip().replace("\\", "/")
+        if lf_norm:
+            candidates.extend([lf_norm, f"licenses/{Path(lf_norm).name}"])
+    for dist_file in dist.files or []:
+        rel_str = str(dist_file).replace("\\", "/")
+        low = rel_str.lower()
+        if ".dist-info/" in low and ("licen" in low or "copying" in low):
+            _, _, tail = rel_str.partition(".dist-info/")
+            if tail:
+                candidates.append(tail)
+
+    seen_candidates: set[str] = set()
+    for fname in candidates:
+        if fname in seen_candidates:
+            continue
+        seen_candidates.add(fname)
         try:
             txt = dist.read_text(fname)
         except Exception:  # noqa: BLE001

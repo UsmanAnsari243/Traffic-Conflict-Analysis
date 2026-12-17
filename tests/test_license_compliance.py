@@ -98,3 +98,22 @@ def test_api_v1_system_license_serves_section_13_notice():
     assert body["usage_scope"] in ("agpl_commercial_clean", "non_commercial_research")
     serialized = json.dumps(body)
     assert "http://" not in serialized and "https://" not in serialized
+
+
+def test_detect_dist_license_reads_pep639_licenses_subdir():
+    class _FakeDist:
+        def __init__(self):
+            from email.message import Message
+
+            self.metadata = Message()
+            self.metadata["Name"] = "setuptools"
+            self.metadata["License"] = "UNKNOWN"
+            self.metadata["License-File"] = "LICENSE"
+            self.files = ["setuptools-84.0.dist-info/licenses/LICENSE"]
+
+        def read_text(self, filename: str) -> str | None:
+            if filename == "licenses/LICENSE":
+                return "MIT License\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software..."
+            return None
+
+    assert check_licenses._detect_dist_license(_FakeDist()) == "MIT"
